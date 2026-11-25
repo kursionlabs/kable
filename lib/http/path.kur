@@ -1,0 +1,106 @@
+//! Named path segments borrow their bytes from the request target.
+use std::buffer::Buffer!;
+use std::collections::vec::OwnedVec!;
+use std::option::Option;
+use std::slice::ReadBytes;
+use std::str::{StaticRead, Str};
+
+struct Segment { start: usize, length: usize }
+struct Capture { name: Str['static], segment: Segment }
+enum Captures! { Empty, One(Capture), Many(OwnedVec![Capture]) }
+
+// Parsers borrow the target through ReadBytes for the duration of path_param.
+struct PathReader! { target: Buffer! }
+
+impl Segment {
+    forall T.
+    fn read(self, &target: Buffer!, parse: fn(&_: PathReader!, Segment) -> Option[T]) -> Option[T] {
+        var reader = PathReader!.{ target };
+        let value = parse(&reader, self);
+        target = reader.target;
+        value
+    }
+}
+
+instance ReadBytes[PathReader!, Segment] {
+    fn len(&reader: PathReader!, segment: Segment) -> usize { segment.length }
+    fn get(&reader: PathReader!, segment: Segment, i: usize) -> Option[u8] {
+        if i >= segment.length { return Option::None; }
+        var exists 'k. (access, bytes, restore) = reader.target.open();
+        let byte = bytes.get(&access, segment.start + i);
+        reader.target = restore.restore(access);
+        byte
+    }
+}
+
+impl Captures! {
+    fn empty() -> Captures! { Captures!::Empty }
+
+    fn add(self, capture: Capture) -> Captures! {
+        var items = match self {
+            Empty => return Captures!::One.(capture),
+            One(first) => {
+                var items = OwnedVec!::new[Capture]();
+                &items.push(first);
+                items
+            },
+            Many(items) => items,
+        };
+        &items.push(capture);
+        Captures!::Many.(items)
+    }
+
+    fn find(&self, name: Str['static]) -> Option[Segment] {
+        var access = StaticRead::new();
+        match self {
+            Empty => { self = Captures!::Empty; Option::None },
+            One(c) => {
+                self = Captures!::One.(c);
+                if c.name.is(&access, name) { Option::Some.(c.segment) } else { Option::None }
+            },
+            Many(items) => {
+                var items = items;
+                var found = Option::None;
+                var i = 0usize;
+                while i < &items.len() && found.is_none() {
+                    let c = &items.at(i);
+                    if c.name.is(&access, name) { found = Option::Some.(c.segment); }
+                    i = i + 1;
+                }
+                self = Captures!::Many.(items);
+                found
+            },
+        }
+    }
+
+    fn destroy(self) {
+        match self { Empty => (), One(_) => (), Many(items) => items.destroy() }
+    }
+}
+
+forall C, 'k where ReadBytes[C, Str['k]].
+fn match_path(&access: C, target: Str['k], pattern: Str['static]) -> Option[Captures!] {
+    var literals = StaticRead::new();
+    let path = target.take(target.find_byte(&access, b'?', 0).unwrap_or(target.len()));
+    var captures = Captures!::empty();
+    var pattern_start = 0usize;
+    var path_start = 0usize;
+    while pattern_start <= pattern.len() && path_start <= path.len() {
+        let pattern_end = pattern.find_byte(&literals, b'/', pattern_start).unwrap_or(pattern.len());
+        let path_end = path.find_byte(&access, b'/', path_start).unwrap_or(path.len());
+        let part = pattern.slice(pattern_start, pattern_end);
+        let value = path.slice(path_start, path_end);
+        if part.len() > 1 && part.byte_or_zero(&literals, 0) == b':' {
+            if value.is_empty() { captures.destroy(); return Option::None; }
+            let segment = Segment.{ start: path_start, length: value.len() };
+            captures = captures.add(Capture.{ name: part.skip(1), segment });
+        } else if !value.is(&access, part) {
+            captures.destroy();
+            return Option::None;
+        }
+        pattern_start = pattern_end + 1;
+        path_start = path_end + 1;
+    }
+    if pattern_start > pattern.len() && path_start > path.len() { Option::Some.(captures) }
+    else { captures.destroy(); Option::None }
+}

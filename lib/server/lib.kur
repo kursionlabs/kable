@@ -248,12 +248,12 @@ unsafe fn respond(context: *u8, client: *u8, status: u16) -> i32 {
     let target_len = unsafe *target_len;
     let declared = unsafe kable_client_content_length(client);
     let length = if declared == u64::MAX { Option::None } else { Option::Some.(declared) };
-    let request = Request!.{
+    let request = Request!::new(
         method,
-        target: unsafe Buffer!::with_capacity(target_len).write_raw(unsafe *target, target_len),
-        body: unsafe Body!::from_typed_request(unsafe kable_client_key(client), length,
-            (unsafe kable_request_is_json(parser)) != 0),
-    };
+        unsafe Buffer!::with_capacity(target_len).write_raw(unsafe *target, target_len),
+        unsafe Body!::from_typed_request(unsafe kable_client_key(client), length,
+            (unsafe kable_request_is_json(parser)) != 0)
+    );
     unsafe kable_release_request_head(parser);
     let { data, call, release } = unsafe *(unsafe (context as *Dispatch));
     let action = unsafe call(data, request);

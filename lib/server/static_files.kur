@@ -13,7 +13,7 @@ use task::{Completion, PlanOutput};
 
 /// Serves a request beneath the working directory. Keep that directory fixed while the server runs.
 fn serve_from_cwd(request: Request!) -> Action! {
-    var { method, target, body } = request;
+    var (method, target, body) = request.into_parts();
     body.destroy();
     match method {
         Get | Head => (),

@@ -65,9 +65,8 @@ fn route(&request: Request!) -> Route {
 fn handle(request: Request!) -> Action! {
     var request = request;
     let route = route(&request);
-    let { method, target, body } = request;
-    target.destroy();
-    body.destroy();
+    let method = request.method;
+    request.destroy();
 
     match method {
         Get | Head => (),

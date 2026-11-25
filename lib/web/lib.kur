@@ -187,7 +187,7 @@ unsafe fn dispatch(data: *u8, req: Request!) -> Action! {
     var index = 0usize;
     while index < &routes.len() && selected.is_none() {
         let route = &routes.get(index).unwrap();
-        if &request.path_is(route.path) {
+        if &request.match_route(route.path) {
             if route.post { post = true; } else { get = true; }
             let matches = match request.method { Get | Head => !route.post, Post => route.post, Other => false };
             if matches { selected = Option::Some.(route.handler); }

@@ -1,4 +1,5 @@
 //! Request validation and ownership, and HTTP response serialization.
+use package::path::{Captures!, PathReader!, Segment, match_path};
 use std::fmt::Writer;
 use std::ascii::{is_digit, to_lower};
 use std::buffer::Buffer!;
@@ -99,26 +100,55 @@ exposed struct Request! {
     method: Method,
     target: Buffer!,
     body: Body!,
+    captures: Captures!,
 }
 
 impl Request! {
+    fn new(method: Method, target: Buffer!, body: Body!) -> Request! {
+        Request!.{ method, target, body, captures: Captures!::empty() }
+    }
+
+    /// Matches a route and records byte ranges for its named segments.
+    fn match_route(&self, pattern: Str['static]) -> bool {
+        var exists 'k. (access, bytes, restore) = self.target.open();
+        let matched = match_path(&access, bytes.as_str(), pattern);
+        self.target = restore.restore(access);
+        self.captures.destroy();
+        match matched {
+            Some(captures) => { self.captures = captures; true },
+            None => { self.captures = Captures!::empty(); false },
+        }
+    }
+
+    /// Parses a captured segment before returning its owned result to the handler.
+    forall T.
+    fn path_param(&self, name: Str['static], parse: fn(&_: PathReader!, Segment) -> Option[T]) -> Option[T] {
+        let segment = &self.captures.find(name)?;
+        segment.read(&self.target, parse)
+    }
+
+    fn into_parts(self) -> (Method, Buffer!, Body!) {
+        let { method, target, body, captures } = self;
+        captures.destroy();
+        (method, target, body)
+    }
+
     /// Checks the request path before the query string.
     fn path_is(&self, path: Str['static]) -> bool {
-        var { method, target, body } = self;
-        var exists 'k. (access, bytes, restore) = target.open();
+        var exists 'k. (access, bytes, restore) = self.target.open();
         let raw = bytes.as_str();
         let raw = match raw.find_byte(&access, b'?', 0usize) {
             Some(end) => raw.take(end),
             None => raw,
         };
         let matches = raw.is(&access, path);
-        self = Request!.{ method, target: restore.restore(access), body };
+        self.target = restore.restore(access);
         matches
     }
 
     /// Consumes the request, releases its target, and returns the owned body stream.
     fn into_body(self) -> Body! {
-        let { method, target, body } = self;
+        let (method, target, body) = self.into_parts();
         target.destroy();
         body
     }

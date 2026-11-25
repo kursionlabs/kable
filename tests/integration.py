@@ -229,6 +229,15 @@ def check_todo_pipeline(binary):
                 assert_response(exchange(port, headers(fast), fast), 201, b'{"id":1}')
                 paused.sendall(slow[8:])
                 assert_response(read_response(paused), 201, b'{"id":2}')
+            item = get.replace(b"/todos", b"/todos/1")
+            first = b'{"id":1,"title":"fast"}'
+            assert_response(exchange(port, item), 200, first)
+            assert_response(exchange(port, item.replace(b"/1 ", b"/1?id=2 ")), 200, first)
+            assert_response(exchange(port, item.replace(b"GET ", b"HEAD ")), 200, first, head=True)
+            for suffix in (b"", b"0", b"3", b"-1", b"1a", b"%31", b"1/", b"1/2", b"9" * 32):
+                assert_response(exchange(port, item.replace(b"/1 ", b"/" + suffix + b" ")), 404, b"Not Found\n")
+            allow = assert_response(exchange(port, item.replace(b"GET ", b"POST ")), 405, b"Method Not Allowed\n")
+            assert allow[b"allow"] == b"GET, HEAD"
             with connect(port) as reset:
                 reset.sendall(headers(slow) + slow[:8])
                 reset.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -1499,6 +1508,7 @@ def main():
             check_tcp_api_boundary(Path(directory))
             tcp_write = build("tests/tcp-write", Path(directory) / "tcp-write")
             tcp_session = build("examples/tcp-session", Path(directory) / "tcp-session")
+            subprocess.run([build("tests/http-path", Path(directory) / "http-path")], check=True, timeout=5)
             check_json_codec(build("tests/json", Path(directory) / "json-codec"))
             check_todo_pipeline(build("examples/todos", Path(directory) / "todos"))
             check_hello_server(hello)

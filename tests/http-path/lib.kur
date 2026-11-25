@@ -1,0 +1,21 @@
+//! Captures stay attached to one route match and can be read in any order.
+use http::{Body!, Method, Request!};
+use std::buffer::Buffer!;
+use std::fmt::Writer;
+use std::option::Option;
+use std::parse::parse_usize;
+
+fn main() -> i32 {
+    // No body operations are scheduled for this synthetic request.
+    let body = unsafe Body!::from_request(0, Option::None);
+    var req = Request!::new(Method::Get, Buffer!::new().put("/teams/12/todos/34?tab=open"), body);
+    var ok = &req.match_route("/teams/:team/todos/:todo");
+    ok = ok && &req.path_param("todo", parse_usize).unwrap_or(0) == 34;
+    ok = ok && &req.path_param("team", parse_usize).unwrap_or(0) == 12;
+    ok = ok && &req.path_param("missing", parse_usize).is_none();
+    ok = ok && !&req.match_route("/teams/:team/todos/:todo/missing");
+    ok = ok && &req.path_param("todo", parse_usize).is_none();
+    ok = ok && &req.match_route("/teams/12/todos/34");
+    req.destroy();
+    if ok { 0 } else { 1 }
+}

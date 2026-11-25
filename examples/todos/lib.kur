@@ -2,6 +2,7 @@
 use http::{Request!, Response!};
 use std::collections::vec::OwnedVec!;
 use json::{Array!, Json!, Object!, Text!, Serializable, Deserializable, decode_as};
+use std::parse::parse_usize;
 use std::io::{eprint, print};
 use std::option::{Option, Result};
 use task::Discard;
@@ -54,13 +55,31 @@ fn create(request: Request!) -> AppAction![Todos!] {
         .reply_with(created)
 }
 
+fn lookup(&todos: Todos!, id: usize) -> Option[Todo!] {
+    if id == 0 { return Option::None; }
+    let title = &todos.titles.update(id - 1, |&text| &text.clone())?;
+    Option::Some.(Todo!.{ id, title })
+}
+
+fn show(&todos: Todos!, request: Request!) -> Response! {
+    var request = request;
+    let todo = match &request.path_param("id", parse_usize) {
+        Some(id) => lookup(&todos, id),
+        None => Option::None,
+    };
+    request.destroy();
+    match todo {
+        Some(todo) => Response!::bytes(todo.encode(), "application/json"),
+        None => Response!::rejected(404),
+    }
+}
+
 fn list(&todos: Todos!, request: Request!) -> Response! {
     request.destroy();
     var items = Array!::new();
     var index = 0usize;
     while index < &todos.titles.len() {
-        let title = &todos.titles.update(index, |&text| &text.clone()).unwrap();
-        &items.push(Todo!.{ id: index + 1, title });
+        &items.push(lookup(&todos, index + 1).unwrap());
         index = index + 1;
     }
     Response!::bytes(items.encode(), "application/json")
@@ -69,6 +88,7 @@ fn list(&todos: Todos!, request: Request!) -> Response! {
 fn main() -> i32 {
     let app = App!::new(Todos!.{ titles: OwnedVec!::new[Text!]() })
         .get("/todos", list)
+        .get("/todos/:id", show)
         .post("/todos", create);
     var server = match app.bind(0) {
         Ok(server) => server,
