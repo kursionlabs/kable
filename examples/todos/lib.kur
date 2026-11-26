@@ -8,17 +8,31 @@ use std::option::{Option, Result};
 use task::Discard;
 use web::{App!, AppAction!, JsonBody};
 
-struct Todos! { titles: OwnedVec![Text!] }
+struct Todos! { items: OwnedVec![Todo!] }
 
 instance Discard[Todos!] {
     fn discard(todos: Todos!) {
-        let { titles } = todos;
-        titles.destroy_with(Text!::destroy);
+        todos.items.destroy_with(Todo!::destroy);
     }
 }
 
 struct NewTodo! { title: Text! }
-struct Todo! { id: usize, title: Text! }
+struct Todo! { id: usize, title: Text!, done: bool }
+struct Change { done: bool }
+
+impl Todo! {
+    fn clone(&self) -> Todo! { Todo!.{ id: self.id, title: &self.title.clone(), done: self.done } }
+    fn destroy(self) { let { id, title, done } = self; title.destroy(); }
+}
+
+instance Deserializable[Change] {
+    fn deserialize(doc: Json!) -> Option[Change] {
+        let done = Deserializable[bool]::deserialize(doc.take_field("done")?)?;
+        Option::Some.(Change.{ done })
+    }
+}
+
+instance Discard[Change] { fn discard(change: Change) {} }
 
 instance Deserializable[NewTodo!] {
     fn deserialize(doc: Json!) -> Option[NewTodo!] {
@@ -34,14 +48,15 @@ instance Discard[NewTodo!] {
 
 instance Serializable[Todo!] {
     fn serialize(todo: Todo!) -> Json! {
-        let { id, title } = todo;
-        Object!::new().field("id", id).field("title", title).value()
+        let { id, title, done } = todo;
+        Object!::new().field("id", id).field("title", title).field("done", done).value()
     }
 }
 
 fn insert(&todos: Todos!, todo: NewTodo!) -> usize {
-    &todos.titles.push(todo.title);
-    &todos.titles.len()
+    let id = &todos.items.len() + 1;
+    &todos.items.push(Todo!.{ id, title: todo.title, done: false });
+    id
 }
 
 fn created(id: usize) -> Response! {
@@ -57,8 +72,7 @@ fn create(request: Request!) -> AppAction![Todos!] {
 
 fn lookup(&todos: Todos!, id: usize) -> Option[Todo!] {
     if id == 0 { return Option::None; }
-    let title = &todos.titles.update(id - 1, |&text| &text.clone())?;
-    Option::Some.(Todo!.{ id, title })
+    &todos.items.update(id - 1, |&todo| &todo.clone())
 }
 
 fn show(&todos: Todos!, request: Request!) -> Response! {
@@ -68,17 +82,37 @@ fn show(&todos: Todos!, request: Request!) -> Response! {
         None => Option::None,
     };
     request.destroy();
+    item_response(todo)
+}
+
+fn item_response(todo: Option[Todo!]) -> Response! {
     match todo {
         Some(todo) => Response!::bytes(todo.encode(), "application/json"),
         None => Response!::rejected(404),
     }
 }
 
+fn patch(request: Request!) -> AppAction![Todos!] {
+    var request = request;
+    let id = &request.path_param("id", parse_usize).unwrap_or(0);
+    if id == 0 { request.destroy(); return AppAction!::reject(404); }
+    request.json(decode_as[Change])
+        .update_with(id, set_done)
+        .reply_with(item_response)
+}
+
+fn set_done(&todos: Todos!, id: usize, change: Change) -> Option[Todo!] {
+    &todos.items.update(id - 1, |&todo| {
+        todo.done = change.done;
+        &todo.clone()
+    })
+}
+
 fn list(&todos: Todos!, request: Request!) -> Response! {
     request.destroy();
     var items = Array!::new();
     var index = 0usize;
-    while index < &todos.titles.len() {
+    while index < &todos.items.len() {
         &items.push(lookup(&todos, index + 1).unwrap());
         index = index + 1;
     }
@@ -86,10 +120,11 @@ fn list(&todos: Todos!, request: Request!) -> Response! {
 }
 
 fn main() -> i32 {
-    let app = App!::new(Todos!.{ titles: OwnedVec!::new[Text!]() })
+    let app = App!::new(Todos!.{ items: OwnedVec!::new[Todo!]() })
         .get("/todos", list)
         .get("/todos/:id", show)
-        .post("/todos", create);
+        .post("/todos", create)
+        .patch("/todos/:id", patch);
     var server = match app.bind(0) {
         Ok(server) => server,
         Err(code) => { eprint(f"todos: bind failed ({code})\n"); return 1; },

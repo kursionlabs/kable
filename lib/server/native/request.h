@@ -7,7 +7,7 @@
 
 /* Read outcomes below the HTTP rejection codes. */
 enum { REQUEST_COMPLETE, REQUEST_MORE, REQUEST_TRUNCATED, REQUEST_CLOSED, REQUEST_HEADERS };
-enum { METHOD_OTHER, METHOD_GET, METHOD_HEAD, METHOD_POST };
+enum { METHOD_OTHER, METHOD_GET, METHOD_HEAD, METHOD_POST, METHOD_PATCH };
 enum { MAX_RANGE = 256 };
 
 typedef uint16_t (*KableValidateHead)(uint8_t, uint8_t, uint32_t, uint8_t, uint8_t,

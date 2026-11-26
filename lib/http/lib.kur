@@ -8,7 +8,7 @@ use std::option::Option;
 use std::str::{StaticRead, Str};
 use std::slice::ReadBytes;
 
-exposed enum Method { Other, Get, Head, Post }
+exposed enum Method { Other, Get, Head, Post, Patch }
 
 forall 'k.
 exposed struct RequestHead {

@@ -58,39 +58,53 @@ impl Source {
     }
 }
 
-forall P, S, T, U.
-struct Update! { input: Pipeline![P], change: fn(&_: S, T) -> U }
+forall P, S, T, U, C.
+struct Update! { input: Pipeline![P], context: C, change: fn(&_: S, C, T) -> U }
+
+forall S, T, U.
+fn apply_update(&state: S, change: fn(&_: S, T) -> U, input: T) -> U { change(&state, input) }
 
 forall P, T where PlanOutput[P -> Completion[T]].
 impl Pipeline![P] {
     forall S, U.
-    fn update(self, change: fn(&_: S, T) -> U) -> Update![P, S, T, U] {
-        Update!.{ input: self, change }
+    fn update(self, change: fn(&_: S, T) -> U) -> Update![P, S, T, U, fn(&_: S, T) -> U] {
+        self.update_with(change, apply_update[S, T, U])
+    }
+
+    /// Captures copyable request data for the synchronous update after input is ready.
+    forall S, U, C where Copy[C].
+    fn update_with(self, context: C, change: fn(&_: S, C, T) -> U) -> Update![P, S, T, U, C] {
+        Update!.{ input: self, context, change }
     }
 }
 
 // The route table binds a recipe to its own stable state address. Application
 // code never receives that address, and the host drains pending plans before release.
 forall S.
-struct AppAction! { data: *u8, start: unsafe fn(*u8, *App![S]) -> Action! }
+enum AppAction! { Reply(Response!), Deferred(*u8, unsafe fn(*u8, *App![S]) -> Action!) }
 
-forall P, S, T, U.
-struct Pending! { update: Update![P, S, T, U], render: fn(U) -> Response! }
+forall S.
+impl AppAction![S] {
+    fn reject(code: u16) -> AppAction![S] { AppAction!::Reply.(Response!::rejected(code)) }
+}
 
-forall P, S, T, U where PlanOutput[P -> Completion[T]], Plan[P, Scope! -> Completion[T]], Discard[T].
-impl Update![P, S, T, U] {
+forall P, S, T, U, C.
+struct Pending! { update: Update![P, S, T, U, C], render: fn(U) -> Response! }
+
+forall P, S, T, U, C where Copy[C], PlanOutput[P -> Completion[T]], Plan[P, Scope! -> Completion[T]], Discard[T].
+impl Update![P, S, T, U, C] {
     fn reply_with(self, render: fn(U) -> Response!) -> AppAction![S] {
-        let data = HeapAllocator::alloc(sizeof[Pending![P, S, T, U]]()).into_raw();
-        unsafe *(unsafe (data as *Pending![P, S, T, U])) = Pending!.{ update: self, render };
-        AppAction!.{ data, start: start[P, S, T, U] }
+        let data = HeapAllocator::alloc(sizeof[Pending![P, S, T, U, C]]()).into_raw();
+        unsafe *(unsafe (data as *Pending![P, S, T, U, C])) = Pending!.{ update: self, render };
+        AppAction!::Deferred.(data, start[P, S, T, U, C])
     }
 }
 
-forall P, S, T, U where PlanOutput[P -> Completion[T]], Plan[P, Scope! -> Completion[T]], Discard[T].
+forall P, S, T, U, C where Copy[C], PlanOutput[P -> Completion[T]], Plan[P, Scope! -> Completion[T]], Discard[T].
 unsafe fn start(data: *u8, address: *App![S]) -> Action! {
-    let { update, render } = unsafe *(unsafe (data as *Pending![P, S, T, U]));
+    let { update, render } = unsafe *(unsafe (data as *Pending![P, S, T, U, C]));
     HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(data));
-    let { input, change } = update;
+    let { input, context, change } = update;
     let task = match input {
         Reject(code) => return reply(Response!::rejected(code)),
         Run(task) => task,
@@ -99,7 +113,7 @@ unsafe fn start(data: *u8, address: *App![S]) -> Action! {
         let code = match outcome {
             Completion::Ready(value) => {
                 var { state, routes } = unsafe *address;
-                let output = change(&state, value);
+                let output = change(&state, context, value);
                 unsafe *address = App!.{ state, routes };
                 return reply(render(output));
             },
@@ -137,7 +151,7 @@ instance Handler[fn(Request!) -> AppAction![S], S] {
 }
 
 forall S.
-struct Route { path: Str['static], post: bool, handler: RouteHandler[S] }
+struct Route { path: Str['static], method: Method, handler: RouteHandler[S] }
 
 forall S.
 struct App! { state: S, routes: OwnedVec![Route[S]] }
@@ -147,14 +161,17 @@ impl App![S] {
     fn new(state: S) -> App![S] { App!.{ state, routes: OwnedVec!::new[Route[S]]() } }
 
     forall H where Handler[H, S].
-    fn get(self, path: Str['static], call: H) -> App![S] { self.add(path, false, Handler[H, S]::handler(call)) }
+    fn get(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Get, Handler[H, S]::handler(call)) }
 
     forall H where Handler[H, S].
-    fn post(self, path: Str['static], call: H) -> App![S] { self.add(path, true, Handler[H, S]::handler(call)) }
+    fn post(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Post, Handler[H, S]::handler(call)) }
 
-    fn add(self, path: Str['static], post: bool, handler: RouteHandler[S]) -> App![S] {
+    forall H where Handler[H, S].
+    fn patch(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Patch, Handler[H, S]::handler(call)) }
+
+    fn add(self, path: Str['static], method: Method, handler: RouteHandler[S]) -> App![S] {
         var { state, routes } = self;
-        &routes.push(Route.{ path, post, handler });
+        &routes.push(Route.{ path, method, handler });
         App!.{ state, routes }
     }
 }
@@ -176,21 +193,40 @@ unsafe fn release(data: *u8) {
     HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(data));
 }
 
+// HEAD is served by the GET handler. Each distinct handler method has one bit.
+fn method_bit(method: Method) -> u8 {
+    match method { Get | Head => 1, Post => 2, Patch => 4, Other => 0 }
+}
+
+fn unavailable(allowed: u8) -> Response! {
+    let names = match allowed {
+        1 => "GET, HEAD",
+        2 => "POST",
+        3 => "GET, HEAD, POST",
+        4 => "PATCH",
+        5 => "GET, HEAD, PATCH",
+        6 => "POST, PATCH",
+        7 => "GET, HEAD, POST, PATCH",
+        _ => return Response!::rejected(404),
+    };
+    Response!::method_not_allowed(names)
+}
+
 forall S.
 unsafe fn dispatch(data: *u8, req: Request!) -> Action! {
     let app = unsafe (data as *App![S]);
     var { state, routes } = unsafe *app;
     var request = req;
-    var get = false;
-    var post = false;
+    var allowed = 0u8;
+    let requested = method_bit(request.method);
     var selected = Option::None;
     var index = 0usize;
     while index < &routes.len() && selected.is_none() {
         let route = &routes.get(index).unwrap();
         if &request.match_route(route.path) {
-            if route.post { post = true; } else { get = true; }
-            let matches = match request.method { Get | Head => !route.post, Post => route.post, Other => false };
-            if matches { selected = Option::Some.(route.handler); }
+            let bit = method_bit(route.method);
+            allowed = allowed | bit;
+            if requested == bit { selected = Option::Some.(route.handler); }
         }
         index = index + 1;
     }
@@ -199,9 +235,7 @@ unsafe fn dispatch(data: *u8, req: Request!) -> Action! {
         None => {
             unsafe *app = App!.{ state, routes };
             request.destroy();
-            if !get && !post { return reply(Response!::rejected(404)); }
-            return reply(Response!::method_not_allowed(if get && post { "GET, HEAD, POST" }
-                else if get { "GET, HEAD" } else { "POST" }));
+            return reply(unavailable(allowed));
         },
     };
     match handler {
@@ -212,8 +246,10 @@ unsafe fn dispatch(data: *u8, req: Request!) -> Action! {
         },
         Deferred(call) => {
             unsafe *app = App!.{ state, routes };
-            let { data, start } = call(request);
-            unsafe start(data, app)
+            match call(request) {
+                Reply(response) => reply(response),
+                Deferred(data, start) => unsafe start(data, app),
+            }
         },
     }
 }

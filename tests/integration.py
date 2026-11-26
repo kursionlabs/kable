@@ -215,8 +215,8 @@ def check_todo_pipeline(binary):
     get = b"GET /todos HTTP/1.1\r\nHost: localhost\r\n\r\n"
     post = b"POST /todos HTTP/1.1\r\nHost: localhost\r\n"
 
-    def headers(payload):
-        return post + b"Content-Type: application/json\r\nContent-Length: " + str(len(payload)).encode() + b"\r\n\r\n"
+    def headers(payload, request=post):
+        return request + b"Content-Type: application/json\r\nContent-Length: " + str(len(payload)).encode() + b"\r\n\r\n"
 
     with subprocess.Popen([binary], stdout=subprocess.PIPE) as process:
         try:
@@ -230,14 +230,42 @@ def check_todo_pipeline(binary):
                 paused.sendall(slow[8:])
                 assert_response(read_response(paused), 201, b'{"id":2}')
             item = get.replace(b"/todos", b"/todos/1")
-            first = b'{"id":1,"title":"fast"}'
+            first = b'{"id":1,"title":"fast","done":false}'
             assert_response(exchange(port, item), 200, first)
             assert_response(exchange(port, item.replace(b"/1 ", b"/1?id=2 ")), 200, first)
             assert_response(exchange(port, item.replace(b"GET ", b"HEAD ")), 200, first, head=True)
             for suffix in (b"", b"0", b"3", b"-1", b"1a", b"%31", b"1/", b"1/2", b"9" * 32):
                 assert_response(exchange(port, item.replace(b"/1 ", b"/" + suffix + b" ")), 404, b"Not Found\n")
             allow = assert_response(exchange(port, item.replace(b"GET ", b"POST ")), 405, b"Method Not Allowed\n")
-            assert allow[b"allow"] == b"GET, HEAD"
+            assert allow[b"allow"] == b"GET, HEAD, PATCH"
+
+            patch = b"PATCH /todos/1 HTTP/1.1\r\nHost: localhost\r\n"
+            complete = b'{"done":true}'
+            reopen = b'{"done":false}'
+            updated = b'{"id":1,"title":"fast","done":true}'
+            second_patch = patch.replace(b"/1 ", b"/2 ")
+            second_updated = b'{"id":2,"title":"slow","done":true}'
+            with connect(port) as paused:
+                paused.sendall(headers(complete, patch) + complete[:8])
+                assert_response(exchange(port, headers(complete, second_patch), complete), 200, second_updated)
+                assert_response(exchange(port, item), 200, first)
+                paused.sendall(complete[8:])
+                assert_response(read_response(paused), 200, updated)
+            assert_response(exchange(port, item), 200, updated)
+            assert_response(exchange(port, item.replace(b"/1 ", b"/2 ")), 200, second_updated)
+            with connect(port) as reset:
+                reset.sendall(headers(reopen, patch) + reopen[:8])
+                reset.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            for payload in (b"{", b"{}", b'{"done":"false"}', b'{"done":0}', b'{"done":null}'):
+                assert_response(exchange(port, headers(payload, patch), payload), 400, b"Bad Request\n")
+            assert_response(exchange(port, patch + b"Content-Length: 1\r\n\r\n"), 415, b"Unsupported Media Type\n")
+            for suffix in (b"0", b"bad"):
+                invalid = patch.replace(b"/1 ", b"/" + suffix + b" ")
+                assert_response(exchange(port, headers(complete, invalid)), 404, b"Not Found\n")
+            missing = patch.replace(b"/1 ", b"/99 ")
+            assert_response(exchange(port, headers(complete, missing), complete), 404, b"Not Found\n")
+            assert_response(exchange(port, item), 200, updated)
+            assert_response(exchange(port, headers(reopen, patch), reopen), 200, first)
             with connect(port) as reset:
                 reset.sendall(headers(slow) + slow[:8])
                 reset.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -246,7 +274,7 @@ def check_todo_pipeline(binary):
             assert_response(exchange(port, post + b"Content-Length: 100\r\n\r\n"), 415, b"Unsupported Media Type\n")
             large = b"x" * 4097
             assert_response(exchange(port, headers(large), large), 413, b"Content Too Large\n")
-            expected = b'[{"id":1,"title":"fast"},{"id":2,"title":"slow"}]'
+            expected = b'[{"id":1,"title":"fast","done":false},{"id":2,"title":"slow","done":true}]'
             assert_response(exchange(port, get), 200, expected)
             assert_response(exchange(port, get.replace(b"GET ", b"HEAD ")), 200, expected, head=True)
             allow = assert_response(exchange(port, get.replace(b"GET ", b"PUT ")), 405, b"Method Not Allowed\n")
@@ -256,7 +284,7 @@ def check_todo_pipeline(binary):
             assert_response(exchange(port, headers(escaped), escaped), 201, b'{"id":3}')
             version, status, response_headers, expected = exchange(port, get)
             assert status == 200 and response_headers[b"content-type"] == b"application/json"
-            assert json.loads(expected)[-1] == {"id": 3, "title": 'say "hi"\n😀'}
+            assert json.loads(expected)[-1] == {"id": 3, "title": 'say "hi"\n😀', "done": False}
             with connect(port) as pending:
                 pending.sendall(headers(slow) + slow[:8])
                 assert_response(exchange(port, get), 200, expected)

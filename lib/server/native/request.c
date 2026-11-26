@@ -208,6 +208,7 @@ uint8_t kable_request_view(KableRequest *request, uint8_t *http10,
     case HTTP_GET: return METHOD_GET;
     case HTTP_HEAD: return METHOD_HEAD;
     case HTTP_POST: return METHOD_POST;
+    case HTTP_PATCH: return METHOD_PATCH;
     default: return METHOD_OTHER;
     }
 }

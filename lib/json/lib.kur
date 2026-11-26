@@ -28,12 +28,29 @@ forall T.
 trait Deserializable { fn deserialize(value: Json!) -> Option[T]; }
 
 instance Serializable[Json!] { fn serialize(value: Json!) -> Json! { value } }
+instance Serializable[bool] {
+    fn serialize(value: bool) -> Json! { if value { Json!::True } else { Json!::False } }
+}
 instance Serializable[usize] { fn serialize(value: usize) -> Json! { Json!::uint(value) } }
 instance Serializable[Text!] { fn serialize(value: Text!) -> Json! { value.value() } }
 instance Serializable[Array!] { fn serialize(value: Array!) -> Json! { value.value() } }
 instance Serializable[Object!] { fn serialize(value: Object!) -> Json! { value.value() } }
 
 instance Deserializable[Json!] { fn deserialize(value: Json!) -> Option[Json!] { Option::Some.(value) } }
+instance Deserializable[bool] {
+    fn deserialize(value: Json!) -> Option[bool] {
+        match value {
+            True => return Option::Some.(true),
+            False => return Option::Some.(false),
+            Null => (),
+            Number(n) => n.into_bytes().destroy(),
+            String(s) => s.destroy(),
+            Array(a) => a.value().destroy(),
+            Object(o) => o.value().destroy(),
+        };
+        Option::None
+    }
+}
 instance Deserializable[Text!] { fn deserialize(value: Json!) -> Option[Text!] { value.into_string() } }
 
 forall T where Serializable[T].

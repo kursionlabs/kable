@@ -243,6 +243,7 @@ unsafe fn respond(context: *u8, client: *u8, status: u16) -> i32 {
         1 => Method::Get,
         2 => Method::Head,
         3 => Method::Post,
+        4 => Method::Patch,
         _ => Method::Other,
     };
     let target_len = unsafe *target_len;

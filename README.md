@@ -40,7 +40,7 @@ wire.
 
 ## A todo application
 
-The [todo API](examples/todos/lib.kur) serves `GET /todos`, `POST /todos`, and `GET /todos/:id`
+The [todo API](examples/todos/lib.kur) serves `GET /todos`, `POST /todos`, `GET /todos/:id`, and `PATCH /todos/:id`
 from an in-memory store shared by the listener. A create handler returns a request-scoped
 pipeline when the headers arrive:
 
@@ -71,6 +71,11 @@ an optional integer. Each named segment matches one nonempty path segment.
 Matching excludes the query string and preserves percent escapes. If multiple
 routes match the same method and path, the first registered handler runs.
 
+New todos start with `done` set to `false`. PATCH takes a JSON object with a
+boolean `done` field and returns the updated todo. The handler parses the ID at
+the headers and carries it through the body read with `.update_with(id, set_done)`.
+A GET during a partial upload sees the previous value.
+
 The Todo app uses Kable's synchronous Kursal JSON codec in [lib/json](lib/json/lib.kur).
 `decode` consumes a buffer and returns an owned value or an error with a byte offset.
 The `Deserializable[NewTodo!]` instance takes the `title` field as decoded UTF-8
@@ -87,6 +92,7 @@ Build and start the example, then use the printed loopback address.
 bin/todos
 # In another terminal, set URL to the printed address.
 curl -i -H 'Content-Type: application/json' -d '{"title":"Try Kable"}' "$URL/todos"
+curl -X PATCH -H 'Content-Type: application/json' -d '{"done":true}' "$URL/todos/1"
 curl "$URL/todos/1"
 curl "$URL/todos"
 ```
