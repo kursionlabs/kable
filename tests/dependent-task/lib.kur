@@ -13,7 +13,7 @@ struct Prefix! { bytes: Buffer! }
 instance Discard[Prefix!] {
     fn discard(prefix: Prefix!) {
         let { bytes } = prefix;
-        bytes.destroy();
+        bytes.dispose();
         eprint(f"Discarded the joined prefix.\n");
     }
 }
@@ -43,7 +43,7 @@ fn main() -> i32 {
         });
     match run_with_deadline(task, Duration::from_millis(250)) {
         Completion::Cancelled => 0,
-        Ready(bytes) => { bytes.destroy(); 1 },
+        Ready(bytes) => { bytes.dispose(); 1 },
         _ => 1,
     }
 }

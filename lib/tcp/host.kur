@@ -29,7 +29,7 @@ unsafe fn close(raw: *u8) { unsafe kable_tcp_close(raw); }
 unsafe fn write_final(raw: *u8, bytes: Buffer!, write_ms: u64) -> i32 {
     let status = unsafe kable_tcp_finish_begin(raw, write_ms);
     if status < 0 {
-        bytes.destroy();
+        bytes.dispose();
         return status;
     }
     unsafe submit_stream(

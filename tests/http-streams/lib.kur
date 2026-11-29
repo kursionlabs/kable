@@ -71,7 +71,7 @@ fn uppercase(bytes: Buffer!) -> Buffer! {
         mapped = mapped.write_byte(to_upper(bytes.at(&access, index)));
         index = index + 1;
     }
-    restore.restore(access).destroy();
+    restore.restore(access).dispose();
     mapped
 }
 
@@ -103,9 +103,9 @@ fn pull_completion(result: (Body!, StreamOutcome[Buffer!])) -> Completion[Buffer
 fn after_pull(bytes: Buffer!, status: Completion[()]) -> Completion[Buffer!] {
     match status {
         Ready => Completion::Ready.(bytes),
-        TimedOut => { bytes.destroy(); Completion::TimedOut },
-        Cancelled => { bytes.destroy(); Completion::Cancelled },
-        Failed(failure) => { bytes.destroy(); Completion::Failed.(failure) },
+        TimedOut => { bytes.dispose(); Completion::TimedOut },
+        Cancelled => { bytes.dispose(); Completion::Cancelled },
+        Failed(failure) => { bytes.dispose(); Completion::Failed.(failure) },
     }
 }
 

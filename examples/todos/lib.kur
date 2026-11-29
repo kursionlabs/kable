@@ -12,7 +12,7 @@ struct Todos! { items: OwnedVec![Todo!] }
 
 instance Discard[Todos!] {
     fn discard(todos: Todos!) {
-        todos.items.destroy_with(Todo!::destroy);
+        todos.items.dispose();
     }
 }
 
@@ -22,7 +22,10 @@ struct Change { done: bool }
 
 impl Todo! {
     fn clone(&self) -> Todo! { Todo!.{ id: self.id, title: &self.title.clone(), done: self.done } }
-    fn destroy(self) { let { id, title, done } = self; title.destroy(); }
+}
+
+instance Disposable[Todo! -> ()] {
+    fn dispose(todo: Todo!) { todo.title.destroy(); }
 }
 
 instance Deserializable[Change] {

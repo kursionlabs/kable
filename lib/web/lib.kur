@@ -103,7 +103,7 @@ impl Update![P, S, T, U, C] {
 forall P, S, T, U, C where Copy[C], PlanOutput[P -> Completion[T]], Plan[P, Scope! -> Completion[T]], Discard[T].
 unsafe fn start(data: *u8, address: *App![S]) -> Action! {
     let { update, render } = unsafe *(unsafe (data as *Pending![P, S, T, U, C]));
-    HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(data));
+    (unsafe HeapAllocator::adopt_raw(data)).dispose();
     let { input, context, change } = update;
     let task = match input {
         Reject(code) => return reply(Response!::rejected(code)),
@@ -189,8 +189,8 @@ forall S where Discard[S].
 unsafe fn release(data: *u8) {
     let { state, routes } = unsafe *(unsafe (data as *App![S]));
     state.discard();
-    routes.destroy();
-    HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(data));
+    routes.dispose();
+    (unsafe HeapAllocator::adopt_raw(data)).dispose();
 }
 
 // HEAD is served by the GET handler. Each distinct handler method has one bit.

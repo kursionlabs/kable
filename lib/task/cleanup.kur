@@ -14,7 +14,7 @@ fn discard_owned(state: State, context: Context) {
 }
 
 instance Discard[Buffer!] {
-    fn discard(value: Buffer!) { value.destroy(); }
+    fn discard(value: Buffer!) { value.dispose(); }
 }
 
 forall T where Discard[T].

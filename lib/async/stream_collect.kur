@@ -46,7 +46,7 @@ fn collect_next(state: Collection!, result: (Source, StreamOutcome[Buffer!]))
                 return HandoffStep::Start.((source.next(), Collection!.{
                     bytes: Option::Some.(bytes), remaining: remaining - length }));
             }
-            item.destroy();
+            item.dispose();
             Completion::Failed.(Failure::LimitExceeded)
         },
         Eof => {

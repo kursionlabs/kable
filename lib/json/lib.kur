@@ -43,7 +43,7 @@ instance Deserializable[bool] {
             True => return Option::Some.(true),
             False => return Option::Some.(false),
             Null => (),
-            Number(n) => n.into_bytes().destroy(),
+            Number(n) => n.into_bytes().dispose(),
             String(s) => s.destroy(),
             Array(a) => a.value().destroy(),
             Object(o) => o.value().destroy(),
@@ -75,11 +75,11 @@ impl Text! {
         var exists 'k. (tag, view, restore) = bytes.open();
         let valid = utf8::validate(&tag, view);
         let bytes = restore.restore(tag);
-        if valid { Option::Some.(Text!.{ bytes }) } else { bytes.destroy(); Option::None }
+        if valid { Option::Some.(Text!.{ bytes }) } else { bytes.dispose(); Option::None }
     }
 
     fn into_bytes(self) -> Buffer! { self.bytes }
-    fn destroy(self) { self.bytes.destroy(); }
+    fn destroy(self) { self.bytes.dispose(); }
     fn len(&self) -> usize { &self.bytes.len() }
     fn clone(&self) -> Text! { Text!.{ bytes: &self.bytes.clone() } }
     fn value(self) -> Json! { Json!::String.(self) }
@@ -116,23 +116,31 @@ fn free_member(member: Member!) {
     value.destroy();
 }
 
+instance Disposable[Member! -> ()] {
+    fn dispose(member: Member!) { free_member(member); }
+}
+
+instance Disposable[Json! -> ()] {
+    fn dispose(value: Json!) { value.destroy(); }
+}
+
 impl Json! {
     fn encode(self) -> Buffer! { write_value(Buffer!::new(), self) }
     fn uint(n: usize) -> Json! { Json!::Number.(Number!.{ spelling: Buffer!::new().put(n) }) }
     fn destroy(self) {
         match self {
             Null | True | False => (),
-            Number(n) => n.into_bytes().destroy(),
+            Number(n) => n.into_bytes().dispose(),
             String(s) => s.destroy(),
-            Array(a) => a.items.destroy_with(Json!::destroy),
-            Object(o) => o.members.destroy_with(free_member),
+            Array(a) => a.items.dispose(),
+            Object(o) => o.members.dispose(),
         }
     }
     fn into_string(self) -> Option[Text!] {
         match self {
             String(s) => return Option::Some.(s),
             Null | True | False => (),
-            Number(n) => n.into_bytes().destroy(),
+            Number(n) => n.into_bytes().dispose(),
             Array(a) => a.value().destroy(),
             Object(o) => o.value().destroy(),
         };
@@ -143,7 +151,7 @@ impl Json! {
         var obj = match self {
             Object(o) => o,
             Null | False | True => return Option::None,
-            Number(n) => { n.into_bytes().destroy(); return Option::None; },
+            Number(n) => { n.into_bytes().dispose(); return Option::None; },
             String(s) => { s.destroy(); return Option::None; },
             Array(a) => { a.value().destroy(); return Option::None; },
         };
@@ -151,11 +159,11 @@ impl Json! {
             let { key, value } = &obj.members.pop().unwrap();
             var exists 'k. (tag, bytes, restore) = key.into_bytes().open();
             let found = bytes.as_str().is(&tag, name);
-            restore.restore(tag).destroy();
-            if found { obj.members.destroy_with(free_member); return Option::Some.(value); }
+            restore.restore(tag).dispose();
+            if found { obj.members.dispose(); return Option::Some.(value); }
             value.destroy();
         }
-        obj.members.destroy_with(free_member);
+        obj.members.dispose();
         Option::None
     }
 }
@@ -173,7 +181,7 @@ fn quoted(out: Buffer!, text: Text!) -> Buffer! {
             else { out.write_byte(b) };
         i = i + 1;
     }
-    restore.restore(tag).destroy();
+    restore.restore(tag).dispose();
     out.write_byte(b'"')
 }
 
@@ -192,7 +200,7 @@ fn write_value(out: Buffer!, value: Json!) -> Buffer! {
                 out = write_value(out, &items.pop().unwrap());
                 if !&items.is_empty() { out = out.put(","); }
             }
-            items.destroy_with(Json!::destroy);
+            items.dispose();
             out.put("]")
         },
         Object(o) => {
@@ -204,7 +212,7 @@ fn write_value(out: Buffer!, value: Json!) -> Buffer! {
                 out = write_value(quoted(out, key).put(":"), value);
                 if !&members.is_empty() { out = out.put(","); }
             }
-            members.destroy_with(free_member);
+            members.dispose();
             out.put("}")
         },
     }
@@ -217,7 +225,7 @@ fn space(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
 fn decode(input: Buffer!) -> Result[Json!, JsonError] {
     var exists 'k. (tag, bytes, restore) = input.open();
     let parsed = document(&tag, Cursor::new(bytes.as_str()));
-    restore.restore(tag).destroy();
+    restore.restore(tag).dispose();
     parsed
 }
 
@@ -353,11 +361,11 @@ fn string(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Text!), 
         let at = cur.pos();
         let b = byte_or_zero(&tag, cur.remaining_view(), 0);
         if b == b'"' { return Result::Ok.((skip(cur, 1), Text!.{ bytes })); }
-        if b < 32 { bytes.destroy(); return Result::Err.(fail(at, "an escaped control character")); }
+        if b < 32 { bytes.dispose(); return Result::Err.(fail(at, "an escaped control character")); }
         if b == b'\\' {
             let (next, code) = match escaped(&tag, skip(cur, 1)) {
                 Ok(pair) => pair,
-                Err(e) => { bytes.destroy(); return Result::Err.(e); },
+                Err(e) => { bytes.dispose(); return Result::Err.(e); },
             };
             bytes = utf8::encode(bytes, code);
             cur = next;
@@ -367,13 +375,13 @@ fn string(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Text!), 
         } else {
             let (code, width) = match utf8::decode(&tag, cur.remaining_view(), 0) {
                 Some(pair) => pair,
-                None => { bytes.destroy(); return Result::Err.(fail(at, "valid UTF-8")); },
+                None => { bytes.dispose(); return Result::Err.(fail(at, "valid UTF-8")); },
             };
             bytes = utf8::encode(bytes, code);
             cur = skip(cur, width);
         }
     }
-    bytes.destroy();
+    bytes.dispose();
     Result::Err.(fail(cur.pos(), "a closing quote"))
 }
 

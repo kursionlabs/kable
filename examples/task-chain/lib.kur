@@ -12,24 +12,24 @@ fn append(state: Buffer!, prior: (Buffer!, Completion[()])) -> Buffer! {
     let (bytes, status) = prior;
     match status {
         Ready => bytes.put(state),
-        _ => { bytes.destroy(); state.destroy(); trap(); },
+        _ => { bytes.dispose(); state.dispose(); trap(); },
     }
 }
 
 fn stop(state: Buffer!, prior: (Buffer!, Completion[()])) {
     let (bytes, status) = prior;
-    bytes.destroy();
-    state.destroy();
+    bytes.dispose();
+    state.dispose();
     match status { Ready => (), _ => trap() };
     print(f"Stopped after the first result and reclaimed both buffers.\n");
 }
 
 fn discard(state: Buffer!, prior: Option[(Buffer!, Completion[()])]) {
-    state.destroy();
+    state.dispose();
     match prior {
         Some(outcome) => {
             let (bytes, status) = outcome;
-            bytes.destroy();
+            bytes.dispose();
             match status { Cancelled => (), _ => trap() };
             print(f"Deadline reclaimed the first result and the pending state.\n");
         },
@@ -60,7 +60,7 @@ fn check_early_end(budget: Option[Duration]) {
     match run_sequence(plan, budget) {
         Stopped => { if cancelled { trap(); } },
         Cancelled => { if !cancelled { trap(); } },
-        Finished(outcome) => { let (bytes, status) = outcome; bytes.destroy(); trap(); },
+        Finished(outcome) => { let (bytes, status) = outcome; bytes.dispose(); trap(); },
     }
 }
 
@@ -77,7 +77,7 @@ fn check_chain(budget: Option[Duration], should_finish: bool) {
         Finished(outcome) => {
             var (bytes, status) = outcome;
             let length = &bytes.len();
-            bytes.destroy();
+            bytes.dispose();
             let ready = match status {
                 Ready => true,
                 Cancelled => false,

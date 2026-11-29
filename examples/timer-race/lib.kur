@@ -68,7 +68,7 @@ fn reclaim_limited_buffer(result: ((Buffer!, Completion[()]), DeadlineStatus), l
         Completed | Failed => false,
     };
     let length = &bytes.len();
-    bytes.destroy();
+    bytes.dispose();
     expected && cancelled(status) && length == 5usize
 }
 
@@ -76,7 +76,7 @@ fn label(bytes: Buffer!, suffix: Buffer!, status: Completion[()]) -> (Buffer!, b
     match status {
         Ready => (bytes.put(suffix), true),
         Cancelled => (bytes.put(suffix), false),
-        _ => { bytes.destroy(); suffix.destroy(); trap() },
+        _ => { bytes.dispose(); suffix.dispose(); trap() },
     }
 }
 
@@ -89,8 +89,8 @@ fn check_map() -> bool {
     let second = sleep(Duration::from_secs(30)).map(|status| label(second, loser_label, status));
     var ((first, ready), (second, loser_ready), status) = run(select(first, second));
     let valid = won(status, Side::First) && ready && !loser_ready && &first.len() == 5 && &second.len() == 6;
-    first.destroy();
-    second.destroy();
+    first.dispose();
+    second.dispose();
     if !valid { return false; }
 
     let suffix = Buffer!::new().put("cancelled");
@@ -98,7 +98,7 @@ fn check_map() -> bool {
     let task = sleep(Duration::from_secs(30)).map(|status| label(bytes, suffix, status));
     var (bytes, ready) = run_with_deadline(task, Duration::from_nanos(0));
     let valid = !ready && &bytes.len() == 9usize;
-    bytes.destroy();
+    bytes.dispose();
     if valid { print(f"Mapped the winning and cancelled outcomes with owned closures.\n"); }
     valid
 }
@@ -135,7 +135,7 @@ fn check_nested_deadline() -> bool {
     let race_cancelled = cancelled(selection) && cancelled(a) && cancelled(b);
     var (buffer, first_status) = first;
     let length = &buffer.len();
-    buffer.destroy();
+    buffer.dispose();
     if !ready(first_status) || length != 5 || !cancelled(status) || !cancelled(nested_status)
         || !cancelled(timer) || !race_cancelled { return false; }
     print(f"Parent deadline kept the ready result and cancelled the nested waits.\n");
@@ -159,6 +159,6 @@ fn cancelled(status: Completion[T]) -> bool {
 
 fn reclaim_cancelled(result: (Buffer!, Completion[()])) -> bool {
     let (buffer, status) = result;
-    buffer.destroy();
+    buffer.dispose();
     cancelled(status)
 }

@@ -149,7 +149,7 @@ impl Request! {
     /// Consumes the request, releases its target, and returns the owned body stream.
     fn into_body(self) -> Body! {
         let (method, target, body) = self.into_parts();
-        target.destroy();
+        target.dispose();
         body
     }
 
@@ -255,7 +255,7 @@ impl Response! {
     fn destroy(self) {
         var { head, body } = self;
         match body {
-            Buffered(bytes) => bytes.destroy(),
+            Buffered(bytes) => bytes.dispose(),
             Streamed(stream) => stream.destroy(),
         }
     }

@@ -7,7 +7,7 @@ use std::str::StaticRead;
 use thunk::{Discard, Resumable, Step, delay, suspend};
 
 instance Discard[Buffer!] {
-    fn discard(bytes: Buffer!) { bytes.destroy(); }
+    fn discard(bytes: Buffer!) { bytes.dispose(); }
 }
 
 fn read_line(body: Buffer!, line: Buffer!) -> Step[Buffer!, Buffer!] {
@@ -15,7 +15,7 @@ fn read_line(body: Buffer!, line: Buffer!) -> Step[Buffer!, Buffer!] {
     let terminator = bytes.as_str().is(&access, ".");
     let line = restore.restore(access);
     if terminator {
-        line.destroy();
+        line.dispose();
         Step::Done.(body)
     } else {
         Step::Suspended.(body.put(line).write_byte(b'\n'))
@@ -52,7 +52,7 @@ fn main(args: Args) -> i32 {
     };
     let first = suspend(Buffer!::new(), |body, line| read_line(body, line));
     let result = read_message(&input, first);
-    let closed = input.finish().map(|ahead| ahead.destroy());
+    let closed = input.finish().map(|ahead| ahead.dispose());
     let body = match result {
         Ok(message) => match message {
             Some(body) => body,
@@ -63,7 +63,7 @@ fn main(args: Args) -> i32 {
 
     match closed {
         Ok(unit) => (),
-        Err(error) => { body.destroy(); eprint(f"thunk-message: {error}\n"); return 1; },
+        Err(error) => { body.dispose(); eprint(f"thunk-message: {error}\n"); return 1; },
     };
 
     let output = delay(body, |body| {

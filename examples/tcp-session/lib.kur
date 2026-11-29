@@ -27,7 +27,7 @@ fn start(connection: Connection!) -> Action! {
 fn discard_line(pending: Buffer!) {
     var pending = pending;
     let length = &pending.len();
-    pending.destroy();
+    pending.dispose();
     eprint(f"Closed session with {length} buffered bytes.\n");
 }
 
@@ -49,7 +49,7 @@ instance Resumable[Session! -> Buffer!, Lines!] {
                 let complete = f"{line}".write(&access, Buffer!::with_capacity(end));
                 let rest = span.skip(end);
                 let tail = f"{rest}".write(&access, Buffer!::with_capacity(rest.len()));
-                restore.restore(access).destroy();
+                restore.restore(access).dispose();
                 Step::Done.(Lines!::Complete.(complete, tail))
             },
         }

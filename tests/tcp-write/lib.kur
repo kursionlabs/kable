@@ -13,7 +13,7 @@ const LARGE_WRITE: usize = 16 * 1024 * 1024;
 fn finish_write(result: ((Connection!, Buffer!, Completion[()]), DeadlineStatus)) -> Action! {
     var ((connection, bytes, completion), deadline) = result;
     let length = &bytes.len();
-    bytes.destroy();
+    bytes.dispose();
     if length != LARGE_WRITE { trap(); }
     let reason = match deadline {
         Completed => "completed",
@@ -50,7 +50,7 @@ fn discard_write(connection: Connection!) -> Connection! {
     let hosted = prepare_hosted(write, |result, host, state| {
         var (connection, bytes, status) = result;
         let length = &bytes.len();
-        bytes.destroy();
+        bytes.dispose();
         let unstarted = match status {
             Completion::Failed(failure) => match failure { NotStarted => true, _ => false },
             _ => false,
@@ -83,7 +83,7 @@ fn serve(connection: Connection!, consuming: bool) -> Action! {
         let (connection, outcome) = result;
         match outcome {
             StreamOutcome::Eof => send_after_eof(connection, consuming),
-            Item(bytes) => { bytes.destroy(); connection.close() },
+            Item(bytes) => { bytes.dispose(); connection.close() },
             TimedOut | Cancelled | Failed => connection.close(),
         }
     })

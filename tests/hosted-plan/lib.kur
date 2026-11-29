@@ -71,8 +71,8 @@ fn check_startup_failure() -> bool {
     let plan = join(first, join(second, FailStart.{ stage_nanos: 0 }));
     var (((first, first_status), ((second, second_status), unit, inner), outer), deadline) = run(plan.observe_deadline(Duration::from_secs(1)));
     let lengths_ok = &first.len() == 5 && &second.len() == 6;
-    first.destroy();
-    second.destroy();
+    first.dispose();
+    second.dispose();
     let deadline_failed = match deadline {
         Failed(failure) => match failure {
             Startup(code) => code == -42,
@@ -104,7 +104,7 @@ fn check_partial_start_retirement() -> bool {
 
 fn discard_sequence(unit: (), prior: Option[(Buffer!, Completion[()])]) {
     match prior {
-        Some(outcome) => { let (bytes, status) = outcome; bytes.destroy(); },
+        Some(outcome) => { let (bytes, status) = outcome; bytes.dispose(); },
         None => (),
     }
 }
@@ -147,7 +147,7 @@ fn check_sequence_loop(error: i32) -> bool {
         Finished(outcome) => {
             var ((bytes, first), second) = outcome;
             let length = &bytes.len();
-            bytes.destroy();
+            bytes.dispose();
             loop_matched && length == 5 && sequence_stage_status(first, error != 0)
                 && sequence_stage_status(second, error != 0)
         },
@@ -173,7 +173,7 @@ fn check_runner_reuse() -> bool {
     });
     let loop_matched = (unsafe kable_test_loop_end(1)) != 0;
     let length = &bytes.len();
-    bytes.destroy();
+    bytes.dispose();
     let cancelled = match first { Cancelled => true, _ => false };
     let ready = match second { Ready => true, _ => false };
     let timer_cancelled = match timer { Cancelled => true, _ => false };
@@ -185,8 +185,8 @@ fn discard_runner_sequence(state: (Buffer!, *u8), prior: Option[(Buffer!, Comple
     var (state, cleaned) = state;
     var (bytes, status) = prior.unwrap();
     let valid = &state.len() == 5 && &bytes.len() == 6;
-    state.destroy();
-    bytes.destroy();
+    state.dispose();
+    bytes.dispose();
     if !valid { trap(); }
     match status { Cancelled => (), _ => trap() };
     unsafe *cleaned = (unsafe *cleaned) + 1;
@@ -204,9 +204,9 @@ fn check_runner_sequence() -> bool {
         let first = sleep(Duration::from_secs(30)).map(|status| (bytes, status));
         let chain = first.then_owned_with((Buffer!::new().put("state"), cleaned), |state, prior| {
             let (state, cleaned) = state;
-            state.destroy();
+            state.dispose();
             let (bytes, status) = prior;
-            bytes.destroy();
+            bytes.dispose();
             Option::Some.(sleep(immediate))
         }, discard_runner_sequence);
         let result = &runner.run_sequence(chain, Option::Some.(Duration::from_millis(1)));
@@ -222,7 +222,7 @@ fn check_runner_sequence() -> bool {
 fn discard_setup_sequence(cleaned: *u8, prior: Option[((Buffer!, Completion[()]), (), Completion[()])]) {
     var ((bytes, timer), unit, joined) = prior.unwrap();
     let length = &bytes.len();
-    bytes.destroy();
+    bytes.dispose();
     match timer { Cancelled => (), _ => trap() };
     match joined { Cancelled => (), _ => trap() };
     if length != 5 { trap(); }
@@ -237,7 +237,7 @@ fn check_sequence_expires_during_setup(allocation_time: Duration, init_time: Dur
     let first = join(owned, FailStart.{ stage_nanos: 0 });
     let plan = first.then_owned_with(cleaned, |cleaned, prior| -> Option[Sleep!] {
         let ((bytes, timer), unit, joined) = prior;
-        bytes.destroy();
+        bytes.dispose();
         trap()
     }, discard_setup_sequence);
     unsafe kable_test_loop_begin(0);
@@ -266,7 +266,7 @@ fn pending() -> HostedPlan! {
     prepare_hosted(plan.observe_deadline(Duration::from_secs(1)), |outcome, host, state| {
         var (((bytes, first), second, status), deadline) = outcome;
         let length = &bytes.len();
-        bytes.destroy();
+        bytes.dispose();
         require_scope_closes(closed_before + 1);
         let count = unsafe (host as *usize);
         unsafe *count = (unsafe *count) + 1;
@@ -334,7 +334,7 @@ fn check_synchronous_submission() -> bool {
     let hosted = prepare_hosted(plan, |outcome, host, state| {
         var (bytes, (unit, timer, joined)) = outcome;
         let length = &bytes.len();
-        bytes.destroy();
+        bytes.dispose();
         require_scope_closes(closed_before + 1);
         let calls = unsafe (host as *usize);
         unsafe *calls = (unsafe *calls) + 1;
@@ -364,7 +364,7 @@ fn check_file_fault(fault: u8) -> bool {
     };
     file.close();
     let correct = match outcome {
-        Ready(bytes) => { bytes.destroy(); false },
+        Ready(bytes) => { bytes.dispose(); false },
         Failed(failure) => match failure {
             Startup(code) => code == expected,
             _ => false,

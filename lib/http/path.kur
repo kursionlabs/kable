@@ -74,7 +74,7 @@ impl Captures! {
     }
 
     fn destroy(self) {
-        match self { Empty => (), One(_) => (), Many(items) => items.destroy() }
+        match self { Empty => (), One(_) => (), Many(items) => items.dispose() }
     }
 }
 

@@ -5,24 +5,26 @@ use std::option::Option;
 use std::process::trap;
 use thunk::{Discard, Resumable, Step, defer, delay_with, suspend_with};
 
+fn dispose_buffer(bytes: Buffer!) { bytes.dispose(); }
+
 fn check_force() -> bool {
     let calls = unsafe alloca[usize]();
     unsafe *calls = 0;
     let work = delay_with(Buffer!::new().put("owned"), |bytes| {
         unsafe *calls = (unsafe *calls) + 1;
         bytes
-    }, Buffer!::destroy);
+    }, dispose_buffer);
     let delayed = (unsafe *calls) == 0;
     var bytes = work.force();
     let length = &bytes.len();
-    bytes.destroy();
+    bytes.dispose();
     delayed && length == 5 && (unsafe *calls) == 1
 }
 
 fn discard_line(state: (Buffer!, *usize)) {
     var (bytes, released) = state;
     unsafe *released = (unsafe *released) + &bytes.len();
-    bytes.destroy();
+    bytes.dispose();
 }
 
 fn check_discard() -> bool {
@@ -59,7 +61,7 @@ fn check_one_shot(resume: bool) -> bool {
     }
     var bytes = work.resume(input);
     let length = &bytes.len();
-    bytes.destroy();
+    bytes.dispose();
     length == 10 && (unsafe *released) == 0
 }
 
@@ -77,11 +79,11 @@ fn check_resume(finish: bool) -> bool {
         |state, byte| read_byte(state, byte, delimiter), discard_line);
     let line = match line.resume(b'a') {
         Suspended(line) => line,
-        Done(bytes) => { bytes.destroy(); return false; },
+        Done(bytes) => { bytes.dispose(); return false; },
     };
     let line = match line.resume(b'b') {
         Suspended(line) => line,
-        Done(bytes) => { bytes.destroy(); return false; },
+        Done(bytes) => { bytes.dispose(); return false; },
     };
     if !finish {
         line.discard();
@@ -91,7 +93,7 @@ fn check_resume(finish: bool) -> bool {
         Done(bytes) => {
             var bytes = bytes;
             let length = &bytes.len();
-            bytes.destroy();
+            bytes.dispose();
             length == 2 && (unsafe *released) == 0
         },
         Suspended(line) => { line.discard(); false },

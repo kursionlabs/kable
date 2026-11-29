@@ -99,9 +99,9 @@ impl Listener! {
         let error = unsafe ((unsafe &scratch.as_ptr()) as *i32);
         let raw = unsafe kable_tcp_bind(port, context, dispatch, error);
         let status = unsafe *error;
-        scratch.destroy();
+        scratch.dispose();
         if is_null(raw) {
-            HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(context));
+            (unsafe HeapAllocator::adopt_raw(context)).dispose();
             Result::Err.(status)
         } else {
             Result::Ok.(Listener!.{ raw, context })
@@ -119,14 +119,14 @@ impl Listener! {
     fn stop(self) {
         var { raw, context } = self;
         unsafe kable_tcp_stop(raw);
-        HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(context));
+        (unsafe HeapAllocator::adopt_raw(context)).dispose();
     }
 
     /// Runs until shutdown, joining all connections before releasing the handler.
     fn run(self) -> Result[(), i32] {
         var { raw, context } = self;
         let status = unsafe kable_tcp_run(raw);
-        HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(context));
+        (unsafe HeapAllocator::adopt_raw(context)).dispose();
         if status == 0i32 { Result::Ok.(()) } else { Result::Err.(status) }
     }
 }

@@ -52,7 +52,7 @@ unsafe fn register_task(raw: *u8, &scope: Driver) -> Option[usize] {
 forall Task, Driver, Value where Plan[Task, Driver -> Value], Sized[Task].
 unsafe fn finish_task(raw: *u8, &scope: Driver) -> Value {
     var task = unsafe *(unsafe (raw as *Task));
-    HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(raw));
+    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
     Plan[Task, Driver -> Value]::collect(task, &scope)
 }
 
@@ -240,7 +240,7 @@ unsafe fn finish(raw: *u8, &scope: Driver) -> Value {
     var { parent, registration, id, phase, cancel, resolve } =
         unsafe *(unsafe (raw as *Pending![First, Driver, State, Input, Next, Value, Env]));
     unsafe ContinuationDriver[Driver]::release(registration);
-    HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(raw));
+    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
     let (result, interrupted) = match phase {
         Pending(first, state, resume) => {
             var scope = ContinuationDriver[Driver]::child_scope();

@@ -20,7 +20,7 @@ fn check_timed_read() -> i32 {
     var (source, outcome) = run(source.next_within(Duration::from_millis(500)));
     match outcome {
         TimedOut => (),
-        Item(bytes) => { bytes.destroy(); trap(); },
+        Item(bytes) => { bytes.dispose(); trap(); },
         _ => trap(),
     };
     if &source.remaining() != length { trap(); }
@@ -33,7 +33,7 @@ fn check_timed_read() -> i32 {
         Item(bytes) => bytes,
         _ => trap(),
     };
-    if remaining != 0 { bytes.destroy(); return 1; }
+    if remaining != 0 { bytes.dispose(); return 1; }
     if print(bytes).is_ok() { 0 } else { 1 }
 }
 
@@ -45,17 +45,17 @@ fn main(args: Args) -> i32 {
         _ => return 1,
     };
     var (file, bytes, status) = run(write_item(file, f"abc"));
-    bytes.destroy();
+    bytes.dispose();
     match status { Ready => (), _ => trap() };
     if &file.position() != 3 { trap(); }
 
     var (file, bytes, count, status) = run(file.write_chunk(1, f"X"));
-    bytes.destroy();
+    bytes.dispose();
     match status { Ready => (), _ => trap() };
     if count != 1 || &file.position() != 3 { trap(); }
 
     var (file, bytes, status) = run(write_item(file, f"d"));
-    bytes.destroy();
+    bytes.dispose();
     match status { Ready => (), _ => trap() };
     if &file.position() != 4 { trap(); }
     if file.close().is_ok() { 0 } else { 1 }

@@ -33,12 +33,12 @@ fn append_footer(first: Buffer!, footer: Completion[Buffer!]) -> Completion[Buff
         Cancelled => {
             var first = first;
             let length = &first.len();
-            first.destroy();
+            first.dispose();
             eprint(f"Sequence cancelled with {length} bytes from the first read.\n");
             Completion::Cancelled
         },
-        TimedOut => { first.destroy(); Completion::TimedOut },
-        Failed(failure) => { first.destroy(); Completion::Failed.(failure) },
+        TimedOut => { first.dispose(); Completion::TimedOut },
+        Failed(failure) => { first.dispose(); Completion::Failed.(failure) },
     }
 }
 

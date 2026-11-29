@@ -35,7 +35,7 @@ fn prepare(head: ResponseHead, state: State,
 forall State, Source, Env.
 unsafe fn take(context: *u8) -> PendingBody![State, Source, Env] {
     let pending = unsafe *(unsafe (context as *PendingBody![State, Source, Env]));
-    HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(context));
+    (unsafe HeapAllocator::adopt_raw(context)).dispose();
     pending
 }
 
@@ -76,7 +76,7 @@ fn frame(framing: ResponseFraming, outcome: StreamOutcome[Buffer!]) -> ResponseS
             var bytes = bytes;
             let length = &bytes.len() as u64;
             if length > remaining {
-                bytes.destroy();
+                bytes.dispose();
                 ResponseStep!::Finish.(false)
             } else { ResponseStep!::Send.(ResponseFraming::Fixed.(remaining - length), bytes) }
         },
@@ -105,7 +105,7 @@ unsafe fn start(context: *u8, client: *u8, response: ResponseHead, head: bool, h
         Ok(connection) => connection,
         Err(error) => {
             source.discard();
-            headers.destroy();
+            headers.dispose();
             return error;
         },
     };

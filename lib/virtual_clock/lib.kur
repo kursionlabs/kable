@@ -289,8 +289,8 @@ fn close_scope(scope: Virtual!) {
     var { raw } = scope;
     var { policy, nodes, invalid, clock, deadline } = unsafe *(unsafe (raw as *State!));
     policy.destroy();
-    nodes.destroy();
-    HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(raw));
+    nodes.dispose();
+    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
 }
 
 forall Task, Output where Plan[Task, Virtual! -> Output].

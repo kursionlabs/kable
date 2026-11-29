@@ -42,7 +42,7 @@ fn file_response(outcome: Completion[Buffer!]) -> Response! {
 
 fn discard_plain_file(outcome: Completion[Buffer!]) {
     match outcome {
-        Ready(bytes) => bytes.destroy(),
+        Ready(bytes) => bytes.dispose(),
         Cancelled => { eprint(f"File request cancelled.\n"); },
         TimedOut | Failed => (),
     }
