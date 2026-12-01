@@ -4,7 +4,7 @@ use std::cap::Exclusive!;
 use std::collections::vec::OwnedVec!;
 use std::cursor::Cursor;
 use std::fmt::Writer;
-use std::hash::Eq;
+use std::hash::key_eq;
 use std::option::{Option, Result};
 use std::str::Str;
 use std::slice::byte_or_zero;
@@ -414,7 +414,7 @@ fn find_key(&mut obj: Object!, &mut key: Text!) -> Option[usize] {
     let mut i = 0usize;
     while i < &mut obj.members.len() {
         let found = &mut obj.members.update_in(i, &mut key, |&mut member, &mut candidate| {
-            Eq[Buffer!, Buffer!]::eq(&member.key.bytes, &candidate.bytes)
+            key_eq(&(), &member.key.bytes, &candidate.bytes)
         }).unwrap();
         if found { return Option::Some.(i); }
         i = i + 1;
