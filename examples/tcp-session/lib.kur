@@ -35,7 +35,7 @@ instance Resumable[Session! -> Buffer!, Lines!] {
     fn resume(session: Session!, bytes: Buffer!) -> Step[Session!, Lines!] {
         let { pending, retried } = session;
         let pending = pending.put(bytes);
-        let mut exists 'k. (access, bytes, restore) = pending.open();
+        let exists 'k. (access, bytes, restore) = pending.open();
         let span = bytes.as_str();
         match span.rfind_byte(&access, b'\n') {
             None => {
@@ -46,9 +46,9 @@ instance Resumable[Session! -> Buffer!, Lines!] {
             Some(index) => {
                 let end = index + 1;
                 let line = span.take(end);
-                let complete = f"{line}".write(&mut access, Buffer!::with_capacity(end));
+                let complete = f"{line}".write(&access, Buffer!::with_capacity(end));
                 let rest = span.skip(end);
-                let tail = f"{rest}".write(&mut access, Buffer!::with_capacity(rest.len()));
+                let tail = f"{rest}".write(&access, Buffer!::with_capacity(rest.len()));
                 restore.restore(access).dispose();
                 Step::Done.(Lines!::Complete.(complete, tail))
             },

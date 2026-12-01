@@ -27,9 +27,9 @@ exposed enum Failure {
     Operation(i32),
 }
 
-forall W where Writer[W].
-instance Format[Failure, W] {
-    fn format(&value: Failure, out: W) -> W {
+forall W, C where Writer[W].
+instance Format[Failure, W, C] {
+    fn format(&cx: C, &value: Failure, out: W) -> W {
         match value {
             NotStarted => Writer[W]::write_static(out, "scope never started"),
             InvalidPlan => Writer[W]::write_static(out, "invalid scope plan"),
