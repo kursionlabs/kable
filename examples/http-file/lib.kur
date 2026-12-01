@@ -6,15 +6,13 @@ use std::buffer::Buffer!;
 use std::io::{eprint, print};
 use std::option::Result;
 use std::process::Args;
-use std::str::StaticRead;
 use std::time::Duration;
 use task::{Completion, Discard, PlanOutput, join};
 
 const FILE_LIMIT: usize = 65_536;
 
 fn serve_file(timed: bool) -> Action! {
-    let access = StaticRead::new();
-    let file = read_file(&access, "example.txt", FILE_LIMIT);
+    let file = read_file(&(), "example.txt", FILE_LIMIT);
     if timed {
         return file.within(Duration::from_secs(1))
             .respond(|outcome| file_response(outcome));
@@ -23,8 +21,7 @@ fn serve_file(timed: bool) -> Action! {
 }
 
 fn close_after_read() -> Action! {
-    let access = StaticRead::new();
-    read_file(&access, "example.txt", FILE_LIMIT)
+    read_file(&(), "example.txt", FILE_LIMIT)
         .respond(|outcome| { outcome.discard(); Action!::Close })
 }
 
@@ -98,10 +95,9 @@ fn print_page(outcome: Completion[Buffer!]) -> i32 {
 
 fn main(args: Args) -> i32 {
     if args.len() == 2 {
-        let access = StaticRead::new();
         let arg = args.bytes(1).unwrap();
-        if arg.is(&access, "--read-page") { return print_page(run(file_sequence::load())); }
-        if arg.is(&access, "--join-pages") {
+        if arg.is(&(), "--read-page") { return print_page(run(file_sequence::load())); }
+        if arg.is(&(), "--join-pages") {
             let (first, second, status) = run(join(file_sequence::load(), file_sequence::load()));
             return match status {
                 Ready => {

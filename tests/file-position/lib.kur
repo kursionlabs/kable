@@ -2,7 +2,6 @@ use async::{create_file, open_file, run};
 use std::buffer::Buffer!;
 use std::io::print;
 use std::process::{Args, trap};
-use std::str::StaticRead;
 use std::time::Duration;
 use task::{Completion, PlanOutput, Sink, Stream, StreamOutcome};
 
@@ -10,8 +9,7 @@ forall Writer, Item, Write where Sink[Writer -> Item, Write], PlanOutput[Write -
 fn write_item(writer: Writer, item: Item) -> Write { writer.write(item) }
 
 fn check_timed_read() -> i32 {
-    let access = StaticRead::new();
-    let mut file = match run(open_file(&access, "large.bin")) {
+    let mut file = match run(open_file(&(), "large.bin")) {
         Ready(file) => file,
         _ => return 1,
     };
@@ -39,8 +37,7 @@ fn check_timed_read() -> i32 {
 
 fn main(args: Args) -> i32 {
     if args.len() > 1 { return check_timed_read(); }
-    let access = StaticRead::new();
-    let file = match run(create_file(&access, "mixed-writes")) {
+    let file = match run(create_file(&(), "mixed-writes")) {
         Ready(file) => file,
         _ => return 1,
     };

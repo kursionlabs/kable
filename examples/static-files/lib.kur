@@ -3,7 +3,6 @@ use std::io::{eprint, print};
 use std::option::{Option, Result};
 use std::parse::parse_u64;
 use std::process::Args;
-use std::str::StaticRead;
 
 extern "C" fn uv_chdir(path: *u8) -> i32;
 
@@ -17,8 +16,7 @@ fn main(args: Args) -> i32 {
     let port = match args.bytes(2) {
         None => 8080,
         Some(bytes) => {
-            let access = StaticRead::new();
-            match parse_u64(&access, bytes) {
+            match parse_u64(&(), bytes) {
                 Some(port) => {
                     if port > 65535 { return usage(); }
                     port as u16

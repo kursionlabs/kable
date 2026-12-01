@@ -1685,12 +1685,10 @@ path="{ROOT / 'lib/virtual_clock'}"
 """)
     (package / "lib.kur").write_text("""
 use async::read_file;
-use std::str::StaticRead;
 use task::PlanOutput;
 
 fn main() {
-    let access = StaticRead::new();
-    let file = read_file(&access, "README.md", 65_536usize).map(|outcome| outcome);
+    let file = read_file(&(), "README.md", 65_536usize).map(|outcome| outcome);
     let result = virtual_clock::run(file);
 }
 """)

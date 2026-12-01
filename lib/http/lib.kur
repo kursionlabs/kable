@@ -6,7 +6,7 @@ use std::ascii::{is_digit, to_lower};
 use std::buffer::Buffer!;
 use std::cmp::min;
 use std::option::Option;
-use std::str::{StaticRead, Str};
+use std::str::Str;
 use std::slice::ReadBytes;
 
 exposed enum Method { Other, Get, Head, Post, Patch }
@@ -334,10 +334,9 @@ fn select_file_range(&access: C, header: Str['k], total: u64) -> (u16, u64, u64)
     while end > 0 && header_space(header.at(&access, end - 1)) { end = end - 1; }
     let unit: Str['static] = "bytes=";
     if end < unit.len() { return whole; }
-    let static_access = StaticRead::new();
     let mut i = 0;
     while i < unit.len() {
-        if to_lower(header.at(&access, i)) != unit.byte_or_zero(&static_access, i) { return whole; }
+        if to_lower(header.at(&access, i)) != unit.byte_or_zero(&(), i) { return whole; }
         i = i + 1;
     }
 

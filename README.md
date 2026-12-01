@@ -5,7 +5,7 @@ connection lifetimes and llhttp for incremental HTTP request parsing.
 
 ## Build and run
 
-Use Kursal revision `e61cff4` to reproduce the integration build.
+Use Kursal revision `71457c8` to reproduce the integration build.
 Build the adjacent `../kursal` checkout with `scripts/bootstrap.sh` and
 install the libuv and llhttp development packages. Rebuild the compiler
 after updating Kursal so format strings use the same standard-library
@@ -235,12 +235,10 @@ Request `/file-with-timeout` on the printed address to read the bundled
 
 ```kursal
 use async::read_file;
-use std::str::StaticRead;
 use std::time::Duration;
 use task::PlanOutput;
 
-let access = StaticRead::new();
-read_file(&access, "example.txt", FILE_LIMIT)
+read_file(&(), "example.txt", FILE_LIMIT)
     .within(Duration::from_secs(1))
     .respond(|outcome| file_response(outcome))
 ```
@@ -533,7 +531,7 @@ bin/task-chain
 
 ### Bounded file reads
 
-`read_file(&access, path, limit)` plans a regular-file read. After the plan
+`read_file(&(), "example.txt", limit)` plans a regular-file read. After the plan
 joins, match `Completion::Ready(bytes)`, `Completion::Cancelled`, or
 `Completion::Failed(failure)`. The same cases apply to `open_file` and
 `create_file`, whose ready values are owned file handles. The work runs

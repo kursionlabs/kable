@@ -3,7 +3,7 @@ use std::io::eprint;
 use std::option::{Option, Result};
 use std::parse::parse_u64;
 use std::process::Args;
-use std::str::{StaticRead, Str};
+use std::str::Str;
 use std::time::Duration;
 use task::{Completion, Sink, Stream, TransferStep};
 
@@ -46,13 +46,12 @@ fn transfer(&mut runner: Runner!, &mut source: FileChunks!, &mut destination: Ou
 }
 
 fn copy(&mut runner: Runner!, source: Str['static], destination: Str['static], deadline: Option[Duration]) -> i32 {
-    let access = StaticRead::new();
-    let mut input = match &mut runner.run(open_file(&access, source)) {
+    let mut input = match &mut runner.run(open_file(&(), source)) {
         Ready(file) => file,
         TimedOut | Cancelled => { eprint(f"file-copy: source open cancelled\n"); return 1; },
         Failed(failure) => { eprint(f"file-copy: opening source failed ({failure})\n"); return 1; },
     };
-    let mut destination = match &mut runner.run(create_file(&access, destination)) {
+    let mut destination = match &mut runner.run(create_file(&(), destination)) {
         Ready(file) => file,
         TimedOut | Cancelled => {
             input.close();
@@ -82,12 +81,11 @@ fn usage() -> i32 {
 
 fn main(args: Args) -> i32 {
     if args.len() < 3 || args.len() > 4 { return usage(); }
-    let access = StaticRead::new();
     let source = args.bytes(1).unwrap();
     let destination = args.bytes(2).unwrap();
     let deadline = match args.bytes(3) {
         None => Option::None,
-        Some(value) => match parse_u64(&access, value) {
+        Some(value) => match parse_u64(&(), value) {
             Some(ms) => Option::Some.(Duration::from_millis(ms)),
             None => return usage(),
         },

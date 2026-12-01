@@ -1,7 +1,6 @@
 use async::{Scope!, read_file, run_with_deadline};
 use std::buffer::Buffer!;
 use std::io::eprint;
-use std::str::StaticRead;
 use std::time::Duration;
 use task::{Completion, Discard, PlanOutput};
 use task::continuation::ChainPlan!;
@@ -32,14 +31,12 @@ fn hold_handoff(outcome: Completion[Buffer!]) -> Completion[Prefix!] {
 }
 
 fn main() -> i32 {
-    let access = StaticRead::new();
-    let task: ChainPlan![Completion[Buffer!], Scope!] = read_file(&access, "example.txt", 1024)
+    let task: ChainPlan![Completion[Buffer!], Scope!] = read_file(&(), "example.txt", 1024)
         .map(|outcome| hold_handoff(outcome))
         .and_then(|prefix| {
             eprint(f"Started the footer continuation.\n");
             prefix.discard();
-            let access = StaticRead::new();
-            read_file(&access, "footer.txt", 1024)
+            read_file(&(), "footer.txt", 1024)
         });
     match run_with_deadline(task, Duration::from_millis(250)) {
         Completion::Cancelled => 0,

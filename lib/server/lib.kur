@@ -192,7 +192,7 @@ unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connec
     expect: u8, content_length: u64, body_limit: u64, bytes: *u8, len: usize, target_len: usize) -> u16 {
     let mut exists 'k. (brand, access) = Exclusive!::fresh();
     // The parser lends these bytes until the callback returns.
-    let mut bytes = if len == 0 { Str::empty(&mut access) }
+    let mut bytes = if len == 0 { Str::empty(&access) }
         else { unsafe Str::from_raw_parts_branded(bytes, len, brand) };
     let head = RequestHead.{
         major, minor, host_count, content_length,

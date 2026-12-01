@@ -3,7 +3,6 @@ use std::buffer::Buffer!;
 use std::io::{Error, Input!, eprint, print, stdin};
 use std::option::{Option, Result};
 use std::process::Args;
-use std::str::StaticRead;
 use thunk::{Discard, Resumable, Step, delay, suspend};
 
 instance Discard[Buffer!] {
@@ -39,8 +38,7 @@ fn read_message(&mut input: Input!, pending: Reader) -> Result[Option[Buffer!], 
 }
 
 fn main(args: Args) -> i32 {
-    let access = StaticRead::new();
-    let check = args.len() == 2 && args.bytes(1).unwrap().is(&access, "--check");
+    let check = args.len() == 2 && args.bytes(1).unwrap().is(&(), "--check");
     if args.len() != 1 && !check {
         eprint("usage: thunk-message [--check]\n");
         return 2;

@@ -4,12 +4,11 @@ use async::{Task!, read_file};
 use package::FILE_LIMIT;
 use std::buffer::Buffer!;
 use std::io::eprint;
-use std::str::{StaticRead, Str};
+use std::str::Str;
 use task::{Completion, PlanOutput};
 
 fn load() -> Task![Buffer!] {
-    let access = StaticRead::new();
-    read_file(&access, "example.txt", FILE_LIMIT).map(|outcome| {
+    read_file(&(), "example.txt", FILE_LIMIT).map(|outcome| {
         match outcome {
             Completion::Cancelled => {
                 eprint(f"Sequence cancelled before the second read.\n");
@@ -22,8 +21,7 @@ fn load() -> Task![Buffer!] {
     }).and_then(|first| {
         let mut first = first;
         let path = footer_path(&mut first);
-        let access = StaticRead::new();
-        read_file(&access, path, FILE_LIMIT).map(|outcome| append_footer(first, outcome))
+        read_file(&(), path, FILE_LIMIT).map(|outcome| append_footer(first, outcome))
     })
 }
 

@@ -5,7 +5,7 @@ use std::option::Option;
 use std::parse;
 use std::raw::raw_get;
 use std::slice::ReadBytes;
-use std::str::{StaticRead, Str};
+use std::str::Str;
 
 struct Segment { start: usize, length: usize }
 struct Capture { name: Str['static], segment: Segment }
@@ -59,12 +59,11 @@ impl Captures! {
     }
 
     fn find(&mut self, name: Str['static]) -> Option[Segment] {
-        let access = StaticRead::new();
         match self {
             Empty => { self = Captures!::Empty; Option::None },
             One(c) => {
                 self = Captures!::One.(c);
-                if c.name.is(&access, name) { Option::Some.(c.segment) } else { Option::None }
+                if c.name.is(&(), name) { Option::Some.(c.segment) } else { Option::None }
             },
             Many(items) => {
                 let mut items = items;
@@ -72,7 +71,7 @@ impl Captures! {
                 let mut i = 0usize;
                 while i < &mut items.len() && found.is_none() {
                     let c = &mut items.at(i);
-                    if c.name.is(&access, name) { found = Option::Some.(c.segment); }
+                    if c.name.is(&(), name) { found = Option::Some.(c.segment); }
                     i = i + 1;
                 }
                 self = Captures!::Many.(items);
@@ -88,17 +87,16 @@ impl Captures! {
 
 forall C, 'k where ReadBytes[C, Str['k]].
 fn match_path(&access: C, target: Str['k], pattern: Str['static]) -> Option[Captures!] {
-    let literals = StaticRead::new();
     let path = target.take(target.find_byte(&access, b'?', 0).unwrap_or(target.len()));
     let mut captures = Captures!::empty();
     let mut pattern_start = 0usize;
     let mut path_start = 0usize;
     while pattern_start <= pattern.len() && path_start <= path.len() {
-        let pattern_end = pattern.find_byte(&literals, b'/', pattern_start).unwrap_or(pattern.len());
+        let pattern_end = pattern.find_byte(&(), b'/', pattern_start).unwrap_or(pattern.len());
         let path_end = path.find_byte(&access, b'/', path_start).unwrap_or(path.len());
         let part = pattern.slice(pattern_start, pattern_end);
         let value = path.slice(path_start, path_end);
-        if part.len() > 1 && part.byte_or_zero(&literals, 0) == b':' {
+        if part.len() > 1 && part.byte_or_zero(&(), 0) == b':' {
             if value.is_empty() { captures.destroy(); return Option::None; }
             let segment = Segment.{ start: path_start, length: value.len() };
             captures = captures.add(Capture.{ name: part.skip(1), segment });

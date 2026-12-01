@@ -6,7 +6,6 @@ use std::mem::alloca;
 use std::option::{Option, Result};
 use std::ptr::null;
 use std::process::trap;
-use std::str::StaticRead;
 use std::time::Duration;
 use task::{Completion, DeadlineStatus, Discard, Failure, PlanOutput, Sleep!, join, sleep};
 use task::driver::Plan;
@@ -348,8 +347,7 @@ fn check_synchronous_submission() -> bool {
 }
 
 fn check_file_fault(fault: u8) -> bool {
-    let access = StaticRead::new();
-    let file = match run(open_file(&access, "/proc/self/exe")) {
+    let file = match run(open_file(&(), "/proc/self/exe")) {
         Ready(file) => file,
         _ => return false,
     };
@@ -376,8 +374,7 @@ fn check_file_fault(fault: u8) -> bool {
 }
 
 fn check_file_path() -> bool {
-    let access = StaticRead::new();
-    let rejected_nul = match run(open_file(&access, "/proc/self/exe\x00ignored")) {
+    let rejected_nul = match run(open_file(&(), "/proc/self/exe\x00ignored")) {
         Failed(failure) => match file_error_kind(failure) {
             InvalidInput => true,
             _ => false,
@@ -386,7 +383,7 @@ fn check_file_path() -> bool {
         _ => false,
     };
 
-    let plan = open_file(&access, "/proc/self/exe");
+    let plan = open_file(&(), "/proc/self/exe");
     let expected = unsafe kable_test_file_fault_begin(2);
     let rejected_registration = match run(plan) {
         Failed(failure) => match failure {
