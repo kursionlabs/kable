@@ -61,7 +61,7 @@ fn check_within() -> bool {
 }
 
 fn reclaim_limited_buffer(result: ((Buffer!, Completion[()]), DeadlineStatus), local: bool) -> bool {
-    var ((bytes, status), deadline) = result;
+    let mut ((bytes, status), deadline) = result;
     let expected = match deadline {
         TimedOut => local,
         Cancelled => !local,
@@ -87,7 +87,7 @@ fn check_map() -> bool {
     let second = Buffer!::new().put("b");
     let first = sleep(Duration::from_nanos(0)).map(|status| label(first, winner_label, status));
     let second = sleep(Duration::from_secs(30)).map(|status| label(second, loser_label, status));
-    var ((first, ready), (second, loser_ready), status) = run(select(first, second));
+    let mut ((first, ready), (second, loser_ready), status) = run(select(first, second));
     let valid = won(status, Side::First) && ready && !loser_ready && &first.len() == 5 && &second.len() == 6;
     first.dispose();
     second.dispose();
@@ -96,7 +96,7 @@ fn check_map() -> bool {
     let suffix = Buffer!::new().put("cancelled");
     let bytes = Buffer!::new();
     let task = sleep(Duration::from_secs(30)).map(|status| label(bytes, suffix, status));
-    var (bytes, ready) = run_with_deadline(task, Duration::from_nanos(0));
+    let mut (bytes, ready) = run_with_deadline(task, Duration::from_nanos(0));
     let valid = !ready && &bytes.len() == 9usize;
     bytes.dispose();
     if valid { print(f"Mapped the winning and cancelled outcomes with owned closures.\n"); }
@@ -133,7 +133,7 @@ fn check_nested_deadline() -> bool {
     let (timer, race, nested_status) = nested;
     let (a, b, selection) = race;
     let race_cancelled = cancelled(selection) && cancelled(a) && cancelled(b);
-    var (buffer, first_status) = first;
+    let mut (buffer, first_status) = first;
     let length = &buffer.len();
     buffer.dispose();
     if !ready(first_status) || length != 5 || !cancelled(status) || !cancelled(nested_status)

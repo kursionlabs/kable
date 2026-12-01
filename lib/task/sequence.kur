@@ -9,7 +9,7 @@ use thunk::Thunk!;
 forall Engine.
 trait Clock {
     /// Elapsed time since the engine's monotonic clock origin.
-    fn now(&engine: Engine) -> Duration;
+    fn now(&mut engine: Engine) -> Duration;
 }
 
 /// A joined stage and whether its parent deadline expired while driving it.
@@ -20,7 +20,7 @@ forall Task, Engine -> Output.
 trait StageDriver {
     /// The deadline uses the same clock as now, so preparation time also
     /// counts against the budget.
-    fn drive(task: Task, &engine: Engine, deadline: Option[Duration]) -> StageResult[Output];
+    fn drive(task: Task, &mut engine: Engine, deadline: Option[Duration]) -> StageResult[Output];
 }
 
 forall Task.
@@ -79,7 +79,7 @@ impl Sequence![Stages, Input] {
     /// Uses the sequence as a child of a regular plan on a continuation driver.
     forall Driver where SequencePlan[Stages, Driver -> Input].
     fn into_plan(self) -> ChainPlan![SequenceOutcome[Input], Driver] {
-        var { stages } = self;
+        let mut { stages } = self;
         SequencePlan[Stages, Driver -> Input]::build(stages)
     }
 
@@ -104,7 +104,7 @@ impl Sequence![Stages, Input] {
     forall State, Task, Output, Env where PlanOutput[Task -> Output], Copy[Env].
     fn then_owned_with(self, state: State, resume: closure[Env](State, Input) -> Option[Task],
         cancel: fn(State, Option[Input]) -> ()) -> Sequence![Then![Stages, State, Input, Task, Env], Output] {
-        var { stages } = self;
+        let mut { stages } = self;
         Sequence!.{ stages: Then!.{ previous: stages, handoff: thunk::defer(state, resume, cancel) } }
     }
 }
@@ -115,7 +115,7 @@ trait SequencePlan { fn build(stages: Stages) -> ChainPlan![SequenceOutcome[Outp
 forall Task, Driver, Output where PlanOutput[Task -> Output], Plan[Task, Driver -> Output].
 instance SequencePlan[First![Task], Driver -> Output] {
     fn build(stages: First![Task]) -> ChainPlan![SequenceOutcome[Output], Driver] {
-        var { task } = stages;
+        let mut { task } = stages;
         erase(task.map(|output| SequenceOutcome::Finished.(output)))
     }
 }
@@ -125,7 +125,7 @@ forall Previous, State, Input, Next, Output, Env, Driver where Copy[Env],
     Plan[Next, Driver -> Output], PlanOutput[Next -> Output].
 instance SequencePlan[Then![Previous, State, Input, Next, Env], Driver -> Output] {
     fn build(stages: Then![Previous, State, Input, Next, Env]) -> ChainPlan![SequenceOutcome[Output], Driver] {
-        var { previous, handoff } = stages;
+        let mut { previous, handoff } = stages;
         let prior = SequencePlan[Previous, Driver -> Input]::build(previous);
         chain(prior, handoff, |handoff, input| resume_handoff[State, Input, Next, Output, Env](handoff, input),
             cancel_handoff[State, Input, Next, Output, Env], resolve_sequence[Output])
@@ -166,14 +166,14 @@ fn resolve_sequence(result: SequenceOutcome[Output], status: Resolution) -> Sequ
 
 forall Stages, Engine -> Output.
 trait Chain {
-    fn drive(stages: Stages, &engine: Engine, deadline: Option[Duration]) -> SequenceOutcome[StageResult[Output]];
+    fn drive(stages: Stages, &mut engine: Engine, deadline: Option[Duration]) -> SequenceOutcome[StageResult[Output]];
 }
 
 forall Engine where Clock[Engine].
-fn remaining_budget(&engine: Engine, deadline: Option[Duration]) -> Option[Duration] {
+fn remaining_budget(&mut engine: Engine, deadline: Option[Duration]) -> Option[Duration] {
     match deadline {
         Some(end) => {
-            let now = Clock[Engine]::now(&engine);
+            let now = Clock[Engine]::now(&mut engine);
             Option::Some.(end.sub(now))
         },
         None => Option::None,
@@ -182,19 +182,19 @@ fn remaining_budget(&engine: Engine, deadline: Option[Duration]) -> Option[Durat
 
 forall Task, Output, Engine where StageDriver[Task, Engine -> Output].
 instance Chain[First![Task], Engine -> Output] {
-    fn drive(stages: First![Task], &engine: Engine, deadline: Option[Duration]) -> SequenceOutcome[StageResult[Output]] {
-        var { task } = stages;
-        SequenceOutcome::Finished.(StageDriver[Task, Engine -> Output]::drive(task, &engine, deadline))
+    fn drive(stages: First![Task], &mut engine: Engine, deadline: Option[Duration]) -> SequenceOutcome[StageResult[Output]] {
+        let mut { task } = stages;
+        SequenceOutcome::Finished.(StageDriver[Task, Engine -> Output]::drive(task, &mut engine, deadline))
     }
 }
 
 forall Previous, State, Input, Task, Env, Output, Engine
     where Copy[Env], Clock[Engine], Chain[Previous, Engine -> Input], StageDriver[Task, Engine -> Output].
 instance Chain[Then![Previous, State, Input, Task, Env], Engine -> Output] {
-    fn drive(stages: Then![Previous, State, Input, Task, Env], &engine: Engine, deadline: Option[Duration])
+    fn drive(stages: Then![Previous, State, Input, Task, Env], &mut engine: Engine, deadline: Option[Duration])
         -> SequenceOutcome[StageResult[Output]] {
-        var { previous, handoff } = stages;
-        let stage = match Chain[Previous, Engine -> Input]::drive(previous, &engine, deadline) {
+        let mut { previous, handoff } = stages;
+        let stage = match Chain[Previous, Engine -> Input]::drive(previous, &mut engine, deadline) {
             Finished(stage) => stage,
             Stopped => {
                 handoff.discard_with(Option::None);
@@ -205,8 +205,8 @@ instance Chain[Then![Previous, State, Input, Task, Env], Engine -> Output] {
                 return SequenceOutcome::Cancelled;
             },
         };
-        var { output: input, deadline_expired } = stage;
-        let expired = deadline_expired || (match remaining_budget(&engine, deadline) {
+        let mut { output: input, deadline_expired } = stage;
+        let expired = deadline_expired || (match remaining_budget(&mut engine, deadline) {
             Some(duration) => duration.is_zero(),
             None => false,
         });
@@ -215,7 +215,7 @@ instance Chain[Then![Previous, State, Input, Task, Env], Engine -> Output] {
             return SequenceOutcome::Cancelled;
         }
         match handoff.resume(input) {
-            Some(task) => SequenceOutcome::Finished.(StageDriver[Task, Engine -> Output]::drive(task, &engine, deadline)),
+            Some(task) => SequenceOutcome::Finished.(StageDriver[Task, Engine -> Output]::drive(task, &mut engine, deadline)),
             None => SequenceOutcome::Stopped,
         }
     }
@@ -223,11 +223,11 @@ instance Chain[Then![Previous, State, Input, Task, Env], Engine -> Output] {
 
 /// Drives the chain with one absolute deadline for all stages and handoffs.
 forall Stages, Output, Engine where Chain[Stages, Engine -> Output].
-fn drive_sequence_until(sequence: Sequence![Stages, Output], &engine: Engine, deadline: Option[Duration]) -> SequenceOutcome[Output] {
-    var { stages } = sequence;
-    match Chain[Stages, Engine -> Output]::drive(stages, &engine, deadline) {
+fn drive_sequence_until(sequence: Sequence![Stages, Output], &mut engine: Engine, deadline: Option[Duration]) -> SequenceOutcome[Output] {
+    let mut { stages } = sequence;
+    match Chain[Stages, Engine -> Output]::drive(stages, &mut engine, deadline) {
         Finished(stage) => {
-            var { output, deadline_expired } = stage;
+            let mut { output, deadline_expired } = stage;
             SequenceOutcome::Finished.(output)
         },
         Stopped => SequenceOutcome::Stopped,

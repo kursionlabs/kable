@@ -5,7 +5,7 @@ connection lifetimes and llhttp for incremental HTTP request parsing.
 
 ## Build and run
 
-Use Kursal revision `1fc14d2` to reproduce the integration build.
+Use Kursal revision `bb180db` to reproduce the integration build.
 Build the adjacent `../kursal` checkout with `scripts/bootstrap.sh` and
 install the libuv and llhttp development packages. Rebuild the compiler
 after updating Kursal so format strings use the same standard-library
@@ -66,7 +66,7 @@ finish in any order. A reset before handoff skips the update. A reset after an
 update can lose the response to that update.
 
 Register an item route with `.get("/todos/:id", show)`. In the handler,
-`&request.path_param("id", parse_usize)` reads the captured bytes and returns
+`&mut request.path_param("id", parse_usize)` (using `http::path::parse_usize`) reads the captured bytes and returns
 an optional integer. Each named segment matches one nonempty path segment.
 Matching excludes the query string and preserves percent escapes. If multiple
 routes match the same method and path, the first registered handler runs.
@@ -148,8 +148,8 @@ use server::{Action!, after, reply};
 use std::time::Duration;
 
 fn hello(request: Request!) -> Action! {
-    var request = request;
-    let delayed = &request.path_is("/delay");
+    let mut request = request;
+    let delayed = &mut request.path_is("/delay");
     request.destroy();
 
     if delayed {
@@ -239,7 +239,7 @@ use std::str::StaticRead;
 use std::time::Duration;
 use task::PlanOutput;
 
-var access = StaticRead::new();
+let access = StaticRead::new();
 read_file(&access, "example.txt", FILE_LIMIT)
     .within(Duration::from_secs(1))
     .respond(|outcome| file_response(outcome))

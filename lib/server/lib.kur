@@ -159,7 +159,7 @@ unsafe fn send_response(client: *u8, response: Response!, head: bool, http10: bo
     let (response, body) = response.into_parts();
     match body {
         Buffered(bytes) => {
-            var bytes = bytes;
+            let mut bytes = bytes;
             let length = &bytes.len() as u64;
             let headers = response.encode(ResponseFraming::Fixed.(length), http10);
             let wire = if head {
@@ -190,9 +190,9 @@ unsafe fn apply(client: *u8, action: Action!, head: bool, http10: bool) -> i32 {
 
 unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connect: u8,
     expect: u8, content_length: u64, body_limit: u64, bytes: *u8, len: usize, target_len: usize) -> u16 {
-    var exists 'k. (brand, access) = Exclusive!::fresh();
+    let mut exists 'k. (brand, access) = Exclusive!::fresh();
     // The parser lends these bytes until the callback returns.
-    var bytes = if len == 0 { Str::empty(&access) }
+    let mut bytes = if len == 0 { Str::empty(&mut access) }
         else { unsafe Str::from_raw_parts_branded(bytes, len, brand) };
     let head = RequestHead.{
         major, minor, host_count, content_length,
@@ -289,8 +289,8 @@ impl Server! {
         }
     }
 
-    fn port(&self) -> u16 {
-        var { raw, context } = self;
+    fn port(&mut self) -> u16 {
+        let mut { raw, context } = self;
         let port = unsafe kable_port(raw);
         self = Server!.{ raw, context };
         port
@@ -298,14 +298,14 @@ impl Server! {
 
     /// Closes a bound server before running it.
     fn stop(self) {
-        var { raw, context } = self;
+        let mut { raw, context } = self;
         unsafe kable_stop(raw);
         unsafe release_handler(context);
     }
 
     /// Runs until interrupted or a listener error shuts down the scope.
     fn run(self) -> Result[(), i32] {
-        var { raw, context } = self;
+        let mut { raw, context } = self;
         let status = unsafe kable_run(raw);
         unsafe release_handler(context);
         if status == 0i32 { Result::Ok.(()) } else { Result::Err.(status) }

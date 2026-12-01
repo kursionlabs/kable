@@ -123,8 +123,8 @@ fn create_file(&cx: C, path: S) -> FilePathPlan![OutputFile!] {
 
 impl OutputFile! {
     /// The next sequential write starts here, including after a partial write.
-    fn position(&self) -> u64 {
-        var { fd, position } = self;
+    fn position(&mut self) -> u64 {
+        let mut { fd, position } = self;
         self = OutputFile!.{ fd, position };
         position
     }
@@ -136,7 +136,7 @@ impl OutputFile! {
     }
 
     fn close(self) -> Result[(), i32] {
-        var { fd, position } = self;
+        let mut { fd, position } = self;
         let status = unsafe kable_file_close_descriptor(fd);
         if status < 0 { Result::Err.(status) } else { Result::Ok.(()) }
     }
@@ -146,19 +146,19 @@ instance Sink[OutputFile! -> Buffer!,
     Map![WriteChunk!, (OutputFile!, Buffer!, usize, Completion[()]), (OutputFile!, Buffer!, Completion[()]), ()]] {
     fn write(file: OutputFile!, bytes: Buffer!)
         -> Map![WriteChunk!, (OutputFile!, Buffer!, usize, Completion[()]), (OutputFile!, Buffer!, Completion[()]), ()] {
-        var file = file;
-        let offset = &file.position();
+        let mut file = file;
+        let offset = &mut file.position();
         file.write_chunk(offset, bytes).map(|result| {
             let (file, bytes, count, status) = result;
-            var { fd, position } = file;
+            let mut { fd, position } = file;
             (OutputFile!.{ fd, position: position + count as u64 }, bytes, status)
         })
     }
 }
 
 impl OpenedFile! {
-    fn len(&self) -> u64 {
-        var { fd, length } = self;
+    fn len(&mut self) -> u64 {
+        let mut { fd, length } = self;
         self = OpenedFile!.{ fd, length };
         length
     }
@@ -167,8 +167,8 @@ impl OpenedFile! {
     /// The joined outcome returns the file on success, failure, or cancellation.
     /// An empty buffer indicates the end of the file or a zero limit.
     fn read_chunk(self, offset: u64, limit: usize) -> ReadChunk! {
-        var file = self;
-        let length = &file.len();
+        let mut file = self;
+        let length = &mut file.len();
         let remaining = if offset < length { length - offset } else { 0 };
         let limit = if remaining < limit as u64 { remaining as usize } else { limit };
         ReadChunk!.{ file, offset, limit, bytes: Option::None, request: FileRequest!::empty() }
@@ -180,13 +180,13 @@ impl OpenedFile! {
     }
 
     fn close(self) {
-        var { fd, length } = self;
+        let mut { fd, length } = self;
         unsafe kable_file_close_descriptor(fd);
     }
 
     /// Transfers responsibility for closing the descriptor to the caller.
     unsafe fn into_parts(self) -> (i32, u64) {
-        var { fd, length } = self;
+        let mut { fd, length } = self;
         (fd, length)
     }
 }
@@ -197,14 +197,14 @@ instance Discard[OpenedFile!] {
 
 impl FileChunks! {
     /// The number of requested bytes still unread, including after early EOF.
-    fn remaining(&self) -> u64 {
-        var { file, offset, remaining } = self;
+    fn remaining(&mut self) -> u64 {
+        let mut { file, offset, remaining } = self;
         self = FileChunks!.{ file, offset, remaining };
         remaining
     }
 
     fn close(self) {
-        var { file, offset, remaining } = self;
+        let mut { file, offset, remaining } = self;
         file.close();
     }
 }
@@ -218,13 +218,13 @@ instance Stream[FileChunks! ->
     /// Plans a read of at most 64 KiB and advances only by the bytes read.
     fn next(source: FileChunks!)
         -> Map![ReadChunk!, (OpenedFile!, Completion[Buffer!]), (FileChunks!, StreamOutcome[Buffer!]), (u64, u64)] {
-        var { file, offset, remaining } = source;
+        let mut { file, offset, remaining } = source;
         let limit = if remaining < FILE_CHUNK { remaining } else { FILE_CHUNK };
         file.read_chunk(offset, limit as usize).map(|result| {
             let (file, outcome) = result;
             let (outcome, count) = match outcome {
                 Completion::Ready(bytes) => {
-                    var bytes = bytes;
+                    let mut bytes = bytes;
                     let count = &bytes.len() as u64;
                     let item = if count == 0 {
                         bytes.dispose();
@@ -266,16 +266,16 @@ const NOT_STARTED: i32 = 4;
 const INVALID_PLAN: i32 = 5;
 
 forall Env.
-unsafe fn register_node(raw: *u8, register: closure[Env](&_: ScopeState!) -> Option[usize]) -> usize {
+unsafe fn register_node(raw: *u8, register: closure[Env](&mut _: ScopeState!) -> Option[usize]) -> usize {
     let ptr = unsafe (raw as *ScopeState!);
-    var state = unsafe *ptr;
-    let id = register(&state);
+    let mut state = unsafe *ptr;
+    let id = register(&mut state);
     unsafe *ptr = state;
     id.unwrap_or(usize::MAX)
 }
 
 unsafe fn add_leaf(raw: *u8) -> usize {
-    unsafe register_node(raw, |&state| &state.add_leaf())
+    unsafe register_node(raw, |&mut state| &mut state.add_leaf())
 }
 
 unsafe fn add_pair(raw: *u8, kind: u8, first: usize, second: usize) -> usize {
@@ -284,7 +284,7 @@ unsafe fn add_pair(raw: *u8, kind: u8, first: usize, second: usize) -> usize {
         1u8 => PairKind::Join,
         _ => return usize::MAX,
     };
-    unsafe register_node(raw, |&state| &state.add_pair(Pair.{ kind, first, second }))
+    unsafe register_node(raw, |&mut state| &mut state.add_pair(Pair.{ kind, first, second }))
 }
 
 fn resource_id(id: usize) -> Resource {
@@ -295,21 +295,21 @@ fn resource_id(id: usize) -> Resource {
 // branch wins, what to cancel, and when all resources have retired.
 unsafe fn scope_event(raw: *u8, event: u8, id: usize) -> usize {
     let ptr = unsafe (raw as *ScopeState!);
-    var state = unsafe *ptr;
+    let mut state = unsafe *ptr;
     if event == 8u8 {
         state.destroy();
         (unsafe HeapAllocator::adopt_raw(raw)).dispose();
         return 0usize;
     }
     let result = match event {
-        0u8 => if &state.begin(registered(id)) { 1usize } else { 0usize },
-        1u8 => { &state.started(resource_id(id)); 0usize },
-        2u8 => { &state.retired(resource_id(id)); 0usize },
-        3u8 => if &state.pending() { 1usize } else { 0usize },
-        4u8 => if &state.complete(id) { 1usize } else { 0usize },
-        5u8 => { &state.cancel(); 0usize },
-        6u8 => (&state.take_cancel()).unwrap_or(usize::MAX),
-        7u8 => match &state.result(registered(id)) {
+        0u8 => if &mut state.begin(registered(id)) { 1usize } else { 0usize },
+        1u8 => { &mut state.started(resource_id(id)); 0usize },
+        2u8 => { &mut state.retired(resource_id(id)); 0usize },
+        3u8 => if &mut state.pending() { 1usize } else { 0usize },
+        4u8 => if &mut state.complete(id) { 1usize } else { 0usize },
+        5u8 => { &mut state.cancel(); 0usize },
+        6u8 => (&mut state.take_cancel()).unwrap_or(usize::MAX),
+        7u8 => match &mut state.result(registered(id)) {
             Some(result) => match result {
                 Cancelled => CANCELLED as usize,
                 Completed => COMPLETED as usize,
@@ -319,7 +319,7 @@ unsafe fn scope_event(raw: *u8, event: u8, id: usize) -> usize {
             },
             None => usize::MAX,
         },
-        9u8 => if &state.joined() { 1usize } else { 0usize },
+        9u8 => if &mut state.joined() { 1usize } else { 0usize },
         _ => 0usize,
     };
     unsafe *ptr = state;
@@ -347,9 +347,9 @@ impl Scope! {
     }
 
     /// Registers the required host and lends the native scope through collection.
-    unsafe fn require_host(&self, key: u64) -> *u8 {
-        var { raw } = self;
-        var scope = unsafe kable_scope_require_host(raw, key);
+    unsafe fn require_host(&mut self, key: u64) -> *u8 {
+        let mut { raw } = self;
+        let mut scope = unsafe kable_scope_require_host(raw, key);
         self = Scope!.{ raw };
         scope
     }
@@ -357,17 +357,17 @@ impl Scope! {
     /// The context lives through collection. Start schedules an asynchronous
     /// completion on the supplied loop. Stop returns zero to retire now or
     /// one to wait for the completion callback.
-    unsafe fn add_operation(&self, context: *u8,
+    unsafe fn add_operation(&mut self, context: *u8,
         start: unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32,
         stop: unsafe fn(*u8) -> u8) -> Option[usize] {
-        var { raw } = self;
+        let mut { raw } = self;
         let id = unsafe kable_scope_add_operation(raw, context, start, stop);
         self = Scope!.{ raw };
         registered(id)
     }
 
-    fn run(&self, root: Option[usize], deadline: Option[Duration], loop: RunLoop) -> bool {
-        var { raw } = self;
+    fn run(&mut self, root: Option[usize], deadline: Option[Duration], loop: RunLoop) -> bool {
+        let mut { raw } = self;
         let root = root.unwrap_or(usize::MAX);
         let (end_ms, timed) = match deadline {
             None => (0u64, 0u8),
@@ -381,8 +381,8 @@ impl Scope! {
         expired != 0
     }
 
-    fn result(&self, id: Option[usize]) -> Resolution {
-        var { raw } = self;
+    fn result(&mut self, id: Option[usize]) -> Resolution {
+        let mut { raw } = self;
         let code = unsafe kable_scope_result(raw, id.unwrap_or(usize::MAX));
         self = Scope!.{ raw };
         if code == CANCELLED { return Resolution::Cancelled; }
@@ -396,7 +396,7 @@ impl Scope! {
     }
 
     fn close(self) {
-        var { raw } = self;
+        let mut { raw } = self;
         unsafe kable_scope_free(raw);
     }
 }
@@ -414,17 +414,17 @@ instance PlanOutput[FilePathPlan![Item] -> Completion[Item]] {}
 
 forall Item.
 instance Plan[FilePathPlan![Item], Scope! -> Completion[Item]] {
-    fn stage(&task: FilePathPlan![Item], &scope: Scope!) -> Option[usize] {
-        var { path, limit, mode, request, result } = task;
+    fn stage(&mut task: FilePathPlan![Item], &mut scope: Scope!) -> Option[usize] {
+        let mut { path, limit, mode, request, result } = task;
         let raw = unsafe kable_file_new(unsafe &path.as_ptr(), &path.len(), limit, mode);
-        let id = unsafe &request.register(&scope, raw);
+        let id = unsafe &mut request.register(&mut scope, raw);
         task = FilePathPlan!.{ path, limit, mode, request, result };
         id
     }
 
-    fn collect(task: FilePathPlan![Item], &scope: Scope!) -> Completion[Item] {
-        var { path, limit, mode, request, result } = task;
-        let outcome = unsafe request.collect(&scope, result);
+    fn collect(task: FilePathPlan![Item], &mut scope: Scope!) -> Completion[Item] {
+        let mut { path, limit, mode, request, result } = task;
+        let outcome = unsafe request.collect(&mut scope, result);
         path.dispose();
         outcome
     }
@@ -433,9 +433,9 @@ instance Plan[FilePathPlan![Item], Scope! -> Completion[Item]] {
 instance PlanOutput[ReadChunk! -> (OpenedFile!, Completion[Buffer!])] {}
 
 instance Plan[ReadChunk!, Scope! -> (OpenedFile!, Completion[Buffer!])] {
-    fn stage(&task: ReadChunk!, &scope: Scope!) -> Option[usize] {
-        var { file, offset, limit, bytes, request } = task;
-        var { fd, length } = file;
+    fn stage(&mut task: ReadChunk!, &mut scope: Scope!) -> Option[usize] {
+        let mut { file, offset, limit, bytes, request } = task;
+        let mut { fd, length } = file;
         let (id, bytes) = match bytes {
             Some(bytes) => (Option::None, Option::Some.(bytes)),
             None => {
@@ -444,15 +444,15 @@ instance Plan[ReadChunk!, Scope! -> (OpenedFile!, Completion[Buffer!])] {
                 } else {
                     match Buffer!::try_with_capacity(limit) {
                         Ok(bytes) => {
-                            var bytes = bytes;
-                            let dest = unsafe &bytes.tail_ptr();
+                            let mut bytes = bytes;
+                            let dest = unsafe &mut bytes.tail_ptr();
                             (Option::Some.(bytes), dest)
                         },
                         Err(_) => (Option::None, null()),
                     }
                 };
                 let raw = unsafe kable_file_chunk(fd, offset, dest, limit);
-                let id = unsafe &request.register(&scope, raw);
+                let id = unsafe &mut request.register(&mut scope, raw);
                 (id, bytes)
             },
         };
@@ -460,9 +460,9 @@ instance Plan[ReadChunk!, Scope! -> (OpenedFile!, Completion[Buffer!])] {
         id
     }
 
-    fn collect(task: ReadChunk!, &scope: Scope!) -> (OpenedFile!, Completion[Buffer!]) {
-        var { file, offset, limit, bytes, request } = task;
-        let outcome = match unsafe request.collect(&scope, collect_chunk_count) {
+    fn collect(task: ReadChunk!, &mut scope: Scope!) -> (OpenedFile!, Completion[Buffer!]) {
+        let mut { file, offset, limit, bytes, request } = task;
+        let outcome = match unsafe request.collect(&mut scope, collect_chunk_count) {
             Ready(count) => {
                 let outcome = match bytes {
                     Some(bytes) => Completion::Ready.(unsafe bytes.commit(count)),
@@ -482,55 +482,55 @@ instance Plan[ReadChunk!, Scope! -> (OpenedFile!, Completion[Buffer!])] {
 instance PlanOutput[WriteChunk! -> (OutputFile!, Buffer!, usize, Completion[()])] {}
 
 instance Plan[WriteChunk!, Scope! -> (OutputFile!, Buffer!, usize, Completion[()])] {
-    fn stage(&task: WriteChunk!, &scope: Scope!) -> Option[usize] {
-        var { file, offset, bytes, request } = task;
-        var { fd, position } = file;
+    fn stage(&mut task: WriteChunk!, &mut scope: Scope!) -> Option[usize] {
+        let mut { file, offset, bytes, request } = task;
+        let mut { fd, position } = file;
         let raw = unsafe kable_file_write_chunk(fd, offset, unsafe &bytes.as_ptr(), &bytes.len());
-        let id = unsafe &request.register(&scope, raw);
+        let id = unsafe &mut request.register(&mut scope, raw);
         task = WriteChunk!.{ file: OutputFile!.{ fd, position }, offset, bytes, request };
         id
     }
 
-    fn collect(task: WriteChunk!, &scope: Scope!) -> (OutputFile!, Buffer!, usize, Completion[()]) {
-        var { file, offset, bytes, request } = task;
-        let (count, status) = request.collect_write(&scope);
+    fn collect(task: WriteChunk!, &mut scope: Scope!) -> (OutputFile!, Buffer!, usize, Completion[()]) {
+        let mut { file, offset, bytes, request } = task;
+        let (count, status) = request.collect_write(&mut scope);
         (file, bytes, count, status)
     }
 }
 
 instance PlanDriver[Scope!] {
-    fn timer(&scope: Scope!, duration: Duration) -> Option[usize] {
-        var { raw } = scope;
+    fn timer(&mut scope: Scope!, duration: Duration) -> Option[usize] {
+        let mut { raw } = scope;
         let id = unsafe kable_scope_add_timer(raw, timer_millis(duration));
         scope = Scope!.{ raw };
         registered(id)
     }
 
-    fn pair(&scope: Scope!, pair: Pair) -> Option[usize] {
-        var { kind, first, second } = pair;
+    fn pair(&mut scope: Scope!, pair: Pair) -> Option[usize] {
+        let mut { kind, first, second } = pair;
         let tag = match kind {
             Select => 0u8,
             Join => 1u8,
         };
-        var { raw } = scope;
+        let mut { raw } = scope;
         let id = unsafe kable_scope_add_pair(raw, tag, first, second);
         scope = Scope!.{ raw };
         registered(id)
     }
 
-    fn result(&scope: Scope!, id: Option[usize]) -> Resolution { &scope.result(id) }
+    fn result(&mut scope: Scope!, id: Option[usize]) -> Resolution { &mut scope.result(id) }
 }
 
 forall Task, Output where Plan[Task, Scope! -> Output].
 fn run_standalone(task: Task, deadline: Option[Duration]) -> Output {
-    var { output, deadline_expired } = drive_on_loop(task, deadline, RunLoop::Standalone);
+    let mut { output, deadline_expired } = drive_on_loop(task, deadline, RunLoop::Standalone);
     output
 }
 
 forall Task, Output where Plan[Task, Scope! -> Output].
 fn drive_on_loop(task: Task, deadline: Option[Duration], loop: RunLoop) -> StageResult[Output] {
     let (output, deadline_expired) = prepare(task, Scope!::new()).drive(
-        |&scope, root| &scope.run(root, deadline, loop), Scope!::close);
+        |&mut scope, root| &mut scope.run(root, deadline, loop), Scope!::close);
     StageResult.{ output, deadline_expired }
 }
 
@@ -551,28 +551,28 @@ struct Runner! { loop: *u8 }
 impl Runner! {
     /// Runs and joins one plan on this loop.
     forall Task, Output where Plan[Task, Scope! -> Output].
-    fn run(&self, task: Task) -> Output {
-        var { output, deadline_expired } = &self.drive(task, Option::None);
+    fn run(&mut self, task: Task) -> Output {
+        let mut { output, deadline_expired } = &mut self.drive(task, Option::None);
         output
     }
 
     /// Includes setup time in the parent budget and joins all children before returning.
     forall Task, Output where Plan[Task, Scope! -> Output].
-    fn run_with_deadline(&self, task: Task, duration: Duration) -> Output {
+    fn run_with_deadline(&mut self, task: Task, duration: Duration) -> Output {
         let deadline = deadline_after(duration);
-        var { output, deadline_expired } = &self.drive(task, Option::Some.(deadline));
+        let mut { output, deadline_expired } = &mut self.drive(task, Option::Some.(deadline));
         output
     }
 
     /// Runs a sequence on this loop with one optional budget for all stages.
     forall Stages, Output where Chain[Stages, Runner! -> Output].
-    fn run_sequence(&self, plan: Sequence![Stages, Output], budget: Option[Duration]) -> SequenceOutcome[Output] {
-        drive_sequence_until(plan, &self, sequence_deadline(budget))
+    fn run_sequence(&mut self, plan: Sequence![Stages, Output], budget: Option[Duration]) -> SequenceOutcome[Output] {
+        drive_sequence_until(plan, &mut self, sequence_deadline(budget))
     }
 
     forall Task, Output where Plan[Task, Scope! -> Output].
-    fn drive(&self, task: Task, deadline: Option[Duration]) -> StageResult[Output] {
-        var { loop } = self;
+    fn drive(&mut self, task: Task, deadline: Option[Duration]) -> StageResult[Output] {
+        let mut { loop } = self;
         self = Runner!.{ loop };
         drive_on_loop(task, deadline, RunLoop::Reusable.(loop))
     }
@@ -581,22 +581,22 @@ impl Runner! {
 /// Lends one runner to the callback and closes it when the callback returns.
 /// Loop startup failures are reported through the plans' outcomes.
 forall Env, Output.
-fn with_runner(body: closure[Env](&_: Runner!) -> Output) -> Output {
-    var runner = Runner!.{ loop: unsafe kable_runner_new() };
-    let output = body(&runner);
-    var { loop } = runner;
+fn with_runner(body: closure[Env](&mut _: Runner!) -> Output) -> Output {
+    let mut runner = Runner!.{ loop: unsafe kable_runner_new() };
+    let output = body(&mut runner);
+    let mut { loop } = runner;
     unsafe kable_runner_free(loop);
     output
 }
 
 instance Clock[Runner!] {
-    fn now(&engine: Runner!) -> Duration { monotonic_now() }
+    fn now(&mut engine: Runner!) -> Duration { monotonic_now() }
 }
 
 forall Task, Output where Plan[Task, Scope! -> Output].
 instance StageDriver[Task, Runner! -> Output] {
-    fn drive(task: Task, &engine: Runner!, deadline: Option[Duration]) -> StageResult[Output] {
-        &engine.drive(task, deadline)
+    fn drive(task: Task, &mut engine: Runner!, deadline: Option[Duration]) -> StageResult[Output] {
+        &mut engine.drive(task, deadline)
     }
 }
 
@@ -604,7 +604,7 @@ instance StageDriver[Task, Runner! -> Output] {
 forall Stages, Output where Chain[Stages, Runner! -> Output].
 fn run_sequence(plan: Sequence![Stages, Output], budget: Option[Duration]) -> SequenceOutcome[Output] {
     let deadline = sequence_deadline(budget);
-    with_runner(|&runner| drive_sequence_until(plan, &runner, deadline))
+    with_runner(|&mut runner| drive_sequence_until(plan, &mut runner, deadline))
 }
 
 forall T.

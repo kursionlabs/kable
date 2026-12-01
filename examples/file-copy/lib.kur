@@ -7,9 +7,9 @@ use std::str::{StaticRead, Str};
 use std::time::Duration;
 use task::{Completion, Sink, Stream, TransferStep};
 
-fn transfer(&runner: Runner!, &source: FileChunks!, &destination: OutputFile!, deadline: Option[Duration]) -> bool {
-    while &source.remaining() != 0 {
-        let (next, step) = &runner.run(source.forward_next(destination));
+fn transfer(&mut runner: Runner!, &mut source: FileChunks!, &mut destination: OutputFile!, deadline: Option[Duration]) -> bool {
+    while &mut source.remaining() != 0 {
+        let (next, step) = &mut runner.run(source.forward_next(destination));
         source = next;
         let write = match step {
             Send(write) => write,
@@ -24,11 +24,11 @@ fn transfer(&runner: Runner!, &source: FileChunks!, &destination: OutputFile!, d
                 return false;
             },
         };
-        var (file, outcome) = match deadline {
-            Some(duration) => &runner.run_with_deadline(write, duration),
-            None => &runner.run(write),
+        let mut (file, outcome) = match deadline {
+            Some(duration) => &mut runner.run_with_deadline(write, duration),
+            None => &mut runner.run(write),
         };
-        let count = &file.position();
+        let count = &mut file.position();
         destination = file;
         match outcome {
             Ready => (),
@@ -45,14 +45,14 @@ fn transfer(&runner: Runner!, &source: FileChunks!, &destination: OutputFile!, d
     true
 }
 
-fn copy(&runner: Runner!, source: Str['static], destination: Str['static], deadline: Option[Duration]) -> i32 {
-    var access = StaticRead::new();
-    var input = match &runner.run(open_file(&access, source)) {
+fn copy(&mut runner: Runner!, source: Str['static], destination: Str['static], deadline: Option[Duration]) -> i32 {
+    let access = StaticRead::new();
+    let mut input = match &mut runner.run(open_file(&access, source)) {
         Ready(file) => file,
         TimedOut | Cancelled => { eprint(f"file-copy: source open cancelled\n"); return 1; },
         Failed(failure) => { eprint(f"file-copy: opening source failed ({failure})\n"); return 1; },
     };
-    var destination = match &runner.run(create_file(&access, destination)) {
+    let mut destination = match &mut runner.run(create_file(&access, destination)) {
         Ready(file) => file,
         TimedOut | Cancelled => {
             input.close();
@@ -65,9 +65,9 @@ fn copy(&runner: Runner!, source: Str['static], destination: Str['static], deadl
             return 1;
         },
     };
-    let size = &input.len();
-    var source = input.chunks(0, size);
-    let copied = transfer(&runner, &source, &destination, deadline);
+    let size = &mut input.len();
+    let mut source = input.chunks(0, size);
+    let copied = transfer(&mut runner, &mut source, &mut destination, deadline);
     source.close();
     match destination.close() {
         Ok(unit) => if copied { 0 } else { 1 },
@@ -82,7 +82,7 @@ fn usage() -> i32 {
 
 fn main(args: Args) -> i32 {
     if args.len() < 3 || args.len() > 4 { return usage(); }
-    var access = StaticRead::new();
+    let access = StaticRead::new();
     let source = args.bytes(1).unwrap();
     let destination = args.bytes(2).unwrap();
     let deadline = match args.bytes(3) {
@@ -92,5 +92,5 @@ fn main(args: Args) -> i32 {
             None => return usage(),
         },
     };
-    with_runner(|&runner| copy(&runner, source, destination, deadline))
+    with_runner(|&mut runner| copy(&mut runner, source, destination, deadline))
 }

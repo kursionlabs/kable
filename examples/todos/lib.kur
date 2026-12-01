@@ -1,8 +1,8 @@
 //! An in-memory todo API. A POST reads JSON, updates the shared list, then replies.
 use http::{Request!, Response!};
+use http::path::parse_usize;
 use std::collections::vec::OwnedVec!;
 use json::{Array!, Json!, Object!, Text!, Serializable, Deserializable, decode_as};
-use std::parse::parse_usize;
 use std::io::{eprint, print};
 use std::option::{Option, Result};
 use task::Discard;
@@ -21,7 +21,7 @@ struct Todo! { id: usize, title: Text!, done: bool }
 struct Change { done: bool }
 
 impl Todo! {
-    fn clone(&self) -> Todo! { Todo!.{ id: self.id, title: &self.title.clone(), done: self.done } }
+    fn clone(&mut self) -> Todo! { Todo!.{ id: self.id, title: &mut self.title.clone(), done: self.done } }
 }
 
 instance Disposable[Todo! -> ()] {
@@ -39,8 +39,8 @@ instance Discard[Change] { fn discard(change: Change) {} }
 
 instance Deserializable[NewTodo!] {
     fn deserialize(doc: Json!) -> Option[NewTodo!] {
-        var title = doc.take_field("title")?.into_string()?;
-        if &title.len() == 0 { title.destroy(); return Option::None; }
+        let mut title = doc.take_field("title")?.into_string()?;
+        if &mut title.len() == 0 { title.destroy(); return Option::None; }
         Option::Some.(NewTodo!.{ title })
     }
 }
@@ -56,9 +56,9 @@ instance Serializable[Todo!] {
     }
 }
 
-fn insert(&todos: Todos!, todo: NewTodo!) -> usize {
-    let id = &todos.items.len() + 1;
-    &todos.items.push(Todo!.{ id, title: todo.title, done: false });
+fn insert(&mut todos: Todos!, todo: NewTodo!) -> usize {
+    let id = &mut todos.items.len() + 1;
+    &mut todos.items.push(Todo!.{ id, title: todo.title, done: false });
     id
 }
 
@@ -73,15 +73,15 @@ fn create(request: Request!) -> AppAction![Todos!] {
         .reply_with(created)
 }
 
-fn lookup(&todos: Todos!, id: usize) -> Option[Todo!] {
+fn lookup(&mut todos: Todos!, id: usize) -> Option[Todo!] {
     if id == 0 { return Option::None; }
-    &todos.items.update(id - 1, |&todo| &todo.clone())
+    &mut todos.items.update(id - 1, |&mut todo| &mut todo.clone())
 }
 
-fn show(&todos: Todos!, request: Request!) -> Response! {
-    var request = request;
-    let todo = match &request.path_param("id", parse_usize) {
-        Some(id) => lookup(&todos, id),
+fn show(&mut todos: Todos!, request: Request!) -> Response! {
+    let mut request = request;
+    let todo = match &mut request.path_param("id", parse_usize) {
+        Some(id) => lookup(&mut todos, id),
         None => Option::None,
     };
     request.destroy();
@@ -96,27 +96,27 @@ fn item_response(todo: Option[Todo!]) -> Response! {
 }
 
 fn patch(request: Request!) -> AppAction![Todos!] {
-    var request = request;
-    let id = &request.path_param("id", parse_usize).unwrap_or(0);
+    let mut request = request;
+    let id = &mut request.path_param("id", parse_usize).unwrap_or(0);
     if id == 0 { request.destroy(); return AppAction!::reject(404); }
     request.json(decode_as[Change])
         .update_with(id, set_done)
         .reply_with(item_response)
 }
 
-fn set_done(&todos: Todos!, id: usize, change: Change) -> Option[Todo!] {
-    &todos.items.update(id - 1, |&todo| {
+fn set_done(&mut todos: Todos!, id: usize, change: Change) -> Option[Todo!] {
+    &mut todos.items.update(id - 1, |&mut todo| {
         todo.done = change.done;
-        &todo.clone()
+        &mut todo.clone()
     })
 }
 
-fn list(&todos: Todos!, request: Request!) -> Response! {
+fn list(&mut todos: Todos!, request: Request!) -> Response! {
     request.destroy();
-    var items = Array!::new();
-    var index = 0usize;
-    while index < &todos.items.len() {
-        &items.push(lookup(&todos, index + 1).unwrap());
+    let mut items = Array!::new();
+    let mut index = 0usize;
+    while index < &mut todos.items.len() {
+        &mut items.push(lookup(&mut todos, index + 1).unwrap());
         index = index + 1;
     }
     Response!::bytes(items.encode(), "application/json")
@@ -128,11 +128,11 @@ fn main() -> i32 {
         .get("/todos/:id", show)
         .post("/todos", create)
         .patch("/todos/:id", patch);
-    var server = match app.bind(0) {
+    let mut server = match app.bind(0) {
         Ok(server) => server,
         Err(code) => { eprint(f"todos: bind failed ({code})\n"); return 1; },
     };
-    let port = &server.port();
+    let port = &mut server.port();
     if print(f"Listening on http://127.0.0.1:{port}\n").is_err() { server.stop(); return 1; }
     if server.run().is_ok() { 0 } else { 1 }
 }

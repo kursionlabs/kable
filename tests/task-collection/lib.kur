@@ -21,13 +21,13 @@ fn invalid_result(resolution: Resolution) -> bool {
 
 forall Driver where PlanDriver[Driver].
 instance Plan[ReverseSelect!, Driver -> bool] {
-    fn stage(&task: ReverseSelect!, &scope: Driver) -> Option[usize] {
-        var { first, second, id: old } = task;
-        let a = Plan[Sleep!, Driver -> Completion[()]]::stage(&first, &scope);
-        let b = Plan[Sleep!, Driver -> Completion[()]]::stage(&second, &scope);
+    fn stage(&mut task: ReverseSelect!, &mut scope: Driver) -> Option[usize] {
+        let mut { first, second, id: old } = task;
+        let a = Plan[Sleep!, Driver -> Completion[()]]::stage(&mut first, &mut scope);
+        let b = Plan[Sleep!, Driver -> Completion[()]]::stage(&mut second, &mut scope);
         let id = match a {
             Some(a) => match b {
-                Some(b) => PlanDriver[Driver]::pair(&scope, Pair.{ kind: PairKind::Select, first: a, second: b }),
+                Some(b) => PlanDriver[Driver]::pair(&mut scope, Pair.{ kind: PairKind::Select, first: a, second: b }),
                 None => Option::None,
             },
             None => Option::None,
@@ -36,24 +36,24 @@ instance Plan[ReverseSelect!, Driver -> bool] {
         id
     }
 
-    fn collect(task: ReverseSelect!, &scope: Driver) -> bool {
+    fn collect(task: ReverseSelect!, &mut scope: Driver) -> bool {
         let { first, second, id } = task;
-        let selected = match PlanDriver[Driver]::result(&scope, id) {
+        let selected = match PlanDriver[Driver]::result(&mut scope, id) {
             First => true,
             _ => false,
         };
-        let status = Plan[Sleep!, Driver -> Completion[()]]::collect(second, &scope);
+        let status = Plan[Sleep!, Driver -> Completion[()]]::collect(second, &mut scope);
         let cancelled = match status {
             Cancelled => true,
             _ => false,
         };
-        let status = Plan[Sleep!, Driver -> Completion[()]]::collect(first, &scope);
+        let status = Plan[Sleep!, Driver -> Completion[()]]::collect(first, &mut scope);
         let completed = match status {
             Ready => true,
             _ => false,
         };
-        let missing = PlanDriver[Driver]::result(&scope, Option::None);
-        let out_of_range = PlanDriver[Driver]::result(&scope, Option::Some.(id.unwrap() + 1));
+        let missing = PlanDriver[Driver]::result(&mut scope, Option::None);
+        let out_of_range = PlanDriver[Driver]::result(&mut scope, Option::Some.(id.unwrap() + 1));
         selected && cancelled && completed && invalid_result(missing) && invalid_result(out_of_range)
     }
 }
@@ -62,19 +62,19 @@ struct InvalidRootTimer! { timer: Sleep!, bytes: Buffer!, missing_root: bool }
 
 forall Driver where PlanDriver[Driver].
 instance Plan[InvalidRootTimer!, Driver -> (Buffer!, Completion[()])] {
-    fn stage(&task: InvalidRootTimer!, &scope: Driver) -> Option[usize] {
-        var { timer, bytes, missing_root } = task;
-        let root = Plan[Sleep!, Driver -> Completion[()]]::stage(&timer, &scope);
+    fn stage(&mut task: InvalidRootTimer!, &mut scope: Driver) -> Option[usize] {
+        let mut { timer, bytes, missing_root } = task;
+        let root = Plan[Sleep!, Driver -> Completion[()]]::stage(&mut timer, &mut scope);
         task = InvalidRootTimer!.{ timer, bytes, missing_root };
         if missing_root { return Option::None; }
         // A second timer is disconnected from the staged root.
-        PlanDriver[Driver]::timer(&scope, Duration::from_nanos(0));
+        PlanDriver[Driver]::timer(&mut scope, Duration::from_nanos(0));
         root
     }
 
-    fn collect(task: InvalidRootTimer!, &scope: Driver) -> (Buffer!, Completion[()]) {
+    fn collect(task: InvalidRootTimer!, &mut scope: Driver) -> (Buffer!, Completion[()]) {
         let { timer, bytes, missing_root } = task;
-        (bytes, Plan[Sleep!, Driver -> Completion[()]]::collect(timer, &scope))
+        (bytes, Plan[Sleep!, Driver -> Completion[()]]::collect(timer, &mut scope))
     }
 }
 
@@ -92,7 +92,7 @@ fn check_invalid_root(missing_root: bool) -> bool {
     };
     let bytes = Buffer!::new().put("second");
     let second = sleep(Duration::from_nanos(0)).map(|status| (bytes, status));
-    var ((first, first_status), (second, second_status), race_status) = run(select(first, second));
+    let mut ((first, first_status), (second, second_status), race_status) = run(select(first, second));
     let lengths_ok = &first.len() == 5 && &second.len() == 6;
     first.dispose();
     second.dispose();
@@ -103,20 +103,20 @@ struct RejectedPair { root: Option[usize], rejected: bool }
 
 forall Driver where PlanDriver[Driver].
 instance Plan[RejectedPair, Driver -> bool] {
-    fn stage(&task: RejectedPair, &scope: Driver) -> Option[usize] {
+    fn stage(&mut task: RejectedPair, &mut scope: Driver) -> Option[usize] {
         let duration = Duration::from_nanos(0);
-        let root = PlanDriver[Driver]::timer(&scope, duration);
+        let root = PlanDriver[Driver]::timer(&mut scope, duration);
         let child = root.unwrap();
         let pair = Pair.{ kind: PairKind::Join, first: child, second: child };
-        let rejected = PlanDriver[Driver]::pair(&scope, pair).is_none();
-        let later = PlanDriver[Driver]::timer(&scope, duration);
+        let rejected = PlanDriver[Driver]::pair(&mut scope, pair).is_none();
+        let later = PlanDriver[Driver]::timer(&mut scope, duration);
         task = RejectedPair.{ root, rejected: rejected && later.is_none() };
         root
     }
 
-    fn collect(task: RejectedPair, &scope: Driver) -> bool {
+    fn collect(task: RejectedPair, &mut scope: Driver) -> bool {
         let { root, rejected } = task;
-        let status = PlanDriver[Driver]::result(&scope, root).completion();
+        let status = PlanDriver[Driver]::result(&mut scope, root).completion();
         rejected && invalid_plan(status)
     }
 }
@@ -127,7 +127,7 @@ fn check_cancelled_join() -> bool {
     let suffix = Buffer!::new().put(" returned");
     let first = sleep(Duration::from_nanos(0)).map(|status| (first, status));
     let second = sleep(Duration::from_secs(30)).map(|status| (second.put(suffix), status));
-    var ((first, first_status), (second, second_status), status) =
+    let mut ((first, first_status), (second, second_status), status) =
         run_with_deadline(join(first, second), Duration::from_millis(10));
     let lengths_ok = &first.len() == 5 && &second.len() == 15;
     first.dispose();
@@ -141,24 +141,24 @@ fn check_cancelled_join() -> bool {
 struct DeadlineDriver! { state: ScopeState!, timer: Option[usize], timer_result: Resolution }
 
 instance PlanDriver[DeadlineDriver!] {
-    fn timer(&scope: DeadlineDriver!, duration: Duration) -> Option[usize] {
-        var { state, timer, timer_result } = scope;
-        let id = &state.add_leaf();
+    fn timer(&mut scope: DeadlineDriver!, duration: Duration) -> Option[usize] {
+        let mut { state, timer, timer_result } = scope;
+        let id = &mut state.add_leaf();
         let timer = if duration.is_zero() { id } else { timer };
         scope = DeadlineDriver!.{ state, timer, timer_result };
         id
     }
 
-    fn pair(&scope: DeadlineDriver!, pair: Pair) -> Option[usize] {
-        var { state, timer, timer_result } = scope;
-        let id = &state.add_pair(pair);
+    fn pair(&mut scope: DeadlineDriver!, pair: Pair) -> Option[usize] {
+        let mut { state, timer, timer_result } = scope;
+        let id = &mut state.add_pair(pair);
         scope = DeadlineDriver!.{ state, timer, timer_result };
         id
     }
 
-    fn result(&scope: DeadlineDriver!, id: Option[usize]) -> Resolution {
-        var { state, timer, timer_result } = scope;
-        let result = (&state.result(id)).unwrap();
+    fn result(&mut scope: DeadlineDriver!, id: Option[usize]) -> Resolution {
+        let mut { state, timer, timer_result } = scope;
+        let result = (&mut state.result(id)).unwrap();
         scope = DeadlineDriver!.{ state, timer, timer_result };
         if id.unwrap() == timer.unwrap() { timer_result } else { result }
     }
@@ -166,23 +166,23 @@ instance PlanDriver[DeadlineDriver!] {
 
 forall Task where Plan[Task, DeadlineDriver! -> ((Buffer!, Completion[()]), DeadlineStatus)].
 fn run_deadline_test(plan: Task, timer_result: Resolution) -> DeadlineStatus {
-    var plan = plan;
-    var driver = DeadlineDriver!.{ state: ScopeState!::new(), timer: Option::None, timer_result };
-    let root = Plan[Task, DeadlineDriver! -> ((Buffer!, Completion[()]), DeadlineStatus)]::stage(&plan, &driver);
-    var { state, timer, timer_result } = driver;
-    if !&state.begin(root) { trap(); }
-    &state.started(Resource::Leaf.(0));
-    &state.started(Resource::Leaf.(1));
+    let mut plan = plan;
+    let mut driver = DeadlineDriver!.{ state: ScopeState!::new(), timer: Option::None, timer_result };
+    let root = Plan[Task, DeadlineDriver! -> ((Buffer!, Completion[()]), DeadlineStatus)]::stage(&mut plan, &mut driver);
+    let mut { state, timer, timer_result } = driver;
+    if !&mut state.begin(root) { trap(); }
+    &mut state.started(Resource::Leaf.(0));
+    &mut state.started(Resource::Leaf.(1));
     let winner = timer.unwrap();
-    if !&state.complete(winner) { trap(); }
-    let loser = (&state.take_cancel()).unwrap();
-    &state.retired(Resource::Leaf.(winner));
-    &state.retired(Resource::Leaf.(loser));
-    if !&state.joined() { trap(); }
+    if !&mut state.complete(winner) { trap(); }
+    let loser = (&mut state.take_cancel()).unwrap();
+    &mut state.retired(Resource::Leaf.(winner));
+    &mut state.retired(Resource::Leaf.(loser));
+    if !&mut state.joined() { trap(); }
 
-    var driver = DeadlineDriver!.{ state, timer, timer_result };
-    var ((bytes, status), deadline) =
-        Plan[Task, DeadlineDriver! -> ((Buffer!, Completion[()]), DeadlineStatus)]::collect(plan, &driver);
+    let mut driver = DeadlineDriver!.{ state, timer, timer_result };
+    let mut ((bytes, status), deadline) =
+        Plan[Task, DeadlineDriver! -> ((Buffer!, Completion[()]), DeadlineStatus)]::collect(plan, &mut driver);
     let { state, timer, timer_result } = driver;
     state.destroy();
     let length = &bytes.len();
@@ -222,13 +222,13 @@ struct EarlyDeadline {}
 struct ExpiredStage! { output: Buffer! }
 
 instance Clock[EarlyDeadline] {
-    fn now(&engine: EarlyDeadline) -> Duration { Duration::from_nanos(0) }
+    fn now(&mut engine: EarlyDeadline) -> Duration { Duration::from_nanos(0) }
 }
 
 instance PlanOutput[ExpiredStage! -> Buffer!] {}
 
 instance StageDriver[ExpiredStage!, EarlyDeadline -> Buffer!] {
-    fn drive(task: ExpiredStage!, &engine: EarlyDeadline, deadline: Option[Duration]) -> StageResult[Buffer!] {
+    fn drive(task: ExpiredStage!, &mut engine: EarlyDeadline, deadline: Option[Duration]) -> StageResult[Buffer!] {
         let { output } = task;
         StageResult.{ output, deadline_expired: true }
     }
@@ -241,8 +241,8 @@ fn unexpected_resume(state: Buffer!, output: Buffer!) -> Option[ExpiredStage!] {
 }
 
 fn discard_expired(state: Buffer!, output: Option[Buffer!]) {
-    var state = state;
-    var output = output.unwrap();
+    let mut state = state;
+    let mut output = output.unwrap();
     let valid = &state.len() == 5 && &output.len() == 6;
     state.dispose();
     output.dispose();
@@ -253,8 +253,8 @@ fn check_reported_deadline() -> bool {
     let stage = ExpiredStage!.{ output: Buffer!::new().put("output") };
     let plan = stage.then_owned_with(Buffer!::new().put("state"),
         |state, output| unexpected_resume(state, output), discard_expired);
-    var engine = EarlyDeadline.{};
-    match drive_sequence_until(plan, &engine, Option::Some.(Duration::from_secs(1))) {
+    let mut engine = EarlyDeadline.{};
+    match drive_sequence_until(plan, &mut engine, Option::Some.(Duration::from_secs(1))) {
         Cancelled => true,
         Finished(output) => { output.dispose(); false },
         Stopped => false,
@@ -320,7 +320,7 @@ fn test_stream(delay: Duration) -> TestStream! {
 }
 
 fn check_returned_stream(source: TestStream!) -> bool {
-    var { marker, delay } = source;
+    let mut { marker, delay } = source;
     let valid = &marker.len() == 6;
     marker.dispose();
     valid
@@ -332,7 +332,7 @@ fn check_timed_stream() -> bool {
     let (source, outcome) = run(test_stream(immediate).next_within(pending));
     let ready = match outcome {
         Item(item) => {
-            var { bytes } = item;
+            let mut { bytes } = item;
             let valid = &bytes.len() == 4;
             bytes.dispose();
             valid

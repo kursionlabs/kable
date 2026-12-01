@@ -29,16 +29,15 @@ exposed enum Failure {
 
 forall W where Writer[W].
 instance Format[Failure, W] {
-    fn format(value: Failure, out: W) -> (Failure, W) {
-        let out = match value {
+    fn format(&value: Failure, out: W) -> W {
+        match value {
             NotStarted => Writer[W]::write_static(out, "scope never started"),
             InvalidPlan => Writer[W]::write_static(out, "invalid scope plan"),
             InvalidResult => Writer[W]::write_static(out, "invalid scope result"),
             LimitExceeded => Writer[W]::write_static(out, "byte limit exceeded"),
             Startup(code) => out.put("startup error ").put(code),
             Operation(code) => out.put("operation error ").put(code),
-        };
-        (value, out)
+        }
     }
 }
 
@@ -118,7 +117,7 @@ impl Source {
 forall Source, Item, Output, Env where Copy[Env], Discard[Source].
 instance Discard[MappedStream![Source, Item, Output, Env]] {
     fn discard(stream: MappedStream![Source, Item, Output, Env]) {
-        var { source, transform } = stream;
+        let mut { source, transform } = stream;
         source.discard();
     }
 }
@@ -129,7 +128,7 @@ instance Stream[MappedStream![Source, Item, Output, Env] -> Map![Next, (Source, 
     (MappedStream![Source, Item, Output, Env], StreamOutcome[Output]), (closure[Env](Item) -> Output,)]] {
     fn next(stream: MappedStream![Source, Item, Output, Env]) -> Map![Next, (Source, StreamOutcome[Item]),
         (MappedStream![Source, Item, Output, Env], StreamOutcome[Output]), (closure[Env](Item) -> Output,)] {
-        var { source, transform } = stream;
+        let mut { source, transform } = stream;
         source.next().map(|result| {
             let (source, outcome) = result;
             let mapped = match outcome {
@@ -278,41 +277,41 @@ instance PlanOutput[PairPlan![First, Second, Status] -> (A, B, Completion[Status
 
 forall Driver where PlanDriver[Driver].
 instance Plan[Sleep!, Driver -> Completion[()]] {
-    fn stage(&task: Sleep!, &scope: Driver) -> Option[usize] {
-        var { duration, id } = task;
-        let id = PlanDriver[Driver]::timer(&scope, duration);
+    fn stage(&mut task: Sleep!, &mut scope: Driver) -> Option[usize] {
+        let mut { duration, id } = task;
+        let id = PlanDriver[Driver]::timer(&mut scope, duration);
         task = Sleep!.{ duration, id };
         id
     }
 
-    fn collect(task: Sleep!, &scope: Driver) -> Completion[()] {
-        var { duration, id } = task;
-        PlanDriver[Driver]::result(&scope, id).completion()
+    fn collect(task: Sleep!, &mut scope: Driver) -> Completion[()] {
+        let mut { duration, id } = task;
+        PlanDriver[Driver]::result(&mut scope, id).completion()
     }
 }
 
 forall First, Second, A, B, Driver where PlanDriver[Driver], Plan[First, Driver -> A], Plan[Second, Driver -> B].
-fn stage_pair(&first: First, &second: Second, &scope: Driver, kind: PairKind) -> Option[usize] {
-    let a = Plan[First, Driver -> A]::stage(&first, &scope);
-    let b = Plan[Second, Driver -> B]::stage(&second, &scope);
-    PlanDriver[Driver]::pair(&scope, Pair.{ kind, first: a?, second: b? })
+fn stage_pair(&mut first: First, &mut second: Second, &mut scope: Driver, kind: PairKind) -> Option[usize] {
+    let a = Plan[First, Driver -> A]::stage(&mut first, &mut scope);
+    let b = Plan[Second, Driver -> B]::stage(&mut second, &mut scope);
+    PlanDriver[Driver]::pair(&mut scope, Pair.{ kind, first: a?, second: b? })
 }
 
 forall First, Second, A, B, Status, Driver
     where PlanDriver[Driver], Plan[First, Driver -> A], Plan[Second, Driver -> B].
 instance Plan[PairPlan![First, Second, Status], Driver -> (A, B, Completion[Status])] {
-    fn stage(&task: PairPlan![First, Second, Status], &scope: Driver) -> Option[usize] {
-        var { first, second, kind, resolve, id } = task;
-        let id = stage_pair[First, Second, A, B, Driver](&first, &second, &scope, kind);
+    fn stage(&mut task: PairPlan![First, Second, Status], &mut scope: Driver) -> Option[usize] {
+        let mut { first, second, kind, resolve, id } = task;
+        let id = stage_pair[First, Second, A, B, Driver](&mut first, &mut second, &mut scope, kind);
         task = PairPlan!.{ first, second, kind, resolve, id };
         id
     }
 
-    fn collect(task: PairPlan![First, Second, Status], &scope: Driver) -> (A, B, Completion[Status]) {
-        var { first, second, kind, resolve, id } = task;
-        let a = Plan[First, Driver -> A]::collect(first, &scope);
-        let b = Plan[Second, Driver -> B]::collect(second, &scope);
-        let result = PlanDriver[Driver]::result(&scope, id);
+    fn collect(task: PairPlan![First, Second, Status], &mut scope: Driver) -> (A, B, Completion[Status]) {
+        let mut { first, second, kind, resolve, id } = task;
+        let a = Plan[First, Driver -> A]::collect(first, &mut scope);
+        let b = Plan[Second, Driver -> B]::collect(second, &mut scope);
+        let result = PlanDriver[Driver]::result(&mut scope, id);
         (a, b, resolve(result))
     }
 }
@@ -341,16 +340,16 @@ impl Task {
 
 forall Task, Input, Output, Env, Driver where Plan[Task, Driver -> Input].
 instance Plan[Map![Task, Input, Output, Env], Driver -> Output] {
-    fn stage(&task: Map![Task, Input, Output, Env], &scope: Driver) -> Option[usize] {
-        var { task: inner, transform } = task;
-        let id = Plan[Task, Driver -> Input]::stage(&inner, &scope);
+    fn stage(&mut task: Map![Task, Input, Output, Env], &mut scope: Driver) -> Option[usize] {
+        let mut { task: inner, transform } = task;
+        let id = Plan[Task, Driver -> Input]::stage(&mut inner, &mut scope);
         task = Map!.{ task: inner, transform };
         id
     }
 
-    fn collect(task: Map![Task, Input, Output, Env], &scope: Driver) -> Output {
-        var { task, transform } = task;
-        transform(Plan[Task, Driver -> Input]::collect(task, &scope))
+    fn collect(task: Map![Task, Input, Output, Env], &mut scope: Driver) -> Output {
+        let mut { task, transform } = task;
+        transform(Plan[Task, Driver -> Input]::collect(task, &mut scope))
     }
 }
 

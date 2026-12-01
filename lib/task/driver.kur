@@ -24,20 +24,20 @@ impl Resolution {
 
 forall Driver.
 trait PlanDriver {
-    fn timer(&scope: Driver, duration: Duration) -> Option[usize];
-    fn pair(&scope: Driver, pair: Pair) -> Option[usize];
+    fn timer(&mut scope: Driver, duration: Duration) -> Option[usize];
+    fn pair(&mut scope: Driver, pair: Pair) -> Option[usize];
     /// Gets a node's result after the engine has joined.
     /// Preserves failures from the operation or the scope.
-    fn result(&scope: Driver, id: Option[usize]) -> Resolution;
+    fn result(&mut scope: Driver, id: Option[usize]) -> Resolution;
 }
 
 /// Stages and collects a plan on a driver that supports it.
 forall Task, Driver -> Output.
 trait Plan {
     /// Registers this plan and returns its root if staging succeeded.
-    fn stage(&task: Task, &scope: Driver) -> Option[usize];
+    fn stage(&mut task: Task, &mut scope: Driver) -> Option[usize];
     /// Consumes the plan and recovers its outcome, including after staging failure.
-    fn collect(task: Task, &scope: Driver) -> Output;
+    fn collect(task: Task, &mut scope: Driver) -> Output;
 }
 
 /// Owns a staged plan and its scope until collection.
@@ -47,9 +47,9 @@ struct Prepared! { task: Task, scope: Driver, root: Option[usize] }
 /// Stages the plan and retains its state even when staging fails.
 forall Task, Driver, Output where Plan[Task, Driver -> Output].
 fn prepare(task: Task, scope: Driver) -> Prepared![Task, Driver] {
-    var task = task;
-    var scope = scope;
-    let root = Plan[Task, Driver -> Output]::stage(&task, &scope);
+    let mut task = task;
+    let mut scope = scope;
+    let root = Plan[Task, Driver -> Output]::stage(&mut task, &mut scope);
     Prepared!.{ task, scope, root }
 }
 
@@ -59,18 +59,18 @@ impl Prepared![Task, Driver] {
     /// The driver callback receives None when staging failed and can report
     /// additional information such as elapsed time.
     forall Output, Env, RunResult where Plan[Task, Driver -> Output].
-    fn drive(self, run: closure[Env](&_: Driver, Option[usize]) -> RunResult,
+    fn drive(self, run: closure[Env](&mut _: Driver, Option[usize]) -> RunResult,
         close: fn(Driver) -> ()) -> (Output, RunResult) {
-        var prepared = self;
-        let result = &prepared.with_scope(run);
+        let mut prepared = self;
+        let result = &mut prepared.with_scope(run);
         (prepared.collect(close), result)
     }
 
     /// Lends the scope and its staged root to the engine.
     forall Env, Value.
-    fn with_scope(&self, body: closure[Env](&_: Driver, Option[usize]) -> Value) -> Value {
-        var { task, scope, root } = self;
-        let value = body(&scope, root);
+    fn with_scope(&mut self, body: closure[Env](&mut _: Driver, Option[usize]) -> Value) -> Value {
+        let mut { task, scope, root } = self;
+        let value = body(&mut scope, root);
         self = Prepared!.{ task, scope, root };
         value
     }
@@ -79,8 +79,8 @@ impl Prepared![Task, Driver] {
     /// returning the owned outcome.
     forall Output where Plan[Task, Driver -> Output].
     fn collect(self, close: fn(Driver) -> ()) -> Output {
-        var { task, scope, root } = self;
-        let output = Plan[Task, Driver -> Output]::collect(task, &scope);
+        let mut { task, scope, root } = self;
+        let output = Plan[Task, Driver -> Output]::collect(task, &mut scope);
         close(scope);
         output
     }

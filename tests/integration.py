@@ -1689,7 +1689,7 @@ use std::str::StaticRead;
 use task::PlanOutput;
 
 fn main() {
-    var access = StaticRead::new();
+    let access = StaticRead::new();
     let file = read_file(&access, "README.md", 65_536usize).map(|outcome| outcome);
     let result = virtual_clock::run(file);
 }

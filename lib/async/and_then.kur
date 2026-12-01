@@ -16,14 +16,14 @@ instance ContinuationDriver[Scope!] {
 
     fn close_child(scope: Scope!) { scope.close(); }
 
-    fn scope_address(&scope: Scope!) -> *u8 {
-        var { raw } = scope;
+    fn scope_address(&mut scope: Scope!) -> *u8 {
+        let mut { raw } = scope;
         scope = Scope!.{ raw };
         raw
     }
 
-    unsafe fn register(&parent: Scope!, child: Child, handoff: Handoff) -> (*u8, Option[usize]) {
-        let raw = ContinuationDriver[Scope!]::scope_address(&parent);
+    unsafe fn register(&mut parent: Scope!, child: Child, handoff: Handoff) -> (*u8, Option[usize]) {
+        let raw = ContinuationDriver[Scope!]::scope_address(&mut parent);
         let chain = unsafe kable_chain_new(raw, handoff.context, handoff.advance, child.scope, child.root);
         let id = if is_null(chain) { Option::None }
             else { registered(unsafe kable_scope_add_operation(raw, chain, kable_chain_start, kable_chain_stop)) };

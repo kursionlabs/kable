@@ -11,7 +11,7 @@ use tcp::{Action!, Connection!, Listener!};
 const LARGE_WRITE: usize = 16 * 1024 * 1024;
 
 fn finish_write(result: ((Connection!, Buffer!, Completion[()]), DeadlineStatus)) -> Action! {
-    var ((connection, bytes, completion), deadline) = result;
+    let mut ((connection, bytes, completion), deadline) = result;
     let length = &bytes.len();
     bytes.dispose();
     if length != LARGE_WRITE { trap(); }
@@ -48,7 +48,7 @@ fn discard_write(connection: Connection!) -> Connection! {
     unsafe *returned = Option::None;
     let write = connection.write(f"discarded");
     let hosted = prepare_hosted(write, |result, host, state| {
-        var (connection, bytes, status) = result;
+        let mut (connection, bytes, status) = result;
         let length = &bytes.len();
         bytes.dispose();
         let unstarted = match status {
@@ -95,11 +95,11 @@ fn serve_send(connection: Connection!) -> Action! { serve(connection, true) }
 
 fn main(args: Args) -> i32 {
     let accept: fn(Connection!) -> Action! = if args.len() > 1 { serve_send } else { serve_write };
-    var listener = match Listener!::bind_connections(0, accept) {
+    let mut listener = match Listener!::bind_connections(0, accept) {
         Ok(listener) => listener,
         Err(code) => return 1,
     };
-    let port = &listener.port();
+    let port = &mut listener.port();
     if print(f"Listening on 127.0.0.1:{port}\n").is_err() {
         listener.stop();
         return 1;

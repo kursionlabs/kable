@@ -17,11 +17,11 @@ forall Driver.
 trait ContinuationDriver {
     fn child_scope() -> Driver;
     fn close_child(scope: Driver);
-    fn scope_address(&scope: Driver) -> *u8;
+    fn scope_address(&mut scope: Driver) -> *u8;
     /// Registers one parent leaf. Advance collects the child, so cancellation
     /// must wait for any started child to retire before calling it.
     /// An unstarted child can be collected immediately.
-    unsafe fn register(&parent: Driver, child: Child, handoff: Handoff) -> (*u8, Option[usize]);
+    unsafe fn register(&mut parent: Driver, child: Child, handoff: Handoff) -> (*u8, Option[usize]);
     unsafe fn budget_expired(parent: *u8) -> bool;
     unsafe fn release(registration: *u8);
 }
@@ -29,8 +29,8 @@ trait ContinuationDriver {
 forall Value, Driver.
 struct ChainPlan! {
     context: *u8,
-    register: unsafe fn(*u8, &_: Driver) -> Option[usize],
-    finish: unsafe fn(*u8, &_: Driver) -> Value,
+    register: unsafe fn(*u8, &mut _: Driver) -> Option[usize],
+    finish: unsafe fn(*u8, &mut _: Driver) -> Value,
 }
 
 forall Task, Driver, Value where Plan[Task, Driver -> Value], Sized[Task].
@@ -41,19 +41,19 @@ fn erase(task: Task) -> ChainPlan![Value, Driver] {
 }
 
 forall Task, Driver, Value where Plan[Task, Driver -> Value], Sized[Task].
-unsafe fn register_task(raw: *u8, &scope: Driver) -> Option[usize] {
+unsafe fn register_task(raw: *u8, &mut scope: Driver) -> Option[usize] {
     let address = unsafe (raw as *Task);
-    var task = unsafe *address;
-    let id = Plan[Task, Driver -> Value]::stage(&task, &scope);
+    let mut task = unsafe *address;
+    let id = Plan[Task, Driver -> Value]::stage(&mut task, &mut scope);
     unsafe *address = task;
     id
 }
 
 forall Task, Driver, Value where Plan[Task, Driver -> Value], Sized[Task].
-unsafe fn finish_task(raw: *u8, &scope: Driver) -> Value {
-    var task = unsafe *(unsafe (raw as *Task));
+unsafe fn finish_task(raw: *u8, &mut scope: Driver) -> Value {
+    let mut task = unsafe *(unsafe (raw as *Task));
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
-    Plan[Task, Driver -> Value]::collect(task, &scope)
+    Plan[Task, Driver -> Value]::collect(task, &mut scope)
 }
 
 forall Next, Value.
@@ -148,8 +148,8 @@ fn resolve_completion(result: Completion[Value], resolution: Resolution) -> Comp
 }
 
 forall Task, Driver where ContinuationDriver[Driver].
-fn child(&prepared: Prepared![Task, Driver]) -> Child {
-    &prepared.with_scope(|&scope, root| Child.{ scope: ContinuationDriver[Driver]::scope_address(&scope),
+fn child(&mut prepared: Prepared![Task, Driver]) -> Child {
+    &mut prepared.with_scope(|&mut scope, root| Child.{ scope: ContinuationDriver[Driver]::scope_address(&mut scope),
         root: root.unwrap_or(usize::MAX) })
 }
 
@@ -160,7 +160,7 @@ forall First, Driver, State, Input, Next, Value, Env where Copy[Env],
     ContinuationDriver[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
 unsafe fn advance(raw: *u8, cancelled: u8, scope: *(*u8), root: *usize) -> u8 {
     let pending = unsafe (raw as *Pending![First, Driver, State, Input, Next, Value, Env]);
-    var { phase, parent, cancel, resolve, ..rest } = unsafe *pending;
+    let mut { phase, parent, cancel, resolve, ..rest } = unsafe *pending;
     let (result, interrupted) = match phase {
         First(prepared, state, resume) => {
             let input = prepared.collect(close_child[Driver]);
@@ -169,8 +169,8 @@ unsafe fn advance(raw: *u8, cancelled: u8, scope: *(*u8), root: *usize) -> u8 {
             } else {
                 match resume(state, input) {
                     Again(next, state) => {
-                        var prepared = prepare(next, ContinuationDriver[Driver]::child_scope());
-                        let child = child(&prepared);
+                        let mut prepared = prepare(next, ContinuationDriver[Driver]::child_scope());
+                        let child = child(&mut prepared);
                         unsafe *pending = Pending!.{ parent, cancel, resolve,
                             phase: Phase!::First.(prepared, state, resume), ..rest };
                         unsafe *scope = child.scope;
@@ -178,8 +178,8 @@ unsafe fn advance(raw: *u8, cancelled: u8, scope: *(*u8), root: *usize) -> u8 {
                         return 1;
                     },
                     Start(next) => {
-                        var prepared = prepare(next, ContinuationDriver[Driver]::child_scope());
-                        let child = child(&prepared);
+                        let mut prepared = prepare(next, ContinuationDriver[Driver]::child_scope());
+                        let child = child(&mut prepared);
                         unsafe *pending = Pending!.{ parent, cancel, resolve, phase: Phase!::Next.(prepared), ..rest };
                         unsafe *scope = child.scope;
                         unsafe *root = child.root;
@@ -195,8 +195,8 @@ unsafe fn advance(raw: *u8, cancelled: u8, scope: *(*u8), root: *usize) -> u8 {
         },
         Done(result, interrupted) => (result, interrupted),
         Pending(first, state, resume) => {
-            var scope = ContinuationDriver[Driver]::child_scope();
-            let input = Plan[First, Driver -> Input]::collect(first, &scope);
+            let mut scope = ContinuationDriver[Driver]::child_scope();
+            let input = Plan[First, Driver -> Input]::collect(first, &mut scope);
             ContinuationDriver[Driver]::close_child(scope);
             (cancel(state, input), true)
         },
@@ -207,9 +207,9 @@ unsafe fn advance(raw: *u8, cancelled: u8, scope: *(*u8), root: *usize) -> u8 {
 
 forall First, Driver, State, Input, Next, Value, Env where Copy[Env],
     ContinuationDriver[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
-unsafe fn register(raw: *u8, &parent: Driver) -> Option[usize] {
+unsafe fn register(raw: *u8, &mut parent: Driver) -> Option[usize] {
     let pending = unsafe (raw as *Pending![First, Driver, State, Input, Next, Value, Env]);
-    var { phase, cancel, resolve, ..rest } = unsafe *pending;
+    let mut { phase, cancel, resolve, ..rest } = unsafe *pending;
     let (first, state, resume) = match phase {
         Pending(first, state, resume) => (first, state, resume),
         First(prepared, state, resume) => {
@@ -225,10 +225,10 @@ unsafe fn register(raw: *u8, &parent: Driver) -> Option[usize] {
             return Option::None;
         },
     };
-    var prepared = prepare(first, ContinuationDriver[Driver]::child_scope());
-    let (registration, id) = unsafe ContinuationDriver[Driver]::register(&parent, child(&prepared),
+    let mut prepared = prepare(first, ContinuationDriver[Driver]::child_scope());
+    let (registration, id) = unsafe ContinuationDriver[Driver]::register(&mut parent, child(&mut prepared),
         Handoff.{ context: raw, advance: advance[First, Driver, State, Input, Next, Value, Env] });
-    var parent = ContinuationDriver[Driver]::scope_address(&parent);
+    let mut parent = ContinuationDriver[Driver]::scope_address(&mut parent);
     unsafe *pending = Pending!.{ parent, registration, id, cancel, resolve,
         phase: Phase!::First.(prepared, state, resume) };
     id
@@ -236,15 +236,15 @@ unsafe fn register(raw: *u8, &parent: Driver) -> Option[usize] {
 
 forall First, Driver, State, Input, Next, Value, Env where Copy[Env],
     ContinuationDriver[Driver], PlanDriver[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
-unsafe fn finish(raw: *u8, &scope: Driver) -> Value {
-    var { parent, registration, id, phase, cancel, resolve } =
+unsafe fn finish(raw: *u8, &mut scope: Driver) -> Value {
+    let mut { parent, registration, id, phase, cancel, resolve } =
         unsafe *(unsafe (raw as *Pending![First, Driver, State, Input, Next, Value, Env]));
     unsafe ContinuationDriver[Driver]::release(registration);
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
     let (result, interrupted) = match phase {
         Pending(first, state, resume) => {
-            var scope = ContinuationDriver[Driver]::child_scope();
-            let input = Plan[First, Driver -> Input]::collect(first, &scope);
+            let mut scope = ContinuationDriver[Driver]::child_scope();
+            let input = Plan[First, Driver -> Input]::collect(first, &mut scope);
             ContinuationDriver[Driver]::close_child(scope);
             (cancel(state, input), true)
         },
@@ -252,7 +252,7 @@ unsafe fn finish(raw: *u8, &scope: Driver) -> Value {
         Next(prepared) => (prepared.collect(close_child[Driver]), true),
         Done(result, interrupted) => (result, interrupted),
     };
-    let status = match PlanDriver[Driver]::result(&scope, id) {
+    let status = match PlanDriver[Driver]::result(&mut scope, id) {
         Completed => if interrupted { Resolution::Cancelled } else { Resolution::Completed },
         Cancelled => Resolution::Cancelled,
         Failed(failure) => Resolution::Failed.(failure),
@@ -267,15 +267,15 @@ instance PlanOutput[ChainPlan![Value, Driver] -> Value] {}
 
 forall Value, Driver.
 instance Plan[ChainPlan![Value, Driver], Driver -> Value] {
-    fn stage(&task: ChainPlan![Value, Driver], &scope: Driver) -> Option[usize] {
-        var { context, register, finish } = task;
-        let id = unsafe register(context, &scope);
+    fn stage(&mut task: ChainPlan![Value, Driver], &mut scope: Driver) -> Option[usize] {
+        let mut { context, register, finish } = task;
+        let id = unsafe register(context, &mut scope);
         task = ChainPlan!.{ context, register, finish };
         id
     }
 
-    fn collect(task: ChainPlan![Value, Driver], &scope: Driver) -> Value {
-        var { context, register, finish } = task;
-        unsafe finish(context, &scope)
+    fn collect(task: ChainPlan![Value, Driver], &mut scope: Driver) -> Value {
+        let mut { context, register, finish } = task;
+        unsafe finish(context, &mut scope)
     }
 }

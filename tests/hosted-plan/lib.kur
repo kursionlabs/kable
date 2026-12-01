@@ -44,13 +44,13 @@ unsafe fn stop_unstarted(operation: *u8) -> u8 { trap() }
 instance PlanOutput[FailStart -> ()] {}
 
 instance Plan[FailStart, Scope! -> ()] {
-    fn stage(&task: FailStart, &scope: Scope!) -> Option[usize] {
+    fn stage(&mut task: FailStart, &mut scope: Scope!) -> Option[usize] {
         let { stage_nanos } = task;
         task = FailStart.{ stage_nanos };
         unsafe kable_test_advance_clock(stage_nanos);
-        unsafe &scope.add_operation(null(), fail_start, stop_unstarted)
+        unsafe &mut scope.add_operation(null(), fail_start, stop_unstarted)
     }
-    fn collect(task: FailStart, &scope: Scope!) -> () { () }
+    fn collect(task: FailStart, &mut scope: Scope!) -> () { () }
 }
 
 fn startup_failed(status: Completion[()]) -> bool {
@@ -69,7 +69,7 @@ fn check_startup_failure() -> bool {
     let first = sleep(Duration::from_secs(30)).map(|status| (first, status));
     let second = sleep(Duration::from_secs(30)).map(|status| (second, status));
     let plan = join(first, join(second, FailStart.{ stage_nanos: 0 }));
-    var (((first, first_status), ((second, second_status), unit, inner), outer), deadline) = run(plan.observe_deadline(Duration::from_secs(1)));
+    let mut (((first, first_status), ((second, second_status), unit, inner), outer), deadline) = run(plan.observe_deadline(Duration::from_secs(1)));
     let lengths_ok = &first.len() == 5 && &second.len() == 6;
     first.dispose();
     second.dispose();
@@ -89,10 +89,10 @@ struct DeferredClose {}
 instance PlanOutput[DeferredClose -> bool] {}
 
 instance Plan[DeferredClose, Scope! -> bool] {
-    fn stage(&task: DeferredClose, &scope: Scope!) -> Option[usize] {
-        unsafe &scope.add_operation(null(), kable_test_deferred_start, kable_test_deferred_stop)
+    fn stage(&mut task: DeferredClose, &mut scope: Scope!) -> Option[usize] {
+        unsafe &mut scope.add_operation(null(), kable_test_deferred_start, kable_test_deferred_stop)
     }
-    fn collect(task: DeferredClose, &scope: Scope!) -> bool {
+    fn collect(task: DeferredClose, &mut scope: Scope!) -> bool {
         (unsafe kable_test_deferred_retired()) != 0
     }
 }
@@ -145,7 +145,7 @@ fn check_sequence_loop(error: i32) -> bool {
     let loop_matched = (unsafe kable_test_loop_end(if error == 0 { 1 } else { 0 })) != 0;
     match result {
         Finished(outcome) => {
-            var ((bytes, first), second) = outcome;
+            let mut ((bytes, first), second) = outcome;
             let length = &bytes.len();
             bytes.dispose();
             loop_matched && length == 5 && sequence_stage_status(first, error != 0)
@@ -159,16 +159,16 @@ fn check_runner_reuse() -> bool {
     let immediate = Duration::from_nanos(0);
     unsafe kable_test_loop_begin(0);
     unsafe kable_test_advance_clock_on_init(0);
-    var (bytes, first, second, timer, joined) = with_runner(|&runner| {
+    let mut (bytes, first, second, timer, joined) = with_runner(|&mut runner| {
         let bytes = Buffer!::new().put("owned");
         let slow = sleep(Duration::from_secs(30)).map(|status| (bytes, status));
-        let (bytes, first) = &runner.run_with_deadline(slow, immediate);
+        let (bytes, first) = &mut runner.run_with_deadline(slow, immediate);
         let quick = sleep(immediate).map(|status| (bytes, status));
-        var (bytes, second) = &runner.run(quick);
+        let mut (bytes, second) = &mut runner.run(quick);
         let stage_time = Duration::from_millis(10);
         let budget = Duration::from_millis(5);
         let plan = join(sleep(immediate), FailStart.{ stage_nanos: stage_time.as_nanos() });
-        let (timer, unit, joined) = &runner.run_with_deadline(plan, budget);
+        let (timer, unit, joined) = &mut runner.run_with_deadline(plan, budget);
         (bytes, first, second, timer, joined)
     });
     let loop_matched = (unsafe kable_test_loop_end(1)) != 0;
@@ -182,8 +182,8 @@ fn check_runner_reuse() -> bool {
 }
 
 fn discard_runner_sequence(state: (Buffer!, *u8), prior: Option[(Buffer!, Completion[()])]) {
-    var (state, cleaned) = state;
-    var (bytes, status) = prior.unwrap();
+    let mut (state, cleaned) = state;
+    let mut (bytes, status) = prior.unwrap();
     let valid = &state.len() == 5 && &bytes.len() == 6;
     state.dispose();
     bytes.dispose();
@@ -198,8 +198,8 @@ fn check_runner_sequence() -> bool {
     unsafe *cleaned = 0;
     unsafe kable_test_loop_begin(0);
     unsafe kable_test_advance_clock_on_init(0);
-    let valid = with_runner(|&runner| {
-        let before = &runner.run(sleep(immediate));
+    let valid = with_runner(|&mut runner| {
+        let before = &mut runner.run(sleep(immediate));
         let bytes = Buffer!::new().put("output");
         let first = sleep(Duration::from_secs(30)).map(|status| (bytes, status));
         let chain = first.then_owned_with((Buffer!::new().put("state"), cleaned), |state, prior| {
@@ -209,10 +209,10 @@ fn check_runner_sequence() -> bool {
             bytes.dispose();
             Option::Some.(sleep(immediate))
         }, discard_runner_sequence);
-        let result = &runner.run_sequence(chain, Option::Some.(Duration::from_millis(1)));
+        let result = &mut runner.run_sequence(chain, Option::Some.(Duration::from_millis(1)));
         let cancelled = match result { SequenceOutcome::Cancelled => true, _ => false };
         let cleanup_ran = (unsafe *cleaned) == 1;
-        let after = &runner.run(sleep(immediate));
+        let after = &mut runner.run(sleep(immediate));
         cancelled && cleanup_ran && sequence_stage_status(before, false) && sequence_stage_status(after, false)
     });
     let loop_matched = (unsafe kable_test_loop_end(1)) != 0;
@@ -220,7 +220,7 @@ fn check_runner_sequence() -> bool {
 }
 
 fn discard_setup_sequence(cleaned: *u8, prior: Option[((Buffer!, Completion[()]), (), Completion[()])]) {
-    var ((bytes, timer), unit, joined) = prior.unwrap();
+    let mut ((bytes, timer), unit, joined) = prior.unwrap();
     let length = &bytes.len();
     bytes.dispose();
     match timer { Cancelled => (), _ => trap() };
@@ -264,7 +264,7 @@ fn pending() -> HostedPlan! {
     let plan = join(first, sleep(Duration::from_nanos(0)));
     unsafe kable_test_track_scope();
     prepare_hosted(plan.observe_deadline(Duration::from_secs(1)), |outcome, host, state| {
-        var (((bytes, first), second, status), deadline) = outcome;
+        let mut (((bytes, first), second, status), deadline) = outcome;
         let length = &bytes.len();
         bytes.dispose();
         require_scope_closes(closed_before + 1);
@@ -305,8 +305,8 @@ fn check_handoff_rejection() -> bool {
             trap()
         },
         |state, outcome| {
-            var state = state;
-            var (bytes, status) = outcome;
+            let mut state = state;
+            let mut (bytes, status) = outcome;
             let valid = &state.len() == 5 && &bytes.len() == 7 && not_started(status);
             (state, bytes).discard();
             require_scope_closes(closed_before + 1);
@@ -332,7 +332,7 @@ fn check_synchronous_submission() -> bool {
     });
     unsafe kable_test_track_scope();
     let hosted = prepare_hosted(plan, |outcome, host, state| {
-        var (bytes, (unit, timer, joined)) = outcome;
+        let mut (bytes, (unit, timer, joined)) = outcome;
         let length = &bytes.len();
         bytes.dispose();
         require_scope_closes(closed_before + 1);
@@ -348,7 +348,7 @@ fn check_synchronous_submission() -> bool {
 }
 
 fn check_file_fault(fault: u8) -> bool {
-    var access = StaticRead::new();
+    let access = StaticRead::new();
     let file = match run(open_file(&access, "/proc/self/exe")) {
         Ready(file) => file,
         _ => return false,
@@ -376,7 +376,7 @@ fn check_file_fault(fault: u8) -> bool {
 }
 
 fn check_file_path() -> bool {
-    var access = StaticRead::new();
+    let access = StaticRead::new();
     let rejected_nul = match run(open_file(&access, "/proc/self/exe\x00ignored")) {
         Failed(failure) => match file_error_kind(failure) {
             InvalidInput => true,

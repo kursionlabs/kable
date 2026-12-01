@@ -9,9 +9,9 @@ use std::time::Duration;
 use task::{Completion, Failure, PlanOutput};
 
 fn handle(request: Request!) -> Action! {
-    var request = request;
+    let mut request = request;
     let method = request.method;
-    if &request.path_is("/echo") {
+    if &mut request.path_is("/echo") {
         match method {
             Post => return request.into_body().collect(1024 * 1024).respond(|outcome| {
                 let status = match outcome {
@@ -35,9 +35,9 @@ fn handle(request: Request!) -> Action! {
         }
     }
 
-    let home = &request.path_is("/");
-    let health = &request.path_is("/health");
-    let delay = &request.path_is("/delay");
+    let home = &mut request.path_is("/");
+    let health = &mut request.path_is("/health");
+    let delay = &mut request.path_is("/delay");
     request.destroy();
     if home || health || delay {
         match method {
@@ -56,7 +56,7 @@ fn handle(request: Request!) -> Action! {
 }
 
 fn parse_port(bytes: Str['static]) -> Option[u16] {
-    var access = StaticRead::new();
+    let access = StaticRead::new();
     let port = parse_u64(&access, bytes)?;
     if port <= 65535 { Option::Some.(port as u16) } else { Option::None }
 }
@@ -75,14 +75,14 @@ fn main(args: Args) -> i32 {
             None => return usage(),
         },
     };
-    var server = match Server!::bind(port, handle) {
+    let mut server = match Server!::bind(port, handle) {
         Ok(server) => server,
         Err(code) => {
             eprint(f"kable: cannot listen (libuv error {code})\n");
             return 1i32;
         },
     };
-    let port = &server.port();
+    let port = &mut server.port();
     if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
         server.stop();
         return 1i32;

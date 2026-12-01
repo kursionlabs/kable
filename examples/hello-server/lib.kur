@@ -5,8 +5,8 @@ use std::option::Result;
 use std::time::Duration;
 
 fn hello(request: Request!) -> Action! {
-    var request = request;
-    let delayed = &request.path_is("/delay");
+    let mut request = request;
+    let delayed = &mut request.path_is("/delay");
     request.destroy();
 
     if delayed {
@@ -17,14 +17,14 @@ fn hello(request: Request!) -> Action! {
 }
 
 fn main() -> i32 {
-    var server = match Server!::bind(0, hello) {
+    let mut server = match Server!::bind(0, hello) {
         Ok(server) => server,
         Err(code) => {
             eprint(f"hello-server: cannot listen (libuv error {code})\n");
             return 1;
         },
     };
-    let port = &server.port();
+    let port = &mut server.port();
     if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
         server.stop();
         return 1;

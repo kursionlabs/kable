@@ -64,9 +64,9 @@ fn pull(body: Body!, bytes: Buffer!, chunks: usize) -> Action! {
 }
 
 fn uppercase(bytes: Buffer!) -> Buffer! {
-    var exists 'k. (access, bytes, restore) = bytes.open();
-    var mapped = Buffer!::with_capacity(bytes.len());
-    var index = 0;
+    let mut exists 'k. (access, bytes, restore) = bytes.open();
+    let mut mapped = Buffer!::with_capacity(bytes.len());
+    let mut index = 0;
     while index < bytes.len() {
         mapped = mapped.write_byte(to_upper(bytes.at(&access, index)));
         index = index + 1;
@@ -129,17 +129,17 @@ fn collect(body: Body!, observed: bool) -> Action! {
 fn collect_raw(body: Body!, limit: usize) -> CollectedBody! { body.collect(limit) }
 
 fn serve(request: Request!) -> Action! {
-    var request = request;
-    if &request.path_is("/pull-plan") {
+    let mut request = request;
+    if &mut request.path_is("/pull-plan") {
         return pull_plan(request.into_body());
     }
-    if &request.path_is("/pull") {
+    if &mut request.path_is("/pull") {
         return pull(request.into_body(), Buffer!::new(), 0);
     }
-    if &request.path_is("/collect-raw") {
+    if &mut request.path_is("/collect-raw") {
         return collect_raw(request.into_body(), 6).respond(|result| collection_response(result));
     }
-    if &request.path_is("/collect-timed") {
+    if &mut request.path_is("/collect-timed") {
         return request.into_body().map_items(|bytes| uppercase(bytes)).collect(6)
             .within(Duration::from_millis(100)).respond(|outcome| match outcome {
                 Completion::TimedOut => Response!::rejected(504),
@@ -148,17 +148,17 @@ fn serve(request: Request!) -> Action! {
                 Failed(failure) => match failure { LimitExceeded => Response!::rejected(413), _ => Response!::rejected(500) },
             });
     }
-    let observed = &request.path_is("/collect-observed");
-    if observed || &request.path_is("/collect") {
+    let observed = &mut request.path_is("/collect-observed");
+    if observed || &mut request.path_is("/collect") {
         return collect(request.into_body(), observed);
     }
-    if &request.path_is("/collect-shrink") {
+    if &mut request.path_is("/collect-shrink") {
         return request.into_body().map_items(|bytes| bytes.truncate(0)).collect(0)
             .respond(|outcome| collection_response(outcome));
     }
-    let upper = &request.path_is("/upper");
-    if upper || &request.path_is("/relay") {
-        var body = request.into_body();
+    let upper = &mut request.path_is("/upper");
+    if upper || &mut request.path_is("/relay") {
+        let mut body = request.into_body();
         let length = &body.content_length();
         if upper {
             let source = body.map_items(|bytes| uppercase(bytes));
@@ -166,16 +166,16 @@ fn serve(request: Request!) -> Action! {
         }
         return reply(response_stream::stream(200, "application/octet-stream", length, body));
     }
-    let unknown_head = &request.path_is("/unknown-head");
-    let head_only = &request.path_is("/head") || unknown_head;
-    let empty = &request.path_is("/empty");
-    let delayed = &request.path_is("/delayed");
-    let cancelled = &request.path_is("/cancel-delayed");
-    let collect_memory = &request.path_is("/collect-memory");
-    let unknown = &request.path_is("/unknown") || unknown_head;
+    let unknown_head = &mut request.path_is("/unknown-head");
+    let head_only = &mut request.path_is("/head") || unknown_head;
+    let empty = &mut request.path_is("/empty");
+    let delayed = &mut request.path_is("/delayed");
+    let cancelled = &mut request.path_is("/cancel-delayed");
+    let collect_memory = &mut request.path_is("/collect-memory");
+    let unknown = &mut request.path_is("/unknown") || unknown_head;
     let length = if unknown { Option::None }
-        else if &request.path_is("/short") { Option::Some.(7) }
-        else if &request.path_is("/over") { Option::Some.(5) }
+        else if &mut request.path_is("/short") { Option::Some.(7) }
+        else if &mut request.path_is("/over") { Option::Some.(5) }
         else if empty { Option::Some.(0) }
         else { Option::Some.(6) };
     request.destroy();
@@ -194,8 +194,8 @@ fn serve(request: Request!) -> Action! {
 }
 
 fn main() -> i32 {
-    var server = Server!::bind(0, serve).unwrap();
-    let port = &server.port();
+    let mut server = Server!::bind(0, serve).unwrap();
+    let port = &mut server.port();
     if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
         server.stop();
         return 1;

@@ -25,7 +25,7 @@ fn start(connection: Connection!) -> Action! {
 }
 
 fn discard_line(pending: Buffer!) {
-    var pending = pending;
+    let mut pending = pending;
     let length = &pending.len();
     pending.dispose();
     eprint(f"Closed session with {length} buffered bytes.\n");
@@ -35,20 +35,20 @@ instance Resumable[Session! -> Buffer!, Lines!] {
     fn resume(session: Session!, bytes: Buffer!) -> Step[Session!, Lines!] {
         let { pending, retried } = session;
         let pending = pending.put(bytes);
-        var exists 'k. (access, bytes, restore) = pending.open();
+        let mut exists 'k. (access, bytes, restore) = pending.open();
         let span = bytes.as_str();
         match span.rfind_byte(&access, b'\n') {
             None => {
-                var pending = restore.restore(access);
+                let mut pending = restore.restore(access);
                 if &pending.len() > 16384 { Step::Done.(Lines!::TooLong.(pending)) }
                 else { Step::Suspended.(Session!::new(pending)) }
             },
             Some(index) => {
                 let end = index + 1;
                 let line = span.take(end);
-                let complete = f"{line}".write(&access, Buffer!::with_capacity(end));
+                let complete = f"{line}".write(&mut access, Buffer!::with_capacity(end));
                 let rest = span.skip(end);
-                let tail = f"{rest}".write(&access, Buffer!::with_capacity(rest.len()));
+                let tail = f"{rest}".write(&mut access, Buffer!::with_capacity(rest.len()));
                 restore.restore(access).dispose();
                 Step::Done.(Lines!::Complete.(complete, tail))
             },
@@ -115,14 +115,14 @@ fn write_lines(connection: Connection!, lines: Lines!) -> Action! {
 }
 
 fn main() -> i32 {
-    var listener = match Listener!::bind_connections(0, start) {
+    let mut listener = match Listener!::bind_connections(0, start) {
         Ok(listener) => listener,
         Err(code) => {
             eprint(f"tcp-session: cannot listen (libuv error {code})\n");
             return 1i32;
         },
     };
-    let port = &listener.port();
+    let port = &mut listener.port();
     if print(f"Listening on 127.0.0.1:{port}\n").is_err() {
         listener.stop();
         return 1i32;

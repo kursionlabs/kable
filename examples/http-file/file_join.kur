@@ -8,7 +8,7 @@ use std::time::Duration;
 use task::{Completion, PlanOutput, zip};
 
 fn serve() -> Action! {
-    var access = StaticRead::new();
+    let access = StaticRead::new();
     let first = read_file(&access, "example.txt", FILE_LIMIT);
     let second = read_file(&access, "footer.txt", FILE_LIMIT);
 

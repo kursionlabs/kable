@@ -17,7 +17,7 @@ use task::driver::Plan;
 forall State, Output.
 struct OperationPlan! {
     state: State,
-    prepare: fn(&_: State) -> *u8,
+    prepare: fn(&mut _: State) -> *u8,
     start: unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32,
     stop: unsafe fn(*u8) -> u8,
     finish: fn(State, *u8, Completion[()]) -> Output,
@@ -30,22 +30,22 @@ instance PlanOutput[OperationPlan![State, Output] -> Output] {}
 
 forall State, Output.
 instance Plan[OperationPlan![State, Output], Scope! -> Output] {
-    fn stage(&task: OperationPlan![State, Output], &scope: Scope!) -> Option[usize] {
-        var { state, prepare, start, stop, finish, context, id } = task;
-        let context = prepare(&state);
-        let id = unsafe &scope.add_operation(context, start, stop);
+    fn stage(&mut task: OperationPlan![State, Output], &mut scope: Scope!) -> Option[usize] {
+        let mut { state, prepare, start, stop, finish, context, id } = task;
+        let context = prepare(&mut state);
+        let id = unsafe &mut scope.add_operation(context, start, stop);
         task = OperationPlan!.{ state, prepare, start, stop, finish, context, id };
         id
     }
 
-    fn collect(task: OperationPlan![State, Output], &scope: Scope!) -> Output {
-        var { state, prepare, start, stop, finish, context, id } = task;
-        finish(state, context, (&scope.result(id)).completion())
+    fn collect(task: OperationPlan![State, Output], &mut scope: Scope!) -> Output {
+        let mut { state, prepare, start, stop, finish, context, id } = task;
+        finish(state, context, (&mut scope.result(id)).completion())
     }
 }
 
-fn prepare_read(&connection: Connection!) -> *u8 {
-    var { raw } = connection;
+fn prepare_read(&mut connection: Connection!) -> *u8 {
+    let mut { raw } = connection;
     connection = Connection!.{ raw };
     raw
 }
@@ -69,8 +69,8 @@ fn read_plan(connection: Connection!, finish: fn(Connection!, *u8, Completion[()
     }
 }
 
-fn prepare_write(&state: (Connection!, Buffer!)) -> *u8 {
-    var ({ raw }, bytes) = state;
+fn prepare_write(&mut state: (Connection!, Buffer!)) -> *u8 {
+    let mut ({ raw }, bytes) = state;
     let request = unsafe kable_tcp_new_scoped_write(raw, unsafe &bytes.as_ptr(), &bytes.len());
     state = (Connection!.{ raw }, bytes);
     request
@@ -111,7 +111,7 @@ fn read_for_host(connection: Connection!) -> OperationPlan![Connection!, Complet
 }
 
 fn finish_host_read(connection: Connection!, context: *u8, completion: Completion[()]) -> Completion[()] {
-    var { raw } = connection;
+    let mut { raw } = connection;
     completion
 }
 

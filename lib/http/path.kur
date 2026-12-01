@@ -2,6 +2,8 @@
 use std::buffer::Buffer!;
 use std::collections::vec::OwnedVec!;
 use std::option::Option;
+use std::parse;
+use std::raw::raw_get;
 use std::slice::ReadBytes;
 use std::str::{StaticRead, Str};
 
@@ -9,27 +11,33 @@ struct Segment { start: usize, length: usize }
 struct Capture { name: Str['static], segment: Segment }
 enum Captures! { Empty, One(Capture), Many(OwnedVec![Capture]) }
 
-// Parsers borrow the target through ReadBytes for the duration of path_param.
+// The reader only lends access to bytes in the original request target.
 struct PathReader! { target: Buffer! }
 
 impl Segment {
     forall T.
-    fn read(self, &target: Buffer!, parse: fn(&_: PathReader!, Segment) -> Option[T]) -> Option[T] {
-        var reader = PathReader!.{ target };
-        let value = parse(&reader, self);
+    fn read(self, &mut target: Buffer!, parse: fn(&mut _: PathReader!, Segment) -> Option[T]) -> Option[T] {
+        let mut reader = PathReader!.{ target };
+        let value = parse(&mut reader, self);
         target = reader.target;
         value
     }
 }
 
+fn parse_usize(&mut reader: PathReader!, segment: Segment) -> Option[usize] {
+    parse::parse_usize(&reader, segment)
+}
+
 instance ReadBytes[PathReader!, Segment] {
     fn len(&reader: PathReader!, segment: Segment) -> usize { segment.length }
     fn get(&reader: PathReader!, segment: Segment, i: usize) -> Option[u8] {
-        if i >= segment.length { return Option::None; }
-        var exists 'k. (access, bytes, restore) = reader.target.open();
-        let byte = bytes.get(&access, segment.start + i);
-        reader.target = restore.restore(access);
-        byte
+        let length = &reader.target.len();
+        if i >= segment.length || segment.start >= length || i >= length - segment.start {
+            return Option::None;
+        }
+        // The shared lend keeps the buffer live and unchanged through the read.
+        let bytes = unsafe &reader.target.as_ptr();
+        unsafe raw_get(bytes, length, segment.start + i)
     }
 }
 
@@ -37,21 +45,21 @@ impl Captures! {
     fn empty() -> Captures! { Captures!::Empty }
 
     fn add(self, capture: Capture) -> Captures! {
-        var items = match self {
+        let mut items = match self {
             Empty => return Captures!::One.(capture),
             One(first) => {
-                var items = OwnedVec!::new[Capture]();
-                &items.push(first);
+                let mut items = OwnedVec!::new[Capture]();
+                &mut items.push(first);
                 items
             },
             Many(items) => items,
         };
-        &items.push(capture);
+        &mut items.push(capture);
         Captures!::Many.(items)
     }
 
-    fn find(&self, name: Str['static]) -> Option[Segment] {
-        var access = StaticRead::new();
+    fn find(&mut self, name: Str['static]) -> Option[Segment] {
+        let access = StaticRead::new();
         match self {
             Empty => { self = Captures!::Empty; Option::None },
             One(c) => {
@@ -59,11 +67,11 @@ impl Captures! {
                 if c.name.is(&access, name) { Option::Some.(c.segment) } else { Option::None }
             },
             Many(items) => {
-                var items = items;
-                var found = Option::None;
-                var i = 0usize;
-                while i < &items.len() && found.is_none() {
-                    let c = &items.at(i);
+                let mut items = items;
+                let mut found = Option::None;
+                let mut i = 0usize;
+                while i < &mut items.len() && found.is_none() {
+                    let c = &mut items.at(i);
                     if c.name.is(&access, name) { found = Option::Some.(c.segment); }
                     i = i + 1;
                 }
@@ -80,11 +88,11 @@ impl Captures! {
 
 forall C, 'k where ReadBytes[C, Str['k]].
 fn match_path(&access: C, target: Str['k], pattern: Str['static]) -> Option[Captures!] {
-    var literals = StaticRead::new();
+    let literals = StaticRead::new();
     let path = target.take(target.find_byte(&access, b'?', 0).unwrap_or(target.len()));
-    var captures = Captures!::empty();
-    var pattern_start = 0usize;
-    var path_start = 0usize;
+    let mut captures = Captures!::empty();
+    let mut pattern_start = 0usize;
+    let mut path_start = 0usize;
     while pattern_start <= pattern.len() && path_start <= path.len() {
         let pattern_end = pattern.find_byte(&literals, b'/', pattern_start).unwrap_or(pattern.len());
         let path_end = path.find_byte(&access, b'/', path_start).unwrap_or(path.len());

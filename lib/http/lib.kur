@@ -1,5 +1,6 @@
 //! Request validation and ownership, and HTTP response serialization.
 use package::path::{Captures!, PathReader!, Segment, match_path};
+export path;
 use std::fmt::Writer;
 use std::ascii::{is_digit, to_lower};
 use std::buffer::Buffer!;
@@ -25,7 +26,7 @@ exposed struct RequestHead {
 /// Checks the request before reading its body and returns any rejection status.
 forall C, 'k where ReadBytes[C, Str['k]].
 fn validate_request_head(&access: C, head: RequestHead['k], body_limit: u64) -> Option[u16] {
-    var { major, minor, host_count, host, upgrade_or_connect, target, expect, content_length } = head;
+    let mut { major, minor, host_count, host, upgrade_or_connect, target, expect, content_length } = head;
     if major != 1 || minor > 1 { return Option::Some.(505); }
     if host_count > 1 || (minor == 1 && host_count == 0) || (host_count == 1 && !valid_host(&access, host)) {
         return Option::Some.(400);
@@ -43,7 +44,7 @@ forall C, 'k where ReadBytes[C, Str['k]].
 fn valid_host(&access: C, host: Str['k]) -> bool {
     let host = skip_header_space(&access, host);
     if host.is_empty() { return false; }
-    var i = 0;
+    let mut i = 0;
     while i < host.len() {
         let byte = host.at(&access, i);
         if header_space(byte) { return skip_header_space(&access, host.skip(i)).is_empty(); }
@@ -80,20 +81,12 @@ impl Body! {
     fn is_json(&self) -> bool { self.json }
 
     /// Returns the original declared Content-Length, if present.
-    fn content_length(&self) -> Option[u64] {
-        var { key, length, json } = self;
-        self = Body!.{ key, length, json };
-        length
-    }
+    fn content_length(&self) -> Option[u64] { self.length }
 
     /// Identifies the host that can drive this body.
-    fn request_key(&self) -> u64 {
-        var { key, length, json } = self;
-        self = Body!.{ key, length, json };
-        key
-    }
+    fn request_key(&self) -> u64 { self.key }
 
-    fn destroy(self) { var { key, length, json } = self; }
+    fn destroy(self) { let mut { key, length, json } = self; }
 }
 
 exposed struct Request! {
@@ -109,8 +102,8 @@ impl Request! {
     }
 
     /// Matches a route and records byte ranges for its named segments.
-    fn match_route(&self, pattern: Str['static]) -> bool {
-        var exists 'k. (access, bytes, restore) = self.target.open();
+    fn match_route(&mut self, pattern: Str['static]) -> bool {
+        let mut exists 'k. (access, bytes, restore) = self.target.open();
         let matched = match_path(&access, bytes.as_str(), pattern);
         self.target = restore.restore(access);
         self.captures.destroy();
@@ -122,9 +115,9 @@ impl Request! {
 
     /// Parses a captured segment before returning its owned result to the handler.
     forall T.
-    fn path_param(&self, name: Str['static], parse: fn(&_: PathReader!, Segment) -> Option[T]) -> Option[T] {
-        let segment = &self.captures.find(name)?;
-        segment.read(&self.target, parse)
+    fn path_param(&mut self, name: Str['static], parse: fn(&mut _: PathReader!, Segment) -> Option[T]) -> Option[T] {
+        let segment = &mut self.captures.find(name)?;
+        segment.read(&mut self.target, parse)
     }
 
     fn into_parts(self) -> (Method, Buffer!, Body!) {
@@ -134,8 +127,8 @@ impl Request! {
     }
 
     /// Checks the request path before the query string.
-    fn path_is(&self, path: Str['static]) -> bool {
-        var exists 'k. (access, bytes, restore) = self.target.open();
+    fn path_is(&mut self, path: Str['static]) -> bool {
+        let mut exists 'k. (access, bytes, restore) = self.target.open();
         let raw = bytes.as_str();
         let raw = match raw.find_byte(&access, b'?', 0usize) {
             Some(end) => raw.take(end),
@@ -171,13 +164,13 @@ impl ResponseHead {
     }
 
     fn with_range(self, status: u16, offset: u64, total: u64) -> ResponseHead {
-        var { status: previous, content_type, allow, range } = self;
+        let mut { status: previous, content_type, allow, range } = self;
         let content_type = if status == 416 { "text/plain; charset=utf-8" } else { content_type };
         ResponseHead.{ status, content_type, allow, range: Option::Some.((offset, total)) }
     }
 
     fn encode(self, framing: ResponseFraming, http10: bool) -> Buffer! {
-        var { status, content_type, allow, range } = self;
+        let mut { status, content_type, allow, range } = self;
         let wire = header_fields(status, content_type, framing, http10);
         let wire = if allow.is_empty() { wire }
             else { wire.put("Allow: ").put(allow).put("\r\n") };
@@ -201,12 +194,12 @@ struct StreamBody! {
 impl StreamBody! {
     /// Starts the body on the live host that owns this response.
     unsafe fn send(self, host: *u8, response: ResponseHead, head: bool, http10: bool) -> i32 {
-        var { context, start, release } = self;
+        let mut { context, start, release } = self;
         unsafe start(context, host, response, head, http10)
     }
 
     fn destroy(self) {
-        var { context, start, release } = self;
+        let mut { context, start, release } = self;
         unsafe release(context);
     }
 }
@@ -224,7 +217,7 @@ impl Response! {
     }
 
     fn into_parts(self) -> (ResponseHead, ResponseBody!) {
-        var { head, body } = self;
+        let mut { head, body } = self;
         (head, body)
     }
 }
@@ -253,7 +246,7 @@ fn reason(status: u16) -> Str['static] {
 
 impl Response! {
     fn destroy(self) {
-        var { head, body } = self;
+        let mut { head, body } = self;
         match body {
             Buffered(bytes) => bytes.dispose(),
             Streamed(stream) => stream.destroy(),
@@ -280,8 +273,8 @@ impl Response! {
     }
 
     fn method_not_allowed(allow: Str['static]) -> Response! {
-        var { head, body } = Response!::text(405, "Method Not Allowed\n");
-        var { status, content_type, allow: previous, range } = head;
+        let mut { head, body } = Response!::text(405, "Method Not Allowed\n");
+        let mut { status, content_type, allow: previous, range } = head;
         Response!.{ head: ResponseHead.{ status, content_type, allow, range }, body }
     }
 
@@ -301,7 +294,7 @@ fn push_hex(wire: Buffer!, value: usize) -> Buffer! {
 
 /// Frames a nonempty payload. Only clean EOF emits the terminal chunk.
 fn encode_chunk(bytes: Buffer!) -> Buffer! {
-    var bytes = bytes;
+    let mut bytes = bytes;
     let length = &bytes.len();
     if length == 0 { return bytes; }
     push_hex(Buffer!::new(), length).put("\r\n").put(bytes).put("\r\n")
@@ -311,7 +304,7 @@ fn header_space(byte: u8) -> bool { byte == b' ' || byte == b'\t' }
 
 forall C, 'k where ReadBytes[C, Str['k]].
 fn skip_header_space(&access: C, bytes: Str['k]) -> Str['k] {
-    var start = 0;
+    let mut start = 0;
     while header_space(bytes.byte_or_zero(&access, start)) { start = start + 1; }
     bytes.skip(start)
 }
@@ -319,9 +312,9 @@ fn skip_header_space(&access: C, bytes: Str['k]) -> Str['k] {
 // Saturate oversized positions while continuing to validate the decimal digits.
 forall C, 'k where ReadBytes[C, Str['k]].
 fn decimal_prefix(&access: C, bytes: Str['k]) -> (u64, usize) {
-    var number = 0;
-    var count = 0;
-    var byte = bytes.byte_or_zero(&access, count);
+    let mut number = 0;
+    let mut count = 0;
+    let mut byte = bytes.byte_or_zero(&access, count);
     while is_digit(byte) {
         let digit = (byte - b'0') as u64;
         number = if number > (u64::MAX - digit) / 10 { u64::MAX } else { number * 10 + digit };
@@ -337,12 +330,12 @@ forall C, 'k where ReadBytes[C, Str['k]].
 fn select_file_range(&access: C, header: Str['k], total: u64) -> (u16, u64, u64) {
     let whole = (200u16, 0u64, total);
     let header = skip_header_space(&access, header);
-    var end = header.len();
+    let mut end = header.len();
     while end > 0 && header_space(header.at(&access, end - 1)) { end = end - 1; }
     let unit: Str['static] = "bytes=";
     if end < unit.len() { return whole; }
-    var static_access = StaticRead::new();
-    var i = 0;
+    let static_access = StaticRead::new();
+    let mut i = 0;
     while i < unit.len() {
         if to_lower(header.at(&access, i)) != unit.byte_or_zero(&static_access, i) { return whole; }
         i = i + 1;

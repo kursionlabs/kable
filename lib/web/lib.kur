@@ -45,7 +45,7 @@ impl Source {
     forall T.
     fn json_with_options(self, decode: fn(Buffer!) -> Option[T], options: JsonOptions) -> Pipeline![JsonPlan![T]] {
         let { max_bytes, read_size } = options;
-        var body = self.body_for_json();
+        let mut body = self.body_for_json();
         if !&body.is_json() { body.destroy(); return Pipeline!::Reject.(415); }
         match &body.content_length() {
             Some(length) => if length > max_bytes as u64 { body.destroy(); return Pipeline!::Reject.(413); },
@@ -59,21 +59,21 @@ impl Source {
 }
 
 forall P, S, T, U, C.
-struct Update! { input: Pipeline![P], context: C, change: fn(&_: S, C, T) -> U }
+struct Update! { input: Pipeline![P], context: C, change: fn(&mut _: S, C, T) -> U }
 
 forall S, T, U.
-fn apply_update(&state: S, change: fn(&_: S, T) -> U, input: T) -> U { change(&state, input) }
+fn apply_update(&mut state: S, change: fn(&mut _: S, T) -> U, input: T) -> U { change(&mut state, input) }
 
 forall P, T where PlanOutput[P -> Completion[T]].
 impl Pipeline![P] {
     forall S, U.
-    fn update(self, change: fn(&_: S, T) -> U) -> Update![P, S, T, U, fn(&_: S, T) -> U] {
+    fn update(self, change: fn(&mut _: S, T) -> U) -> Update![P, S, T, U, fn(&mut _: S, T) -> U] {
         self.update_with(change, apply_update[S, T, U])
     }
 
     /// Captures copyable request data for the synchronous update after input is ready.
     forall S, U, C where Copy[C].
-    fn update_with(self, context: C, change: fn(&_: S, C, T) -> U) -> Update![P, S, T, U, C] {
+    fn update_with(self, context: C, change: fn(&mut _: S, C, T) -> U) -> Update![P, S, T, U, C] {
         Update!.{ input: self, context, change }
     }
 }
@@ -112,8 +112,8 @@ unsafe fn start(data: *u8, address: *App![S]) -> Action! {
     task.respond(|outcome| {
         let code = match outcome {
             Completion::Ready(value) => {
-                var { state, routes } = unsafe *address;
-                let output = change(&state, context, value);
+                let mut { state, routes } = unsafe *address;
+                let output = change(&mut state, context, value);
                 unsafe *address = App!.{ state, routes };
                 return reply(render(output));
             },
@@ -133,7 +133,7 @@ unsafe fn start(data: *u8, address: *App![S]) -> Action! {
 
 forall S.
 enum RouteHandler {
-    Immediate(fn(&_: S, Request!) -> Response!),
+    Immediate(fn(&mut _: S, Request!) -> Response!),
     Deferred(fn(Request!) -> AppAction![S]),
 }
 
@@ -141,8 +141,8 @@ forall H, S.
 trait Handler { fn handler(call: H) -> RouteHandler[S]; }
 
 forall S.
-instance Handler[fn(&_: S, Request!) -> Response!, S] {
-    fn handler(call: fn(&_: S, Request!) -> Response!) -> RouteHandler[S] { RouteHandler::Immediate.(call) }
+instance Handler[fn(&mut _: S, Request!) -> Response!, S] {
+    fn handler(call: fn(&mut _: S, Request!) -> Response!) -> RouteHandler[S] { RouteHandler::Immediate.(call) }
 }
 
 forall S.
@@ -170,8 +170,8 @@ impl App![S] {
     fn patch(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Patch, Handler[H, S]::handler(call)) }
 
     fn add(self, path: Str['static], method: Method, handler: RouteHandler[S]) -> App![S] {
-        var { state, routes } = self;
-        &routes.push(Route.{ path, method, handler });
+        let mut { state, routes } = self;
+        &mut routes.push(Route.{ path, method, handler });
         App!.{ state, routes }
     }
 }
@@ -215,15 +215,15 @@ fn unavailable(allowed: u8) -> Response! {
 forall S.
 unsafe fn dispatch(data: *u8, req: Request!) -> Action! {
     let app = unsafe (data as *App![S]);
-    var { state, routes } = unsafe *app;
-    var request = req;
-    var allowed = 0u8;
+    let mut { state, routes } = unsafe *app;
+    let mut request = req;
+    let mut allowed = 0u8;
     let requested = method_bit(request.method);
-    var selected = Option::None;
-    var index = 0usize;
-    while index < &routes.len() && selected.is_none() {
-        let route = &routes.get(index).unwrap();
-        if &request.match_route(route.path) {
+    let mut selected = Option::None;
+    let mut index = 0usize;
+    while index < &mut routes.len() && selected.is_none() {
+        let route = &mut routes.get(index).unwrap();
+        if &mut request.match_route(route.path) {
             let bit = method_bit(route.method);
             allowed = allowed | bit;
             if requested == bit { selected = Option::Some.(route.handler); }
@@ -240,7 +240,7 @@ unsafe fn dispatch(data: *u8, req: Request!) -> Action! {
     };
     match handler {
         Immediate(call) => {
-            let response = call(&state, request);
+            let response = call(&mut state, request);
             unsafe *app = App!.{ state, routes };
             reply(response)
         },

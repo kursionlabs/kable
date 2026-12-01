@@ -54,7 +54,7 @@ impl Task {
             |state, result, connection, flags| unsafe apply(connection, resume(state, result)),
             |state, result| {
                 let (connection, outcome) = result;
-                var { raw } = connection;
+                let mut { raw } = connection;
                 discard(state, outcome);
             });
         Action!::Scoped.(hosted)
@@ -69,7 +69,7 @@ impl Connection! {
 struct Handler { accept: fn(Connection!) -> Action! }
 
 unsafe fn dispatch(context: *u8, raw: *u8) -> i32 {
-    var { accept } = unsafe *(unsafe (context as *Handler));
+    let mut { accept } = unsafe *(unsafe (context as *Handler));
     unsafe apply(raw, accept(Connection!.{ raw }))
 }
 
@@ -80,7 +80,7 @@ unsafe fn apply(connection: *u8, action: Action!) -> i32 {
             submission.unwrap_or_else(|rejection| rejection.continuation_status)
         },
         Close(connection) => {
-            var { raw } = connection;
+            let mut { raw } = connection;
             unsafe kable_tcp_close(raw);
             0i32
         },
@@ -95,7 +95,7 @@ impl Listener! {
         let context = HeapAllocator::alloc(sizeof[Handler]()).into_raw();
         unsafe *(unsafe (context as *Handler)) = Handler.{ accept };
 
-        var scratch = Buffer!::new_zeroed(sizeof[i32]());
+        let mut scratch = Buffer!::new_zeroed(sizeof[i32]());
         let error = unsafe ((unsafe &scratch.as_ptr()) as *i32);
         let raw = unsafe kable_tcp_bind(port, context, dispatch, error);
         let status = unsafe *error;
@@ -108,8 +108,8 @@ impl Listener! {
         }
     }
 
-    fn port(&self) -> u16 {
-        var { raw, context } = self;
+    fn port(&mut self) -> u16 {
+        let mut { raw, context } = self;
         let port = unsafe kable_tcp_port(raw);
         self = Listener!.{ raw, context };
         port
@@ -117,14 +117,14 @@ impl Listener! {
 
     /// Closes a listener before entering the event loop.
     fn stop(self) {
-        var { raw, context } = self;
+        let mut { raw, context } = self;
         unsafe kable_tcp_stop(raw);
         (unsafe HeapAllocator::adopt_raw(context)).dispose();
     }
 
     /// Runs until shutdown, joining all connections before releasing the handler.
     fn run(self) -> Result[(), i32] {
-        var { raw, context } = self;
+        let mut { raw, context } = self;
         let status = unsafe kable_tcp_run(raw);
         (unsafe HeapAllocator::adopt_raw(context)).dispose();
         if status == 0i32 { Result::Ok.(()) } else { Result::Err.(status) }

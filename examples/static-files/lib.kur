@@ -17,7 +17,7 @@ fn main(args: Args) -> i32 {
     let port = match args.bytes(2) {
         None => 8080,
         Some(bytes) => {
-            var access = StaticRead::new();
+            let access = StaticRead::new();
             match parse_u64(&access, bytes) {
                 Some(port) => {
                     if port > 65535 { return usage(); }
@@ -34,14 +34,14 @@ fn main(args: Args) -> i32 {
         return 1;
     }
 
-    var server = match Server!::bind(port, static_files::serve_from_cwd) {
+    let mut server = match Server!::bind(port, static_files::serve_from_cwd) {
         Ok(server) => server,
         Err(code) => {
             eprint(f"static-files: cannot listen (libuv error {code})\n");
             return 1;
         },
     };
-    let port = &server.port();
+    let port = &mut server.port();
     if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
         server.stop();
         return 1;

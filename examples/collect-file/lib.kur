@@ -14,7 +14,7 @@ fn usage() -> i32 {
 
 fn main(args: Args) -> i32 {
     if args.len() < 3 || args.len() > 4 { return usage(); }
-    var access = StaticRead::new();
+    let access = StaticRead::new();
     let limit = match parse_usize(&access, args.bytes(2).unwrap()) {
         Some(limit) => limit, None => return usage(),
     };
@@ -24,12 +24,12 @@ fn main(args: Args) -> i32 {
         },
         None => Option::None,
     };
-    var file = match run(open_file(&access, args.bytes(1).unwrap())) {
+    let mut file = match run(open_file(&access, args.bytes(1).unwrap())) {
         Ready(file) => file,
         Failed(failure) => { eprint(f"collect-file: {failure}\n"); return 1; },
         _ => return 1,
     };
-    let size = &file.len();
+    let size = &mut file.len();
     let plan = file.chunks(0, size).collect(limit);
     let outcome = match deadline {
         Some(duration) => run_with_deadline(plan, duration),

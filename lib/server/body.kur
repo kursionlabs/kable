@@ -57,19 +57,19 @@ instance Stream[Body! -> BodyRead!] {
 instance PlanOutput[BodyRead! -> (Body!, StreamOutcome[Buffer!])] {}
 
 instance Plan[BodyRead!, Scope! -> (Body!, StreamOutcome[Buffer!])] {
-    fn stage(&task: BodyRead!, &scope: Scope!) -> Option[usize] {
-        var { body, limit, read_size, all, pull, id } = task;
-        let raw = unsafe &scope.require_host(&body.request_key());
+    fn stage(&mut task: BodyRead!, &mut scope: Scope!) -> Option[usize] {
+        let mut { body, limit, read_size, all, pull, id } = task;
+        let raw = unsafe &mut scope.require_host(&body.request_key());
         let pull = unsafe kable_body_new(raw, limit, read_size, if all { 1 } else { 0 });
         let id = if is_null(pull) { Option::None }
-            else { unsafe &scope.add_operation(pull, kable_body_start, kable_body_stop) };
+            else { unsafe &mut scope.add_operation(pull, kable_body_start, kable_body_stop) };
         task = BodyRead!.{ body, limit, read_size, all, pull, id };
         id
     }
 
-    fn collect(task: BodyRead!, &scope: Scope!) -> (Body!, StreamOutcome[Buffer!]) {
-        var { body, limit, read_size, all, pull, id } = task;
-        let outcome = match (&scope.result(id)).completion() {
+    fn collect(task: BodyRead!, &mut scope: Scope!) -> (Body!, StreamOutcome[Buffer!]) {
+        let mut { body, limit, read_size, all, pull, id } = task;
+        let outcome = match (&mut scope.result(id)).completion() {
             Ready => unsafe pull_outcome(pull),
             TimedOut => StreamOutcome::TimedOut,
             Cancelled => StreamOutcome::Cancelled,

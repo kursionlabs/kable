@@ -13,7 +13,7 @@ use task::{Completion, Discard, PlanOutput, join};
 const FILE_LIMIT: usize = 65_536;
 
 fn serve_file(timed: bool) -> Action! {
-    var access = StaticRead::new();
+    let access = StaticRead::new();
     let file = read_file(&access, "example.txt", FILE_LIMIT);
     if timed {
         return file.within(Duration::from_secs(1))
@@ -23,7 +23,7 @@ fn serve_file(timed: bool) -> Action! {
 }
 
 fn close_after_read() -> Action! {
-    var access = StaticRead::new();
+    let access = StaticRead::new();
     read_file(&access, "example.txt", FILE_LIMIT)
         .respond(|outcome| { outcome.discard(); Action!::Close })
 }
@@ -50,21 +50,21 @@ fn discard_plain_file(outcome: Completion[Buffer!]) {
 
 enum Route { File, TimedFile, FileJoin, FileSequence, TimedSequence, Close, CloseAfterRead, Health, Missing }
 
-fn route(&request: Request!) -> Route {
-    if &request.path_is("/file") { return Route::File; }
-    if &request.path_is("/file-with-timeout") { return Route::TimedFile; }
-    if &request.path_is("/file-join") { return Route::FileJoin; }
-    if &request.path_is("/file-sequence") { return Route::FileSequence; }
-    if &request.path_is("/file-sequence-with-timeout") { return Route::TimedSequence; }
-    if &request.path_is("/close") { return Route::Close; }
-    if &request.path_is("/close-after-read") { return Route::CloseAfterRead; }
-    if &request.path_is("/health") { return Route::Health; }
+fn route(&mut request: Request!) -> Route {
+    if &mut request.path_is("/file") { return Route::File; }
+    if &mut request.path_is("/file-with-timeout") { return Route::TimedFile; }
+    if &mut request.path_is("/file-join") { return Route::FileJoin; }
+    if &mut request.path_is("/file-sequence") { return Route::FileSequence; }
+    if &mut request.path_is("/file-sequence-with-timeout") { return Route::TimedSequence; }
+    if &mut request.path_is("/close") { return Route::Close; }
+    if &mut request.path_is("/close-after-read") { return Route::CloseAfterRead; }
+    if &mut request.path_is("/health") { return Route::Health; }
     Route::Missing
 }
 
 fn handle(request: Request!) -> Action! {
-    var request = request;
-    let route = route(&request);
+    let mut request = request;
+    let route = route(&mut request);
     let method = request.method;
     request.destroy();
 
@@ -98,7 +98,7 @@ fn print_page(outcome: Completion[Buffer!]) -> i32 {
 
 fn main(args: Args) -> i32 {
     if args.len() == 2 {
-        var access = StaticRead::new();
+        let access = StaticRead::new();
         let arg = args.bytes(1).unwrap();
         if arg.is(&access, "--read-page") { return print_page(run(file_sequence::load())); }
         if arg.is(&access, "--join-pages") {
@@ -117,14 +117,14 @@ fn main(args: Args) -> i32 {
         eprint(f"usage: http-file [--read-page | --join-pages]\n");
         return 2;
     }
-    var server = match Server!::bind(0, handle) {
+    let mut server = match Server!::bind(0, handle) {
         Ok(server) => server,
         Err(code) => {
             eprint(f"http-file: cannot listen (libuv error {code})\n");
             return 1;
         },
     };
-    let port = &server.port();
+    let port = &mut server.port();
     if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
         server.stop();
         return 1;
