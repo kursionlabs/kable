@@ -5,7 +5,7 @@ connection lifetimes and llhttp for incremental HTTP request parsing.
 
 ## Build and run
 
-Use Kursal revision `71457c8` to reproduce the integration build.
+Use Kursal revision `355b121e` to reproduce the integration build.
 Build the adjacent `../kursal` checkout with `scripts/bootstrap.sh` and
 install the libuv and llhttp development packages. Rebuild the compiler
 after updating Kursal so format strings use the same standard-library
@@ -66,8 +66,8 @@ finish in any order. A reset before handoff skips the update. A reset after an
 update can lose the response to that update.
 
 Register an item route with `.get("/todos/:id", show)`. In the handler,
-`&mut request.path_param("id", parse_usize)` (using `http::path::parse_usize`) reads the captured bytes and returns
-an optional integer. Each named segment matches one nonempty path segment.
+`&mut request.path_param("id", |&bytes| parse_usize(&bytes))` lends the captured bytes
+to the parser and returns an optional integer. Each named segment matches one nonempty path segment.
 Matching excludes the query string and preserves percent escapes. If multiple
 routes match the same method and path, the first registered handler runs.
 

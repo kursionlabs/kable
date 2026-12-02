@@ -56,7 +56,7 @@ fn handle(request: Request!) -> Action! {
 }
 
 fn parse_port(bytes: Str['static]) -> Option[u16] {
-    let port = parse_u64(&(), bytes)?;
+    let port = bytes.view(&(), |&bytes| parse_u64(&bytes))?;
     if port <= 65535 { Option::Some.(port as u16) } else { Option::None }
 }
 

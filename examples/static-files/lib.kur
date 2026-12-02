@@ -16,7 +16,7 @@ fn main(args: Args) -> i32 {
     let port = match args.bytes(2) {
         None => 8080,
         Some(bytes) => {
-            match parse_u64(&(), bytes) {
+            match bytes.view(&(), |&bytes| parse_u64(&bytes)) {
                 Some(port) => {
                     if port > 65535 { return usage(); }
                     port as u16

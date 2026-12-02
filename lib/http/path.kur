@@ -1,43 +1,23 @@
 //! Named path segments borrow their bytes from the request target.
+use std::array::Array!;
 use std::buffer::Buffer!;
 use std::collections::vec::OwnedVec!;
 use std::option::Option;
-use std::parse;
-use std::raw::raw_get;
-use std::slice::ReadBytes;
+use std::cap::Reads;
 use std::str::Str;
 
 struct Segment { start: usize, length: usize }
 struct Capture { name: Str['static], segment: Segment }
 enum Captures! { Empty, One(Capture), Many(OwnedVec![Capture]) }
 
-// The reader only lends access to bytes in the original request target.
-struct PathReader! { target: Buffer! }
-
 impl Segment {
-    forall T.
-    fn read(self, &mut target: Buffer!, parse: fn(&mut _: PathReader!, Segment) -> Option[T]) -> Option[T] {
-        let mut reader = PathReader!.{ target };
-        let value = parse(&mut reader, self);
-        target = reader.target;
+    forall T, Env where Copy[Env].
+    fn read(self, &mut target: Buffer!, parse: closure[Env](&_: Array![u8]) -> Option[T]) -> Option[T] {
+        let exists 'k. (access, bytes, restore) = target.open();
+        let segment = bytes.as_str().slice(self.start, self.start + self.length);
+        let value = segment.view(&access, parse);
+        target = restore.restore(access);
         value
-    }
-}
-
-fn parse_usize(&mut reader: PathReader!, segment: Segment) -> Option[usize] {
-    parse::parse_usize(&reader, segment)
-}
-
-instance ReadBytes[PathReader!, Segment] {
-    fn len(&reader: PathReader!, segment: Segment) -> usize { segment.length }
-    fn get(&reader: PathReader!, segment: Segment, i: usize) -> Option[u8] {
-        let length = &reader.target.len();
-        if i >= segment.length || segment.start >= length || i >= length - segment.start {
-            return Option::None;
-        }
-        // The shared lend keeps the buffer live and unchanged through the read.
-        let bytes = unsafe &reader.target.as_ptr();
-        unsafe raw_get(bytes, length, segment.start + i)
     }
 }
 
@@ -85,7 +65,7 @@ impl Captures! {
     }
 }
 
-forall C, 'k where ReadBytes[C, Str['k]].
+forall C, 'k where Reads[C -> 'k].
 fn match_path(&access: C, target: Str['k], pattern: Str['static]) -> Option[Captures!] {
     let path = target.take(target.find_byte(&access, b'?', 0).unwrap_or(target.len()));
     let mut captures = Captures!::empty();

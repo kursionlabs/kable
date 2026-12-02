@@ -13,11 +13,11 @@ fn usage() -> i32 {
 
 fn main(args: Args) -> i32 {
     if args.len() < 3 || args.len() > 4 { return usage(); }
-    let limit = match parse_usize(&(), args.bytes(2).unwrap()) {
+    let limit = match args.bytes(2).unwrap().view(&(), |&bytes| parse_usize(&bytes)) {
         Some(limit) => limit, None => return usage(),
     };
     let deadline = match args.bytes(3) {
-        Some(arg) => match parse_u64(&(), arg) {
+        Some(arg) => match arg.view(&(), |&bytes| parse_u64(&bytes)) {
             Some(ms) => Option::Some.(Duration::from_millis(ms)), None => return usage(),
         },
         None => Option::None,

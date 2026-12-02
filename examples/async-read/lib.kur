@@ -47,7 +47,7 @@ fn main(args: Args) -> i32 {
         None => return usage(),
     };
     let deadline = match args.bytes(3usize) {
-        Some(value) => match parse_u64(&(), value) {
+        Some(value) => match value.view(&(), |&bytes| parse_u64(&bytes)) {
             Some(ms) => Duration::from_millis(ms),
             None => return usage(),
         },

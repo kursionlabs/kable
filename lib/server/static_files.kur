@@ -29,7 +29,7 @@ fn serve_from_cwd(request: Request!) -> Action! {
     let mut path = path;
     let content_type = path_type(&mut path);
     let mut exists 'k. (access, bytes, restore) = path.open();
-    let mut file = open_file_beneath_cwd(&access, bytes);
+    let mut file = open_file_beneath_cwd(&access, bytes.as_str());
     restore.restore(access).dispose();
 
     file.within(Duration::from_secs(2))

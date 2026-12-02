@@ -7,7 +7,6 @@ use std::fmt::Writer;
 use std::hash::key_eq;
 use std::option::{Option, Result};
 use std::str::Str;
-use std::slice::byte_or_zero;
 use std::ascii::is_digit;
 use std::utf8;
 
@@ -72,16 +71,14 @@ impl Number! {
 
 impl Text! {
     fn from_bytes(bytes: Buffer!) -> Option[Text!] {
-        let mut exists 'k. (tag, view, restore) = bytes.open();
-        let valid = utf8::validate(&tag, view);
-        let bytes = restore.restore(tag);
+        let valid = &bytes.view(|&view| utf8::validate(&view));
         if valid { Option::Some.(Text!.{ bytes }) } else { bytes.dispose(); Option::None }
     }
 
     fn into_bytes(self) -> Buffer! { self.bytes }
     fn destroy(self) { self.bytes.dispose(); }
     fn len(&mut self) -> usize { &self.bytes.len() }
-    fn clone(&mut self) -> Text! { Text!.{ bytes: &mut self.bytes.clone() } }
+    fn clone(&self) -> Text! { Text!.{ bytes: &self.bytes.clone() } }
     fn value(self) -> Json! { Json!::String.(self) }
 }
 
@@ -279,7 +276,7 @@ fn number(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Buffer!)
     if whole.len() == 0 {
         return Result::Err.(fail(cur.pos(), "a digit"));
     }
-    if whole.len() > 1 && byte_or_zero(&tag, whole, 0) == b'0' {
+    if whole.len() > 1 && whole.byte_or_zero(&tag, 0) == b'0' {
         return Result::Err.(fail(start, "a number without leading zeros"));
     }
     let cur = if peek_is(&tag, cur, b'.') {
@@ -359,7 +356,7 @@ fn string(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Text!), 
     let mut bytes = Buffer!::new();
     while !cur.at_end() {
         let at = cur.pos();
-        let b = byte_or_zero(&tag, cur.remaining_view(), 0);
+        let b = cur.remaining_view().byte_or_zero(&tag, 0);
         if b == b'"' { return Result::Ok.((skip(cur, 1), Text!.{ bytes })); }
         if b < 32 { bytes.dispose(); return Result::Err.(fail(at, "an escaped control character")); }
         if b == b'\\' {
@@ -373,7 +370,7 @@ fn string(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Text!), 
             bytes = bytes.write_byte(b);
             cur = skip(cur, 1);
         } else {
-            let (code, width) = match utf8::decode(&tag, cur.remaining_view(), 0) {
+            let (code, width) = match cur.remaining_view().view(&tag, |&view| utf8::decode(&view, 0)) {
                 Some(pair) => pair,
                 None => { bytes.dispose(); return Result::Err.(fail(at, "valid UTF-8")); },
             };
@@ -476,7 +473,7 @@ fn value(&tag: Exclusive!['t], cur: Cursor['t], depth: usize) -> Result[(Cursor[
         let (cur, text) = string(&tag, cur)?;
         return Result::Ok.((cur, text.value()));
     }
-    if peek_is(&tag, cur, b'-') || is_digit(byte_or_zero(&tag, cur.remaining_view(), 0)) {
+    if peek_is(&tag, cur, b'-') || is_digit(cur.remaining_view().byte_or_zero(&tag, 0)) {
         let (cur, text) = number(&tag, cur)?;
         return Result::Ok.((cur, Json!::Number.(Number!.{ spelling: text })));
     }

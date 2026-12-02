@@ -1,6 +1,6 @@
 //! An in-memory todo API. A POST reads JSON, updates the shared list, then replies.
 use http::{Request!, Response!};
-use http::path::parse_usize;
+use std::parse::parse_usize;
 use std::collections::vec::OwnedVec!;
 use json::{Array!, Json!, Object!, Text!, Serializable, Deserializable, decode_as};
 use std::io::{eprint, print};
@@ -21,7 +21,7 @@ struct Todo! { id: usize, title: Text!, done: bool }
 struct Change { done: bool }
 
 impl Todo! {
-    fn clone(&mut self) -> Todo! { Todo!.{ id: self.id, title: &mut self.title.clone(), done: self.done } }
+    fn clone(&self) -> Todo! { Todo!.{ id: self.id, title: &self.title.clone(), done: self.done } }
 }
 
 instance Disposable[Todo! -> ()] {
@@ -75,12 +75,12 @@ fn create(request: Request!) -> AppAction![Todos!] {
 
 fn lookup(&mut todos: Todos!, id: usize) -> Option[Todo!] {
     if id == 0 { return Option::None; }
-    &mut todos.items.update(id - 1, |&mut todo| &mut todo.clone())
+    &mut todos.items.update(id - 1, |&mut todo| &todo.clone())
 }
 
 fn show(&mut todos: Todos!, request: Request!) -> Response! {
     let mut request = request;
-    let todo = match &mut request.path_param("id", parse_usize) {
+    let todo = match &mut request.path_param("id", |&bytes| parse_usize(&bytes)) {
         Some(id) => lookup(&mut todos, id),
         None => Option::None,
     };
@@ -97,7 +97,7 @@ fn item_response(todo: Option[Todo!]) -> Response! {
 
 fn patch(request: Request!) -> AppAction![Todos!] {
     let mut request = request;
-    let id = &mut request.path_param("id", parse_usize).unwrap_or(0);
+    let id = &mut request.path_param("id", |&bytes| parse_usize(&bytes)).unwrap_or(0);
     if id == 0 { request.destroy(); return AppAction!::reject(404); }
     request.json(decode_as[Change])
         .update_with(id, set_done)
@@ -107,7 +107,7 @@ fn patch(request: Request!) -> AppAction![Todos!] {
 fn set_done(&mut todos: Todos!, id: usize, change: Change) -> Option[Todo!] {
     &mut todos.items.update(id - 1, |&mut todo| {
         todo.done = change.done;
-        &mut todo.clone()
+        &todo.clone()
     })
 }
 
