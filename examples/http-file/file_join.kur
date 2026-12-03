@@ -1,5 +1,5 @@
 //! Reads two independent files under one local deadline.
-use std::fmt::Writer;
+use std::fmt::Write;
 use async::read_file;
 use package::{FILE_LIMIT, file_response};
 use server::Action!;

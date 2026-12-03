@@ -1,5 +1,5 @@
 //! Bounded collection of an owned byte stream, one joined pull at a time.
-use std::fmt::Writer;
+use std::fmt::Write;
 use package::{Scope!, Task!};
 use std::buffer::Buffer!;
 use std::option::Option;

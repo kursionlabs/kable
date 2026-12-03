@@ -2,7 +2,7 @@
 use http::{Body!, Method, Request!};
 use std::parse::parse_usize;
 use std::buffer::Buffer!;
-use std::fmt::Writer;
+use std::fmt::Write;
 use std::option::Option;
 
 fn main() -> i32 {

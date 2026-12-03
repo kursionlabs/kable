@@ -11,7 +11,7 @@ use std::buffer::Buffer!;
 use std::mem::sizeof;
 use std::option::{Option, Result};
 use std::ptr::{is_null, null};
-use std::cap::Reads;
+use std::cap::Read;
 use std::str::Str;
 use std::time::Duration;
 use task::{Completion, Discard, Failure, Map!, PlanOutput, Sink, Stream, StreamOutcome};
@@ -84,7 +84,7 @@ const OPEN_FILE: u8 = 3;
 const CREATE_FILE: u8 = 4;
 const FILE_CHUNK: u64 = 64 * 1024;
 
-forall C, 'k, Item where Reads[C -> 'k].
+forall C, 'k, Item where Read[C -> 'k].
 unsafe fn file_path_plan(&cx: C, path: Str['k], limit: usize, mode: u8,
     result: unsafe fn(*u8) -> Completion[Item]) -> FilePathPlan![Item] {
     let path = c_string(&cx, path);
@@ -92,32 +92,32 @@ unsafe fn file_path_plan(&cx: C, path: Str['k], limit: usize, mode: u8,
 }
 
 /// Plans a read of a regular file. A file larger than limit fails.
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn read_file(&cx: C, path: Str['k], limit: usize) -> FilePathPlan![Buffer!] {
     unsafe file_path_plan(&cx, path, limit, READ_FILE, collect_read)
 }
 
 /// Plans a regular-file read below the process's working directory.
 /// Linux resolves the relative path without following symlinks.
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn read_file_beneath_cwd(&cx: C, path: Str['k], limit: usize) -> FilePathPlan![Buffer!] {
     unsafe file_path_plan(&cx, path, limit, READ_BENEATH, collect_read)
 }
 
 /// Opens and measures a regular file.
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn open_file(&cx: C, path: Str['k]) -> FilePathPlan![OpenedFile!] {
     unsafe file_path_plan(&cx, path, 0, OPEN_FILE, collect_opened_file)
 }
 
 /// Opens a regular file beneath the working directory and measures its length.
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn open_file_beneath_cwd(&cx: C, path: Str['k]) -> FilePathPlan![OpenedFile!] {
     unsafe file_path_plan(&cx, path, 0, OPEN_BENEATH, collect_opened_file)
 }
 
 /// Creates a new regular file. An existing destination causes an error.
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn create_file(&cx: C, path: Str['k]) -> FilePathPlan![OutputFile!] {
     unsafe file_path_plan(&cx, path, 0, CREATE_FILE, collect_output_file)
 }

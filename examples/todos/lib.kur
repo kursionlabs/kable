@@ -24,7 +24,7 @@ impl Todo! {
     fn clone(&self) -> Todo! { Todo!.{ id: self.id, title: &self.title.clone(), done: self.done } }
 }
 
-instance Disposable[Todo! -> ()] {
+instance Dispose[Todo! -> ()] {
     fn dispose(todo: Todo!) { todo.title.destroy(); }
 }
 

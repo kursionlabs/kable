@@ -2,13 +2,13 @@
 use package::path::{Captures!, match_path};
 export path;
 use std::array::Array!;
-use std::fmt::Writer;
+use std::fmt::Write;
 use std::ascii::{is_digit, to_lower};
 use std::buffer::Buffer!;
 use std::cmp::min;
 use std::option::Option;
 use std::str::Str;
-use std::cap::Reads;
+use std::cap::Read;
 
 exposed enum Method { Other, Get, Head, Post, Patch }
 
@@ -25,7 +25,7 @@ exposed struct RequestHead {
 }
 
 /// Checks the request before reading its body and returns any rejection status.
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn validate_request_head(&access: C, head: RequestHead['k], body_limit: u64) -> Option[u16] {
     let mut { major, minor, host_count, host, upgrade_or_connect, target, expect, content_length } = head;
     if major != 1 || minor > 1 { return Option::Some.(505); }
@@ -41,7 +41,7 @@ fn validate_request_head(&access: C, head: RequestHead['k], body_limit: u64) -> 
     Option::None
 }
 
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn valid_host(&access: C, host: Str['k]) -> bool {
     let host = skip_header_space(&access, host);
     if host.is_empty() { return false; }
@@ -303,7 +303,7 @@ fn encode_chunk(bytes: Buffer!) -> Buffer! {
 
 fn header_space(byte: u8) -> bool { byte == b' ' || byte == b'\t' }
 
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn skip_header_space(&access: C, bytes: Str['k]) -> Str['k] {
     let mut start = 0;
     while header_space(bytes.byte_or_zero(&access, start)) { start = start + 1; }
@@ -311,7 +311,7 @@ fn skip_header_space(&access: C, bytes: Str['k]) -> Str['k] {
 }
 
 // Saturate oversized positions while continuing to validate the decimal digits.
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn decimal_prefix(&access: C, bytes: Str['k]) -> (u64, usize) {
     let mut number = 0;
     let mut count = 0;
@@ -327,7 +327,7 @@ fn decimal_prefix(&access: C, bytes: Str['k]) -> (u64, usize) {
 
 /// Selects the status, offset, and length for a file and an eligible Range value.
 /// An empty or unsupported header selects the whole file.
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn select_file_range(&access: C, header: Str['k], total: u64) -> (u16, u64, u64) {
     let whole = (200u16, 0u64, total);
     let header = skip_header_space(&access, header);

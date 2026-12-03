@@ -3,7 +3,7 @@ use std::array::Array!;
 use std::buffer::Buffer!;
 use std::collections::vec::OwnedVec!;
 use std::option::Option;
-use std::cap::Reads;
+use std::cap::Read;
 use std::str::Str;
 
 struct Segment { start: usize, length: usize }
@@ -65,7 +65,7 @@ impl Captures! {
     }
 }
 
-forall C, 'k where Reads[C -> 'k].
+forall C, 'k where Read[C -> 'k].
 fn match_path(&access: C, target: Str['k], pattern: Str['static]) -> Option[Captures!] {
     let path = target.take(target.find_byte(&access, b'?', 0).unwrap_or(target.len()));
     let mut captures = Captures!::empty();

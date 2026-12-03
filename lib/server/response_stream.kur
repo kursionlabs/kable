@@ -1,5 +1,5 @@
 //! Sends a response from an owned byte stream.
-use std::fmt::Writer;
+use std::fmt::Write;
 use async::Scope!;
 use async::host::prepare_hosted;
 use http::{Response!, ResponseFraming, ResponseHead, encode_chunk};

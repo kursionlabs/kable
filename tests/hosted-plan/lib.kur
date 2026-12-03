@@ -1,4 +1,4 @@
-use std::fmt::Writer;
+use std::fmt::Write;
 use async::{FileErrorKind, Scope!, file_error_kind, open_file, run, run_sequence, run_with_deadline, with_runner};
 use async::host::{HostedPlan!, prepare_handoff, prepare_hosted};
 use std::buffer::Buffer!;

@@ -1,4 +1,4 @@
-use std::fmt::Writer;
+use std::fmt::Write;
 use async::run_sequence;
 use std::buffer::Buffer!;
 use std::io::print;

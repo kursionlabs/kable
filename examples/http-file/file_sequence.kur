@@ -1,5 +1,5 @@
 //! Chooses a footer from the first file's contents and appends it.
-use std::fmt::Writer;
+use std::fmt::Write;
 use async::{Task!, read_file};
 use package::FILE_LIMIT;
 use std::buffer::Buffer!;

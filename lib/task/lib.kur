@@ -1,5 +1,5 @@
 //! Owned task plans and outcomes. Drivers supply primitive operations.
-use std::fmt::{Format, Writer};
+use std::fmt::{Format, Write};
 use std::option::Option;
 use std::time::Duration;
 use package::{continuation, deadline, driver, sequence};
@@ -27,14 +27,14 @@ exposed enum Failure {
     Operation(i32),
 }
 
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[Failure, W, C] {
     fn format(&cx: C, &value: Failure, out: W) -> W {
         match value {
-            NotStarted => Writer[W]::write_static(out, "scope never started"),
-            InvalidPlan => Writer[W]::write_static(out, "invalid scope plan"),
-            InvalidResult => Writer[W]::write_static(out, "invalid scope result"),
-            LimitExceeded => Writer[W]::write_static(out, "byte limit exceeded"),
+            NotStarted => Write[W]::write_static(out, "scope never started"),
+            InvalidPlan => Write[W]::write_static(out, "invalid scope plan"),
+            InvalidResult => Write[W]::write_static(out, "invalid scope result"),
+            LimitExceeded => Write[W]::write_static(out, "byte limit exceeded"),
             Startup(code) => out.put("startup error ").put(code),
             Operation(code) => out.put("operation error ").put(code),
         }

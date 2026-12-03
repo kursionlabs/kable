@@ -1,5 +1,5 @@
 //! Stages and collects the socket operations behind TCP plans.
-use std::fmt::Writer;
+use std::fmt::Write;
 use async::Scope!;
 use package::Connection!;
 use package::native::{

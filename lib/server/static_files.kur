@@ -1,5 +1,5 @@
 //! Serves regular files beneath the process working directory.
-use std::fmt::Writer;
+use std::fmt::Write;
 use async::{FileErrorKind, OpenedFile!, file_error_kind, open_file_beneath_cwd};
 use http::{Method, Request!, Response!, ResponseHead, select_file_range};
 use package::{Action!, kable_client_request, kable_range_header, reply, response_stream};

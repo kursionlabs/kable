@@ -1,4 +1,4 @@
-use std::fmt::Writer;
+use std::fmt::Write;
 use async::{Scope!, run, run_sequence, run_with_deadline};
 use task::continuation::ChainPlan!;
 use std::buffer::Buffer!;

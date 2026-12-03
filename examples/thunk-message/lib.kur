@@ -1,4 +1,4 @@
-use std::fmt::Writer;
+use std::fmt::Write;
 use std::buffer::Buffer!;
 use std::io::{Error, Input!, eprint, print, stdin};
 use std::option::{Option, Result};
