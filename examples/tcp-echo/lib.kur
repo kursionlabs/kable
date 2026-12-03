@@ -1,5 +1,5 @@
 use std::buffer::Buffer!;
-use std::io::{eprint, print};
+use std::io::{eprint, stderr, stdout};
 use std::option::Result;
 use std::time::Duration;
 use task::{Completion, PlanOutput, WriteItem, Pull, StreamOutcome};
@@ -14,8 +14,8 @@ fn read_finished(result: (Connection!, StreamOutcome[Buffer!])) -> Action! {
     match outcome {
         Item(bytes) => return connection.send_within(bytes, Duration::from_secs(1))
             .defer_tcp(|result| write_finished(result)),
-        TimedOut => { eprint(f"Read deadline expired.\n"); },
-        Cancelled => { eprint(f"Cancelled connection on shutdown.\n"); },
+        TimedOut => { eprint("Read deadline expired.\n"); },
+        Cancelled => { eprint("Cancelled connection on shutdown.\n"); },
         Eof | Failed => (),
     };
     connection.close()
@@ -33,19 +33,19 @@ fn main() -> i32 {
     let mut listener = match Listener!::bind_connections(0, read_next) {
         Ok(listener) => listener,
         Err(code) => {
-            eprint(f"tcp-echo: cannot listen (libuv error {code})\n");
+            f"tcp-echo: cannot listen (libuv error {code})\n".write(stderr()).dispose();
             return 1i32;
         },
     };
     let port = &mut listener.port();
-    if print(f"Listening on 127.0.0.1:{port}\n").is_err() {
+    if f"Listening on 127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
         listener.stop();
         return 1i32;
     }
     match listener.run() {
         Ok(unit) => 0i32,
         Err(code) => {
-            eprint(f"tcp-echo: listener stopped (libuv error {code})\n");
+            f"tcp-echo: listener stopped (libuv error {code})\n".write(stderr()).dispose();
             1i32
         },
     }

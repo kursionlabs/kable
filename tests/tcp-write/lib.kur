@@ -1,6 +1,6 @@
 use async::host::prepare_hosted;
 use std::buffer::Buffer!;
-use std::io::{eprint, print};
+use std::io::{stderr, stdout};
 use std::mem::alloca;
 use std::option::{Option, Result};
 use std::process::{Args, trap};
@@ -27,7 +27,7 @@ fn finish_write(result: ((Connection!, Buffer!, Completion[()]), DeadlineStatus)
         Cancelled => "cancelled",
         Failed => "failed",
     };
-    eprint(f"write {reason}: {status}\n");
+    f"write {reason}: {status}\n".write(stderr()).dispose();
     connection.close()
 }
 
@@ -39,7 +39,7 @@ fn finish_send(result: (Connection!, Completion[()])) -> Action! {
         Cancelled => "cancelled",
         Failed => "failed",
     };
-    eprint(f"send {status}\n");
+    f"send {status}\n".write(stderr()).dispose();
     connection.close()
 }
 
@@ -100,7 +100,7 @@ fn main(args: Args) -> i32 {
         Err(code) => return 1,
     };
     let port = &mut listener.port();
-    if print(f"Listening on 127.0.0.1:{port}\n").is_err() {
+    if f"Listening on 127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
         listener.stop();
         return 1;
     }

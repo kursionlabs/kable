@@ -1,6 +1,6 @@
 use http::{Method, Request!, Response!};
 use server::{Action!, Server!, after, reply};
-use std::io::{eprint, print};
+use std::io::{eprint, stderr, stdout};
 use std::option::{Option, Result};
 use std::process::Args;
 use std::str::Str;
@@ -77,19 +77,19 @@ fn main(args: Args) -> i32 {
     let mut server = match Server!::bind(port, handle) {
         Ok(server) => server,
         Err(code) => {
-            eprint(f"kable: cannot listen (libuv error {code})\n");
+            f"kable: cannot listen (libuv error {code})\n".write(stderr()).dispose();
             return 1i32;
         },
     };
     let port = &mut server.port();
-    if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
+    if f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
         server.stop();
         return 1i32;
     }
     match server.run() {
         Ok(unit) => 0i32,
         Err(code) => {
-            eprint(f"kable: server stopped (libuv error {code})\n");
+            f"kable: server stopped (libuv error {code})\n".write(stderr()).dispose();
             1i32
         },
     }

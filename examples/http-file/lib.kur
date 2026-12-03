@@ -1,9 +1,10 @@
+use std::fmt::Write;
 use async::{read_file, run};
 use http::{Method, Request!, Response!};
 use package::{file_join, file_sequence};
 use server::{Action!, Server!, reply};
 use std::buffer::Buffer!;
-use std::io::{eprint, print};
+use std::io::{eprint, stderr, stdout};
 use std::option::Result;
 use std::process::Args;
 use std::time::Duration;
@@ -30,7 +31,7 @@ fn file_response(outcome: Completion[Buffer!]) -> Response! {
         Ready(bytes) => Response!::ok(bytes),
         TimedOut => Response!::rejected(504),
         Cancelled => {
-            eprint(f"File request cancelled.\n");
+            eprint("File request cancelled.\n");
             Response!::rejected(408)
         },
         Failed(code) => Response!::rejected(500),
@@ -40,7 +41,7 @@ fn file_response(outcome: Completion[Buffer!]) -> Response! {
 fn discard_plain_file(outcome: Completion[Buffer!]) {
     match outcome {
         Ready(bytes) => bytes.dispose(),
-        Cancelled => { eprint(f"File request cancelled.\n"); },
+        Cancelled => { eprint("File request cancelled.\n"); },
         TimedOut | Failed => (),
     }
 }
@@ -85,9 +86,9 @@ fn handle(request: Request!) -> Action! {
 
 fn print_page(outcome: Completion[Buffer!]) -> i32 {
     match outcome {
-        Ready(bytes) => if print(bytes).is_ok() { 0 } else { 1 },
+        Ready(bytes) => if stdout().put(bytes).dispose().is_ok() { 0 } else { 1 },
         _ => {
-            eprint(f"http-file: could not read page and footer\n");
+            eprint("http-file: could not read page and footer\n");
             1
         },
     }
@@ -110,25 +111,25 @@ fn main(args: Args) -> i32 {
         }
     }
     if args.len() != 1 {
-        eprint(f"usage: http-file [--read-page | --join-pages]\n");
+        eprint("usage: http-file [--read-page | --join-pages]\n");
         return 2;
     }
     let mut server = match Server!::bind(0, handle) {
         Ok(server) => server,
         Err(code) => {
-            eprint(f"http-file: cannot listen (libuv error {code})\n");
+            f"http-file: cannot listen (libuv error {code})\n".write(stderr()).dispose();
             return 1;
         },
     };
     let port = &mut server.port();
-    if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
+    if f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
         server.stop();
         return 1;
     }
     match server.run() {
         Ok(unit) => 0,
         Err(code) => {
-            eprint(f"http-file: server stopped (libuv error {code})\n");
+            f"http-file: server stopped (libuv error {code})\n".write(stderr()).dispose();
             1
         },
     }

@@ -1,5 +1,5 @@
 use async::{FileChunks!, OutputFile!, Runner!, create_file, open_file, with_runner};
-use std::io::eprint;
+use std::io::{eprint, stderr};
 use std::option::{Option, Result};
 use std::parse::parse_u64;
 use std::process::Args;
@@ -15,12 +15,12 @@ fn transfer(&mut runner: Runner!, &mut source: FileChunks!, &mut destination: Ou
             Send(write) => write,
             End(file, outcome) => {
                 destination = file;
-                eprint(match outcome {
-                    Ready => f"file-copy: source ended early\n",
-                    TimedOut => f"file-copy: read timed out\n",
-                    Cancelled => f"file-copy: read cancelled\n",
-                    Failed(failure) => f"file-copy: read failed ({failure})\n",
-                });
+                match outcome {
+                    Ready => eprint("file-copy: source ended early\n"),
+                    TimedOut => eprint("file-copy: read timed out\n"),
+                    Cancelled => eprint("file-copy: read cancelled\n"),
+                    Failed(failure) => f"file-copy: read failed ({failure})\n".write(stderr()).dispose(),
+                };
                 return false;
             },
         };
@@ -33,11 +33,11 @@ fn transfer(&mut runner: Runner!, &mut source: FileChunks!, &mut destination: Ou
         match outcome {
             Ready => (),
             TimedOut | Cancelled => {
-                eprint(f"file-copy: write timed out after {count} bytes\n");
+                f"file-copy: write timed out after {count} bytes\n".write(stderr()).dispose();
                 return false;
             },
             Failed(failure) => {
-                eprint(f"file-copy: write failed after {count} bytes ({failure})\n");
+                f"file-copy: write failed after {count} bytes ({failure})\n".write(stderr()).dispose();
                 return false;
             },
         }
@@ -48,19 +48,19 @@ fn transfer(&mut runner: Runner!, &mut source: FileChunks!, &mut destination: Ou
 fn copy(&mut runner: Runner!, source: Str['static], destination: Str['static], deadline: Option[Duration]) -> i32 {
     let mut input = match &mut runner.run(open_file(&(), source)) {
         Ready(file) => file,
-        TimedOut | Cancelled => { eprint(f"file-copy: source open cancelled\n"); return 1; },
-        Failed(failure) => { eprint(f"file-copy: opening source failed ({failure})\n"); return 1; },
+        TimedOut | Cancelled => { eprint("file-copy: source open cancelled\n"); return 1; },
+        Failed(failure) => { f"file-copy: opening source failed ({failure})\n".write(stderr()).dispose(); return 1; },
     };
     let mut destination = match &mut runner.run(create_file(&(), destination)) {
         Ready(file) => file,
         TimedOut | Cancelled => {
             input.close();
-            eprint(f"file-copy: destination creation cancelled\n");
+            eprint("file-copy: destination creation cancelled\n");
             return 1;
         },
         Failed(failure) => {
             input.close();
-            eprint(f"file-copy: creating destination failed ({failure})\n");
+            f"file-copy: creating destination failed ({failure})\n".write(stderr()).dispose();
             return 1;
         },
     };
@@ -70,12 +70,12 @@ fn copy(&mut runner: Runner!, source: Str['static], destination: Str['static], d
     source.close();
     match destination.close() {
         Ok(unit) => if copied { 0 } else { 1 },
-        Err(code) => { eprint(f"file-copy: closing destination failed ({code})\n"); 1 },
+        Err(code) => { f"file-copy: closing destination failed ({code})\n".write(stderr()).dispose(); 1 },
     }
 }
 
 fn usage() -> i32 {
-    eprint(f"usage: file-copy SOURCE DESTINATION [WRITE_DEADLINE_MS]\n");
+    eprint("usage: file-copy SOURCE DESTINATION [WRITE_DEADLINE_MS]\n");
     2
 }
 

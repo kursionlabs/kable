@@ -1,5 +1,5 @@
 use server::{Server!, static_files};
-use std::io::{eprint, print};
+use std::io::{eprint, stderr, stdout};
 use std::option::{Option, Result};
 use std::parse::parse_u64;
 use std::process::Args;
@@ -7,7 +7,7 @@ use std::process::Args;
 extern "C" fn uv_chdir(path: *u8) -> i32;
 
 fn usage() -> i32 {
-    eprint(f"usage: static-files ROOT [PORT]\n");
+    eprint("usage: static-files ROOT [PORT]\n");
     2
 }
 
@@ -28,26 +28,26 @@ fn main(args: Args) -> i32 {
     let root = args.get(1).unwrap();
     let status = unsafe uv_chdir(root.as_ptr());
     if status < 0 {
-        eprint(f"static-files: cannot enter the document root (libuv error {status})\n");
+        f"static-files: cannot enter the document root (libuv error {status})\n".write(stderr()).dispose();
         return 1;
     }
 
     let mut server = match Server!::bind(port, static_files::serve_from_cwd) {
         Ok(server) => server,
         Err(code) => {
-            eprint(f"static-files: cannot listen (libuv error {code})\n");
+            f"static-files: cannot listen (libuv error {code})\n".write(stderr()).dispose();
             return 1;
         },
     };
     let port = &mut server.port();
-    if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
+    if f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
         server.stop();
         return 1;
     }
     match server.run() {
         Ok(unit) => 0,
         Err(code) => {
-            eprint(f"static-files: server stopped (libuv error {code})\n");
+            f"static-files: server stopped (libuv error {code})\n".write(stderr()).dispose();
             1
         },
     }

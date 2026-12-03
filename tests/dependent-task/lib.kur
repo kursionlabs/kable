@@ -13,7 +13,7 @@ instance Discard[Prefix!] {
     fn discard(prefix: Prefix!) {
         let { bytes } = prefix;
         bytes.dispose();
-        eprint(f"Discarded the joined prefix.\n");
+        eprint("Discarded the joined prefix.\n");
     }
 }
 
@@ -34,7 +34,7 @@ fn main() -> i32 {
     let task: ChainPlan![Completion[Buffer!], Scope!] = read_file(&(), "example.txt", 1024)
         .map(|outcome| hold_handoff(outcome))
         .and_then(|prefix| {
-            eprint(f"Started the footer continuation.\n");
+            eprint("Started the footer continuation.\n");
             prefix.discard();
             read_file(&(), "footer.txt", 1024)
         });

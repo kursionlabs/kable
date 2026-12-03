@@ -21,7 +21,7 @@ fn stop(state: Buffer!, prior: (Buffer!, Completion[()])) {
     bytes.dispose();
     state.dispose();
     match status { Ready => (), _ => trap() };
-    print(f"Stopped after the first result and reclaimed both buffers.\n");
+    print("Stopped after the first result and reclaimed both buffers.\n");
 }
 
 fn discard(state: Buffer!, prior: Option[(Buffer!, Completion[()])]) {
@@ -31,10 +31,10 @@ fn discard(state: Buffer!, prior: Option[(Buffer!, Completion[()])]) {
             let (bytes, status) = outcome;
             bytes.dispose();
             match status { Cancelled => (), _ => trap() };
-            print(f"Deadline reclaimed the first result and the pending state.\n");
+            print("Deadline reclaimed the first result and the pending state.\n");
         },
         None => {
-            print(f"Reclaimed the last adapter's state without starting it.\n");
+            print("Reclaimed the last adapter's state without starting it.\n");
         },
     }
 }
@@ -105,7 +105,7 @@ fn main() -> i32 {
 
     check_chain(Option::None, true);
     check_chain(Option::Some.(Duration::from_millis(180)), false);
-    print(f"The second stage used the original deadline.\n");
+    print("The second stage used the original deadline.\n");
 
     check_early_end(Option::None);
     check_early_end(Option::Some.(Duration::from_millis(10)));

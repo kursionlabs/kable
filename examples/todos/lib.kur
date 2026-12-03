@@ -3,7 +3,7 @@ use http::{Request!, Response!};
 use std::parse::parse_usize;
 use std::collections::vec::OwnedVec!;
 use json::{Array!, Json!, Object!, Text!, Serialize, Deserialize, decode_as};
-use std::io::{eprint, print};
+use std::io::{stderr, stdout};
 use std::option::{Option, Result};
 use task::Discard;
 use web::{App!, AppAction!, TakeBody};
@@ -130,9 +130,9 @@ fn main() -> i32 {
         .patch("/todos/:id", patch);
     let mut server = match app.bind(0) {
         Ok(server) => server,
-        Err(code) => { eprint(f"todos: bind failed ({code})\n"); return 1; },
+        Err(code) => { f"todos: bind failed ({code})\n".write(stderr()).dispose(); return 1; },
     };
     let port = &mut server.port();
-    if print(f"Listening on http://127.0.0.1:{port}\n").is_err() { server.stop(); return 1; }
+    if f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().is_err() { server.stop(); return 1; }
     if server.run().is_ok() { 0 } else { 1 }
 }

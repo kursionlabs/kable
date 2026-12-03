@@ -3,7 +3,7 @@ use std::fmt::Write;
 use async::{Task!, read_file};
 use package::FILE_LIMIT;
 use std::buffer::Buffer!;
-use std::io::eprint;
+use std::io::{eprint, stderr};
 use std::str::Str;
 use task::{Completion, PlanOutput};
 
@@ -11,7 +11,7 @@ fn load() -> Task![Buffer!] {
     read_file(&(), "example.txt", FILE_LIMIT).map(|outcome| {
         match outcome {
             Completion::Cancelled => {
-                eprint(f"Sequence cancelled before the second read.\n");
+                eprint("Sequence cancelled before the second read.\n");
                 Completion::Cancelled
             },
             Ready(bytes) => Completion::Ready.(bytes),
@@ -32,7 +32,7 @@ fn append_footer(first: Buffer!, footer: Completion[Buffer!]) -> Completion[Buff
             let mut first = first;
             let length = &first.len();
             first.dispose();
-            eprint(f"Sequence cancelled with {length} bytes from the first read.\n");
+            f"Sequence cancelled with {length} bytes from the first read.\n".write(stderr()).dispose();
             Completion::Cancelled
         },
         TimedOut => { first.dispose(); Completion::TimedOut },

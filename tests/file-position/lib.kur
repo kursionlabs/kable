@@ -1,12 +1,13 @@
+use std::fmt::Write;
 use async::{create_file, open_file, run};
 use std::buffer::Buffer!;
-use std::io::print;
+use std::io::{print, stdout};
 use std::process::{Args, trap};
 use std::time::Duration;
 use task::{Completion, PlanOutput, WriteItem, Pull, StreamOutcome};
 
 forall Writer, Item, Write where WriteItem[Writer -> Item, Write], PlanOutput[Write -> (Writer, Item, Completion[()])].
-fn write_item(writer: Writer, item: Item) -> Write { writer.write(item) }
+fn write_item(writer: Writer, item: Item) -> Write { WriteItem[Writer -> Item, Write]::write(writer, item) }
 
 fn check_timed_read() -> i32 {
     let mut file = match run(open_file(&(), "large.bin")) {
@@ -22,7 +23,7 @@ fn check_timed_read() -> i32 {
         _ => trap(),
     };
     if &mut source.remaining() != length { trap(); }
-    if print(f"timed out\n").is_err() { trap(); }
+    if print("timed out\n").is_err() { trap(); }
 
     let mut (source, outcome) = run(source.next());
     let remaining = &mut source.remaining();
@@ -32,7 +33,7 @@ fn check_timed_read() -> i32 {
         _ => trap(),
     };
     if remaining != 0 { bytes.dispose(); return 1; }
-    if print(bytes).is_ok() { 0 } else { 1 }
+    if stdout().put(bytes).dispose().is_ok() { 0 } else { 1 }
 }
 
 fn main(args: Args) -> i32 {

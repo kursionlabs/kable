@@ -5,7 +5,7 @@ use http::{Body!, Request!, Response!};
 use server::{Action!, Server!, after, reply, response_stream};
 use std::ascii::to_upper;
 use std::buffer::Buffer!;
-use std::io::{eprint, print};
+use std::io::{eprint, stdout};
 use std::option::Option;
 use std::process::trap;
 use std::time::Duration;
@@ -17,7 +17,7 @@ struct Memory! { remaining: u8, may_pull: bool, report_discard: bool }
 instance Discard[Memory!] {
     fn discard(memory: Memory!) {
         let { remaining, may_pull, report_discard } = memory;
-        if report_discard { eprint(f"Discarded response source.\n"); }
+        if report_discard { eprint("Discarded response source.\n"); }
     }
 }
 
@@ -43,7 +43,7 @@ instance Pull[Memory! -> Map![Sleep!, Completion[()], (Memory!, StreamOutcome[Bu
 
 fn discard_pull(bytes: Buffer!, result: (Body!, StreamOutcome[Buffer!])) {
     (bytes, result).discard();
-    eprint(f"Discarded pending body pull.\n");
+    eprint("Discarded pending body pull.\n");
 }
 
 fn pull(body: Body!, bytes: Buffer!, chunks: usize) -> Action! {
@@ -51,7 +51,7 @@ fn pull(body: Body!, bytes: Buffer!, chunks: usize) -> Action! {
         let (body, outcome) = result;
         match outcome {
             StreamOutcome::Item(item) => {
-                eprint(f"Received body chunk.\n");
+                eprint("Received body chunk.\n");
                 pull(body, bytes.put(item), chunks + 1)
             },
             Eof => {
@@ -117,10 +117,10 @@ fn pull_plan(body: Body!) -> Action! {
 
 fn collect(body: Body!, observed: bool) -> Action! {
     body.map_items(|bytes| {
-        if observed { eprint(f"Transformed body chunk.\n"); }
+        if observed { eprint("Transformed body chunk.\n"); }
         uppercase(bytes).put("!")
     }).collect(6).respond(|outcome| {
-        if observed { eprint(f"Finished collecting body.\n"); }
+        if observed { eprint("Finished collecting body.\n"); }
         collection_response(outcome)
     })
 }
@@ -186,7 +186,7 @@ fn serve(request: Request!) -> Action! {
     }
     let response = response_stream::stream(200, "application/octet-stream", length, memory);
     if cancelled {
-        eprint(f"Scheduled delayed response.\n");
+        eprint("Scheduled delayed response.\n");
         return after(response, Duration::from_secs(30));
     }
     if delayed { return after(response, Duration::from_millis(20)); }
@@ -196,7 +196,7 @@ fn serve(request: Request!) -> Action! {
 fn main() -> i32 {
     let mut server = Server!::bind(0, serve).unwrap();
     let port = &mut server.port();
-    if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
+    if f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
         server.stop();
         return 1;
     }

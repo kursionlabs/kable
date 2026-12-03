@@ -1,13 +1,14 @@
+use std::fmt::Write;
 use json::decode;
-use std::io::{eprint, print, stdin};
+use std::io::{stdin, stderr, stdout};
 
 fn main() -> i32 {
-    let bytes = match stdin().and_then(|input| input.read_to_end()) {
+    let bytes = match stdin().read_to_end() {
         Ok(bytes) => bytes,
-        Err(error) => { eprint(f"{error}\n"); return 2; },
+        Err(error) => { f"{error}\n".write(stderr()).dispose(); return 2; },
     };
     match decode(bytes) {
-        Ok(value) => if print(value.encode()).is_ok() { 0 } else { 2 },
-        Err(error) => { eprint(f"{error.at}: {error.expected}\n"); 1 },
+        Ok(value) => if stdout().put(value.encode()).dispose().is_ok() { 0 } else { 2 },
+        Err(error) => { f"{error.at}: {error.expected}\n".write(stderr()).dispose(); 1 },
     }
 }

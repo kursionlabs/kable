@@ -1,6 +1,7 @@
+use std::fmt::Write;
 //! Prints file chunks collected within a byte limit and an optional time budget.
 use async::{CollectBytes, open_file, run, run_with_deadline};
-use std::io::{eprint, print};
+use std::io::{eprint, stderr, stdout};
 use std::option::Option;
 use std::parse::{parse_usize, parse_u64};
 use std::process::Args;
@@ -24,7 +25,7 @@ fn main(args: Args) -> i32 {
     };
     let mut file = match run(open_file(&(), args.bytes(1).unwrap())) {
         Ready(file) => file,
-        Failed(failure) => { eprint(f"collect-file: {failure}\n"); return 1; },
+        Failed(failure) => { f"collect-file: {failure}\n".write(stderr()).dispose(); return 1; },
         _ => return 1,
     };
     let size = &mut file.len();
@@ -34,11 +35,11 @@ fn main(args: Args) -> i32 {
         None => run(plan),
     };
     match outcome {
-        Ready(bytes) => if print(bytes).is_ok() { 0 } else { 1 },
+        Ready(bytes) => if stdout().put(bytes).dispose().is_ok() { 0 } else { 1 },
         Cancelled | TimedOut => { eprint("collect-file: deadline expired\n"); 1 },
         Failed(failure) => match failure {
-            LimitExceeded => { eprint(f"collect-file: exceeds {limit} bytes\n"); 1 },
-            _ => { eprint(f"collect-file: {failure}\n"); 1 },
+            LimitExceeded => { f"collect-file: exceeds {limit} bytes\n".write(stderr()).dispose(); 1 },
+            _ => { f"collect-file: {failure}\n".write(stderr()).dispose(); 1 },
         },
     }
 }

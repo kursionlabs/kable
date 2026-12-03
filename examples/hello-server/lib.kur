@@ -1,6 +1,6 @@
 use http::{Request!, Response!};
 use server::{Action!, Server!, after, reply};
-use std::io::{eprint, print};
+use std::io::{stderr, stdout};
 use std::option::Result;
 use std::time::Duration;
 
@@ -20,19 +20,19 @@ fn main() -> i32 {
     let mut server = match Server!::bind(0, hello) {
         Ok(server) => server,
         Err(code) => {
-            eprint(f"hello-server: cannot listen (libuv error {code})\n");
+            f"hello-server: cannot listen (libuv error {code})\n".write(stderr()).dispose();
             return 1;
         },
     };
     let port = &mut server.port();
-    if print(f"Listening on http://127.0.0.1:{port}\n").is_err() {
+    if f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
         server.stop();
         return 1;
     }
     match server.run() {
         Ok(unit) => 0,
         Err(code) => {
-            eprint(f"hello-server: server stopped (libuv error {code})\n");
+            f"hello-server: server stopped (libuv error {code})\n".write(stderr()).dispose();
             1
         },
     }
