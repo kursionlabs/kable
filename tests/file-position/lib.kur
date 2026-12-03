@@ -3,9 +3,9 @@ use std::buffer::Buffer!;
 use std::io::print;
 use std::process::{Args, trap};
 use std::time::Duration;
-use task::{Completion, PlanOutput, Sink, Stream, StreamOutcome};
+use task::{Completion, PlanOutput, WriteItem, Pull, StreamOutcome};
 
-forall Writer, Item, Write where Sink[Writer -> Item, Write], PlanOutput[Write -> (Writer, Item, Completion[()])].
+forall Writer, Item, Write where WriteItem[Writer -> Item, Write], PlanOutput[Write -> (Writer, Item, Completion[()])].
 fn write_item(writer: Writer, item: Item) -> Write { writer.write(item) }
 
 fn check_timed_read() -> i32 {

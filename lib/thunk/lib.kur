@@ -100,7 +100,7 @@ exposed enum Step {
 
 /// An owned state whose type determines the input and output of one step.
 forall State -> Input, Output.
-trait Resumable {
+trait Resume {
     /// Runs one step and transfers ownership of the result to the caller.
     fn resume(state: State, input: Input) -> Step[State, Output];
 }
@@ -128,7 +128,7 @@ fn suspend_with(state: State, step: closure[Env](State, Input) -> Step[State, Ou
 }
 
 forall State, Input, Output, Env where Copy[Env].
-instance Resumable[Suspension![State, Input, Output, Env] -> Input, Output] {
+instance Resume[Suspension![State, Input, Output, Env] -> Input, Output] {
     fn resume(suspension: Suspension![State, Input, Output, Env], input: Input)
         -> Step[Suspension![State, Input, Output, Env], Output] {
         let mut { state, step, cleanup } = suspension;

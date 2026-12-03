@@ -3,7 +3,7 @@ use std::buffer::Buffer!;
 use std::mem::alloca;
 use std::option::Option;
 use std::process::trap;
-use thunk::{Discard, Resumable, Step, defer, delay_with, suspend_with};
+use thunk::{Discard, Resume, Step, defer, delay_with, suspend_with};
 
 fn dispose_buffer(bytes: Buffer!) { bytes.dispose(); }
 

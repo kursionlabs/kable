@@ -83,13 +83,13 @@ instance Discard[Response!] {
 }
 
 forall R.
-trait IntoAction { fn into_action(result: R) -> Action!; }
+trait MakeAction { fn into_action(result: R) -> Action!; }
 
-instance IntoAction[Response!] {
+instance MakeAction[Response!] {
     fn into_action(response: Response!) -> Action! { reply(response) }
 }
 
-instance IntoAction[Action!] {
+instance MakeAction[Action!] {
     fn into_action(action: Action!) -> Action! { action }
 }
 
@@ -102,7 +102,7 @@ struct Dispatch {
     release: unsafe fn(*u8) -> (),
 }
 
-forall R where IntoAction[R].
+forall R where MakeAction[R].
 unsafe fn simple_call(data: *u8, request: Request!) -> Action! {
     let { call } = unsafe *(unsafe (data as *Handler[R]));
     call(request).into_action()
@@ -119,23 +119,23 @@ unsafe fn release_handler(context: *u8) {
 forall Task, Output where PlanOutput[Task -> Output].
 impl Task {
     /// Responds after join while the request is active. A skipped callback releases the output.
-    forall R, Env where Copy[Env], IntoAction[R], Discard[Output], Plan[Task, Scope! -> Output].
+    forall R, Env where Copy[Env], MakeAction[R], Discard[Output], Plan[Task, Scope! -> Output].
     fn respond(self, finish: closure[Env](Output) -> R) -> Action! {
         self.respond_with(finish, discard[Output])
     }
 
-    forall R, Env where Copy[Env], IntoAction[R], Plan[Task, Scope! -> Output].
+    forall R, Env where Copy[Env], MakeAction[R], Plan[Task, Scope! -> Output].
     fn respond_with(self, finish: closure[Env](Output) -> R, cleanup: fn(Output) -> ()) -> Action! {
         self.respond_owned_with(cleanup, |release, output| finish(output), discard_reply[Output])
     }
 
-    forall State, R, Env where Copy[Env], IntoAction[R], Discard[State], Discard[Output], Plan[Task, Scope! -> Output].
+    forall State, R, Env where Copy[Env], MakeAction[R], Discard[State], Discard[Output], Plan[Task, Scope! -> Output].
     fn respond_owned(self, state: State, finish: closure[Env](State, Output) -> R) -> Action! {
         self.respond_owned_with(state, finish, discard_owned[State, Output])
     }
 
     /// Transfers state and output exactly once, to the active request or to cleanup.
-    forall State, R, Env where Copy[Env], IntoAction[R], Plan[Task, Scope! -> Output].
+    forall State, R, Env where Copy[Env], MakeAction[R], Plan[Task, Scope! -> Output].
     fn respond_owned_with(self, state: State, finish: closure[Env](State, Output) -> R,
         cleanup: fn(State, Output) -> ()) -> Action! {
         let handoff = thunk::defer(state, finish, cleanup);
@@ -265,7 +265,7 @@ struct Server! { raw: *u8, context: *u8 }
 
 impl Server! {
     /// Binds a handler that returns the action for each request.
-    forall R where IntoAction[R].
+    forall R where MakeAction[R].
     fn bind(port: u16, call: fn(Request!) -> R) -> Result[Server!, i32] {
         let context = HeapAllocator::alloc(sizeof[Handler[R]]()).into_raw();
         unsafe *(unsafe (context as *Handler[R])) = Handler.{ call };

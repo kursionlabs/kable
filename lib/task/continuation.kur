@@ -1,6 +1,6 @@
 //! A registered continuation joins one child before it can start another.
 use package::{Completion, Discard, PlanOutput};
-use package::driver::{Plan, PlanDriver, Prepared!, Resolution, prepare};
+use package::driver::{Plan, DrivePlan, Prepared!, Resolution, prepare};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -14,7 +14,7 @@ exposed struct Handoff {
 }
 
 forall Driver.
-trait ContinuationDriver {
+trait DriveContinuation {
     fn child_scope() -> Driver;
     fn close_child(scope: Driver);
     fn scope_address(&mut scope: Driver) -> *u8;
@@ -63,7 +63,7 @@ forall First, State, Next, Value.
 enum ChildStep! { Again(First, State), Start(Next), Finish(Value) }
 
 forall First, Driver, State, Input, Next, Value, Env where Copy[Env],
-    ContinuationDriver[Driver], PlanDriver[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
+    DriveContinuation[Driver], DrivePlan[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
 fn chain(first: First, state: State, resume: closure[Env](State, Input) -> HandoffStep[Next, Value],
     cancel: fn(State, Input) -> Value, resolve: fn(Value, Resolution) -> Value) -> ChainPlan![Value, Driver] {
     schedule(first, state, |state, input| match resume(state, input) {
@@ -73,7 +73,7 @@ fn chain(first: First, state: State, resume: closure[Env](State, Input) -> Hando
 }
 
 /// Reuses one continuation registration for successive children of the same type.
-forall First, Driver, State, Input, Value where ContinuationDriver[Driver], PlanDriver[Driver],
+forall First, Driver, State, Input, Value where DriveContinuation[Driver], DrivePlan[Driver],
     Plan[First, Driver -> Input].
 fn repeat(first: First, state: State, step: fn(State, Input) -> HandoffStep[(First, State), Value],
     cancel: fn(State, Input) -> Value, resolve: fn(Value, Resolution) -> Value) -> ChainPlan![Value, Driver] {
@@ -104,7 +104,7 @@ struct Pending! {
 }
 
 forall First, Driver, State, Input, Next, Value, Env where Copy[Env],
-    ContinuationDriver[Driver], PlanDriver[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
+    DriveContinuation[Driver], DrivePlan[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
 fn schedule(first: First, state: State, resume: closure[Env](State, Input) -> ChildStep![First, State, Next, Value],
     cancel: fn(State, Input) -> Value, resolve: fn(Value, Resolution) -> Value) -> ChainPlan![Value, Driver] {
     let context = HeapAllocator::alloc(sizeof[Pending![First, Driver, State, Input, Next, Value, Env]]()).into_raw();
@@ -119,7 +119,7 @@ forall First, Input where PlanOutput[First -> Completion[Input]].
 impl First {
     /// Uses the successful result to build the next plan under the same scope.
     forall Driver, Next, Output, Env where Copy[Env], Discard[Input], Discard[Output],
-        ContinuationDriver[Driver], PlanDriver[Driver], Plan[First, Driver -> Completion[Input]],
+        DriveContinuation[Driver], DrivePlan[Driver], Plan[First, Driver -> Completion[Input]],
         PlanOutput[Next -> Completion[Output]], Plan[Next, Driver -> Completion[Output]].
     fn and_then(self, next: closure[Env](Input) -> Next) -> ChainPlan![Completion[Output], Driver] {
         chain(self, next, |next, result| match result {
@@ -147,29 +147,29 @@ fn resolve_completion(result: Completion[Value], resolution: Resolution) -> Comp
     }
 }
 
-forall Task, Driver where ContinuationDriver[Driver].
+forall Task, Driver where DriveContinuation[Driver].
 fn child(&mut prepared: Prepared![Task, Driver]) -> Child {
-    &mut prepared.with_scope(|&mut scope, root| Child.{ scope: ContinuationDriver[Driver]::scope_address(&mut scope),
+    &mut prepared.with_scope(|&mut scope, root| Child.{ scope: DriveContinuation[Driver]::scope_address(&mut scope),
         root: root.unwrap_or(usize::MAX) })
 }
 
-forall Driver where ContinuationDriver[Driver].
-fn close_child(scope: Driver) { ContinuationDriver[Driver]::close_child(scope); }
+forall Driver where DriveContinuation[Driver].
+fn close_child(scope: Driver) { DriveContinuation[Driver]::close_child(scope); }
 
 forall First, Driver, State, Input, Next, Value, Env where Copy[Env],
-    ContinuationDriver[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
+    DriveContinuation[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
 unsafe fn advance(raw: *u8, cancelled: u8, scope: *(*u8), root: *usize) -> u8 {
     let pending = unsafe (raw as *Pending![First, Driver, State, Input, Next, Value, Env]);
     let mut { phase, parent, cancel, resolve, ..rest } = unsafe *pending;
     let (result, interrupted) = match phase {
         First(prepared, state, resume) => {
             let input = prepared.collect(close_child[Driver]);
-            if cancelled != 0 || (unsafe ContinuationDriver[Driver]::budget_expired(parent)) {
+            if cancelled != 0 || (unsafe DriveContinuation[Driver]::budget_expired(parent)) {
                 (cancel(state, input), true)
             } else {
                 match resume(state, input) {
                     Again(next, state) => {
-                        let mut prepared = prepare(next, ContinuationDriver[Driver]::child_scope());
+                        let mut prepared = prepare(next, DriveContinuation[Driver]::child_scope());
                         let child = child(&mut prepared);
                         unsafe *pending = Pending!.{ parent, cancel, resolve,
                             phase: Phase!::First.(prepared, state, resume), ..rest };
@@ -178,7 +178,7 @@ unsafe fn advance(raw: *u8, cancelled: u8, scope: *(*u8), root: *usize) -> u8 {
                         return 1;
                     },
                     Start(next) => {
-                        let mut prepared = prepare(next, ContinuationDriver[Driver]::child_scope());
+                        let mut prepared = prepare(next, DriveContinuation[Driver]::child_scope());
                         let child = child(&mut prepared);
                         unsafe *pending = Pending!.{ parent, cancel, resolve, phase: Phase!::Next.(prepared), ..rest };
                         unsafe *scope = child.scope;
@@ -191,13 +191,13 @@ unsafe fn advance(raw: *u8, cancelled: u8, scope: *(*u8), root: *usize) -> u8 {
         },
         Next(prepared) => {
             let result = prepared.collect(close_child[Driver]);
-            (result, cancelled != 0 || (unsafe ContinuationDriver[Driver]::budget_expired(parent)))
+            (result, cancelled != 0 || (unsafe DriveContinuation[Driver]::budget_expired(parent)))
         },
         Done(result, interrupted) => (result, interrupted),
         Pending(first, state, resume) => {
-            let mut scope = ContinuationDriver[Driver]::child_scope();
+            let mut scope = DriveContinuation[Driver]::child_scope();
             let input = Plan[First, Driver -> Input]::collect(first, &mut scope);
-            ContinuationDriver[Driver]::close_child(scope);
+            DriveContinuation[Driver]::close_child(scope);
             (cancel(state, input), true)
         },
     };
@@ -206,7 +206,7 @@ unsafe fn advance(raw: *u8, cancelled: u8, scope: *(*u8), root: *usize) -> u8 {
 }
 
 forall First, Driver, State, Input, Next, Value, Env where Copy[Env],
-    ContinuationDriver[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
+    DriveContinuation[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
 unsafe fn register(raw: *u8, &mut parent: Driver) -> Option[usize] {
     let pending = unsafe (raw as *Pending![First, Driver, State, Input, Next, Value, Env]);
     let mut { phase, cancel, resolve, ..rest } = unsafe *pending;
@@ -225,34 +225,34 @@ unsafe fn register(raw: *u8, &mut parent: Driver) -> Option[usize] {
             return Option::None;
         },
     };
-    let mut prepared = prepare(first, ContinuationDriver[Driver]::child_scope());
-    let (registration, id) = unsafe ContinuationDriver[Driver]::register(&mut parent, child(&mut prepared),
+    let mut prepared = prepare(first, DriveContinuation[Driver]::child_scope());
+    let (registration, id) = unsafe DriveContinuation[Driver]::register(&mut parent, child(&mut prepared),
         Handoff.{ context: raw, advance: advance[First, Driver, State, Input, Next, Value, Env] });
-    let mut parent = ContinuationDriver[Driver]::scope_address(&mut parent);
+    let mut parent = DriveContinuation[Driver]::scope_address(&mut parent);
     unsafe *pending = Pending!.{ parent, registration, id, cancel, resolve,
         phase: Phase!::First.(prepared, state, resume) };
     id
 }
 
 forall First, Driver, State, Input, Next, Value, Env where Copy[Env],
-    ContinuationDriver[Driver], PlanDriver[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
+    DriveContinuation[Driver], DrivePlan[Driver], Plan[First, Driver -> Input], Plan[Next, Driver -> Value].
 unsafe fn finish(raw: *u8, &mut scope: Driver) -> Value {
     let mut { parent, registration, id, phase, cancel, resolve } =
         unsafe *(unsafe (raw as *Pending![First, Driver, State, Input, Next, Value, Env]));
-    unsafe ContinuationDriver[Driver]::release(registration);
+    unsafe DriveContinuation[Driver]::release(registration);
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
     let (result, interrupted) = match phase {
         Pending(first, state, resume) => {
-            let mut scope = ContinuationDriver[Driver]::child_scope();
+            let mut scope = DriveContinuation[Driver]::child_scope();
             let input = Plan[First, Driver -> Input]::collect(first, &mut scope);
-            ContinuationDriver[Driver]::close_child(scope);
+            DriveContinuation[Driver]::close_child(scope);
             (cancel(state, input), true)
         },
         First(prepared, state, resume) => (cancel(state, prepared.collect(close_child[Driver])), true),
         Next(prepared) => (prepared.collect(close_child[Driver]), true),
         Done(result, interrupted) => (result, interrupted),
     };
-    let status = match PlanDriver[Driver]::result(&mut scope, id) {
+    let status = match DrivePlan[Driver]::result(&mut scope, id) {
         Completed => if interrupted { Resolution::Cancelled } else { Resolution::Completed },
         Cancelled => Resolution::Cancelled,
         Failed(failure) => Resolution::Failed.(failure),

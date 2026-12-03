@@ -6,9 +6,9 @@ use std::option::Option;
 use std::ptr::null;
 use std::time::Duration;
 use task::Failure;
-use task::continuation::{Child, ContinuationDriver, Handoff};
-use task::driver::{Pair, Plan, PlanDriver, Resolution, Resource, ScopeState!, prepare};
-use task::sequence::{Chain, Clock, Sequence!, SequenceOutcome, StageDriver, StageResult, drive_sequence_until, remaining_budget};
+use task::continuation::{Child, DriveContinuation, Handoff};
+use task::driver::{Pair, Plan, DrivePlan, Resolution, Resource, ScopeState!, prepare};
+use task::sequence::{Chain, ReadClock, Sequence!, SequenceOutcome, DriveStage, StageResult, drive_sequence_until, remaining_budget};
 
 struct Virtual! { raw: *u8 }
 export Virtual! as Scope!;
@@ -43,7 +43,7 @@ fn register_node(&mut scope: Virtual!, node: Node,
     id
 }
 
-instance PlanDriver[Virtual!] {
+instance DrivePlan[Virtual!] {
     fn timer(&mut scope: Virtual!, duration: Duration) -> Option[usize] {
         register_node(&mut scope, Node::Timer.(duration), |&mut policy| &mut policy.add_leaf())
     }
@@ -64,7 +64,7 @@ instance PlanDriver[Virtual!] {
     }
 }
 
-instance ContinuationDriver[Virtual!] {
+instance DriveContinuation[Virtual!] {
     fn child_scope() -> Virtual! { new_scope() }
 
     fn close_child(scope: Virtual!) { close_scope(scope); }
@@ -314,7 +314,7 @@ fn run_with_deadline(task: Task, duration: Duration) -> Output { drive(task, Opt
 
 struct SequenceClock! { time: Duration }
 
-instance Clock[SequenceClock!] {
+instance ReadClock[SequenceClock!] {
     fn now(&mut engine: SequenceClock!) -> Duration {
         let mut { time } = engine;
         engine = SequenceClock!.{ time };
@@ -323,7 +323,7 @@ instance Clock[SequenceClock!] {
 }
 
 forall Task, Output where Plan[Task, Virtual! -> Output].
-instance StageDriver[Task, SequenceClock! -> Output] {
+instance DriveStage[Task, SequenceClock! -> Output] {
     fn drive(task: Task, &mut engine: SequenceClock!, deadline: Option[Duration]) -> StageResult[Output] {
         let remaining = remaining_budget(&mut engine, deadline);
         let mut { time } = engine;

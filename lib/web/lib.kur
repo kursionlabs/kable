@@ -29,13 +29,13 @@ impl JsonOptions {
 }
 
 forall Source.
-trait JsonBody { fn body_for_json(source: Source) -> Body!; }
+trait TakeBody { fn body_for_json(source: Source) -> Body!; }
 
-instance JsonBody[Request!] {
+instance TakeBody[Request!] {
     fn body_for_json(request: Request!) -> Body! { request.into_body() }
 }
 
-forall Source where JsonBody[Source].
+forall Source where TakeBody[Source].
 impl Source {
     forall T.
     fn json(self, decode: fn(Buffer!) -> Option[T]) -> Pipeline![JsonPlan![T]] {
@@ -138,15 +138,15 @@ enum RouteHandler {
 }
 
 forall H, S.
-trait Handler { fn handler(call: H) -> RouteHandler[S]; }
+trait AdaptHandler { fn handler(call: H) -> RouteHandler[S]; }
 
 forall S.
-instance Handler[fn(&mut _: S, Request!) -> Response!, S] {
+instance AdaptHandler[fn(&mut _: S, Request!) -> Response!, S] {
     fn handler(call: fn(&mut _: S, Request!) -> Response!) -> RouteHandler[S] { RouteHandler::Immediate.(call) }
 }
 
 forall S.
-instance Handler[fn(Request!) -> AppAction![S], S] {
+instance AdaptHandler[fn(Request!) -> AppAction![S], S] {
     fn handler(call: fn(Request!) -> AppAction![S]) -> RouteHandler[S] { RouteHandler::Deferred.(call) }
 }
 
@@ -160,14 +160,14 @@ forall S.
 impl App![S] {
     fn new(state: S) -> App![S] { App!.{ state, routes: OwnedVec!::new[Route[S]]() } }
 
-    forall H where Handler[H, S].
-    fn get(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Get, Handler[H, S]::handler(call)) }
+    forall H where AdaptHandler[H, S].
+    fn get(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Get, AdaptHandler[H, S]::handler(call)) }
 
-    forall H where Handler[H, S].
-    fn post(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Post, Handler[H, S]::handler(call)) }
+    forall H where AdaptHandler[H, S].
+    fn post(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Post, AdaptHandler[H, S]::handler(call)) }
 
-    forall H where Handler[H, S].
-    fn patch(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Patch, Handler[H, S]::handler(call)) }
+    forall H where AdaptHandler[H, S].
+    fn patch(self, path: Str['static], call: H) -> App![S] { self.add(path, Method::Patch, AdaptHandler[H, S]::handler(call)) }
 
     fn add(self, path: Str['static], method: Method, handler: RouteHandler[S]) -> App![S] {
         let mut { state, routes } = self;

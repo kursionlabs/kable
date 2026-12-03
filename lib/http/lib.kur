@@ -60,15 +60,15 @@ struct Body! { key: u64, length: Option[u64], json: bool }
 
 /// Supplies the hosted plan for collecting a raw body in the parser.
 forall Body -> Plan.
-trait BodyCollection {
+trait CollectBody {
     fn collect_body(body: Body, limit: usize) -> Plan;
 }
 
 impl Body! {
     /// Collects the remaining decoded bytes under this request's deadline.
-    forall Plan where BodyCollection[Body! -> Plan].
+    forall Plan where CollectBody[Body! -> Plan].
     fn collect(self, limit: usize) -> Plan {
-        BodyCollection[Body! -> Plan]::collect_body(self, limit)
+        CollectBody[Body! -> Plan]::collect_body(self, limit)
     }
 
     /// The server supplies the unique key of its live request.

@@ -3,7 +3,7 @@ use std::buffer::Buffer!;
 use std::io::{Error, Input!, eprint, print, stdin};
 use std::option::{Option, Result};
 use std::process::Args;
-use thunk::{Discard, Resumable, Step, delay, suspend};
+use thunk::{Discard, Resume, Step, delay, suspend};
 
 instance Discard[Buffer!] {
     fn discard(bytes: Buffer!) { bytes.dispose(); }
@@ -21,7 +21,7 @@ fn read_line(body: Buffer!, line: Buffer!) -> Step[Buffer!, Buffer!] {
     }
 }
 
-forall Reader where Resumable[Reader -> Buffer!, Buffer!], Discard[Reader].
+forall Reader where Resume[Reader -> Buffer!, Buffer!], Discard[Reader].
 fn read_message(&mut input: Input!, pending: Reader) -> Result[Option[Buffer!], Error] {
     let line = match &mut input.read_line() {
         Ok(line) => line,

@@ -11,7 +11,7 @@ use std::buffer::Buffer!;
 use std::mem::alloca;
 use std::option::Option;
 use std::ptr::null;
-use task::{Completion, Failure, PlanOutput, Sink, Stream, StreamOutcome};
+use task::{Completion, Failure, PlanOutput, WriteItem, Pull, StreamOutcome};
 use task::driver::Plan;
 
 forall State, Output.
@@ -115,14 +115,14 @@ fn finish_host_read(connection: Connection!, context: *u8, completion: Completio
     completion
 }
 
-instance Stream[Connection! -> OperationPlan![Connection!, (Connection!, StreamOutcome[Buffer!])]] {
+instance Pull[Connection! -> OperationPlan![Connection!, (Connection!, StreamOutcome[Buffer!])]] {
     /// Plans one read. EOF hands back the connection with its write side available.
     fn next(source: Connection!) -> OperationPlan![Connection!, (Connection!, StreamOutcome[Buffer!])] {
         read_plan(source, finish_read)
     }
 }
 
-instance Sink[Connection! -> Buffer!, OperationPlan![(Connection!, Buffer!), (Connection!, Buffer!, Completion[()])]] {
+instance WriteItem[Connection! -> Buffer!, OperationPlan![(Connection!, Buffer!), (Connection!, Buffer!, Completion[()])]] {
     /// Returns the connection and buffer after the write joins. Cancelling an
     /// in-flight write closes the socket. An interrupted write may be partial.
     fn write(connection: Connection!, bytes: Buffer!)

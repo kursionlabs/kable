@@ -8,7 +8,7 @@ use package::native::{
 use package::operation::{OperationPlan!, read_for_host, with_read_bytes};
 use std::buffer::Buffer!;
 use std::option::Result;
-use task::{Completion, Sink};
+use task::{Completion, WriteItem};
 use task::driver::Plan;
 
 export PLAN_ACTIVE;

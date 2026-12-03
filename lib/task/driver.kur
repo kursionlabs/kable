@@ -23,7 +23,7 @@ impl Resolution {
 }
 
 forall Driver.
-trait PlanDriver {
+trait DrivePlan {
     fn timer(&mut scope: Driver, duration: Duration) -> Option[usize];
     fn pair(&mut scope: Driver, pair: Pair) -> Option[usize];
     /// Gets a node's result after the engine has joined.

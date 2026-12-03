@@ -3,7 +3,7 @@ use std::fmt::Write;
 use package::{Scope!, Task!};
 use std::buffer::Buffer!;
 use std::option::Option;
-use task::{Completion, Discard, Failure, PlanOutput, Stream, StreamOutcome};
+use task::{Completion, Discard, Failure, PlanOutput, Pull, StreamOutcome};
 use task::continuation::{HandoffStep, repeat, resolve_completion};
 use task::driver::Plan;
 
@@ -15,7 +15,7 @@ trait CollectBytes {
     fn collect(source: Source, limit: usize) -> Task![Buffer!];
 }
 
-forall Source, Read where Stream[Source -> Read], PlanOutput[Read -> (Source, StreamOutcome[Buffer!])],
+forall Source, Read where Pull[Source -> Read], PlanOutput[Read -> (Source, StreamOutcome[Buffer!])],
     Discard[Source], Plan[Read, Scope! -> (Source, StreamOutcome[Buffer!])].
 instance CollectBytes[Source -> Read] {
     /// Collects the yielded bytes. Returns LimitExceeded if the total exceeds limit.
@@ -32,7 +32,7 @@ fn cancel(state: Collection!, result: (Source, StreamOutcome[Buffer!])) -> Compl
     Completion::Cancelled
 }
 
-forall Source, Read where Stream[Source -> Read], Discard[Source].
+forall Source, Read where Pull[Source -> Read], Discard[Source].
 fn collect_next(state: Collection!, result: (Source, StreamOutcome[Buffer!]))
     -> HandoffStep[(Read, Collection!), Completion[Buffer!]] {
     let { bytes, remaining } = state;

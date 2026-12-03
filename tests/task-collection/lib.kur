@@ -5,10 +5,10 @@ use std::buffer::Buffer!;
 use std::option::Option;
 use std::process::trap;
 use std::time::Duration;
-use task::{Completion, DeadlineStatus, Discard, Failure, Map!, PlanOutput, Sink, Sleep!, Stream, StreamOutcome,
+use task::{Completion, DeadlineStatus, Discard, Failure, Map!, PlanOutput, WriteItem, Sleep!, Pull, StreamOutcome,
     join, select, sleep};
-use task::driver::{Pair, PairKind, Plan, PlanDriver, Resolution, Resource, ScopeState!};
-use task::sequence::{Clock, SequenceOutcome, StageDriver, StageResult, drive_sequence_until};
+use task::driver::{Pair, PairKind, Plan, DrivePlan, Resolution, Resource, ScopeState!};
+use task::sequence::{ReadClock, SequenceOutcome, DriveStage, StageResult, drive_sequence_until};
 
 struct ReverseSelect! { first: Sleep!, second: Sleep!, id: Option[usize] }
 
@@ -19,7 +19,7 @@ fn invalid_result(resolution: Resolution) -> bool {
     }
 }
 
-forall Driver where PlanDriver[Driver].
+forall Driver where DrivePlan[Driver].
 instance Plan[ReverseSelect!, Driver -> bool] {
     fn stage(&mut task: ReverseSelect!, &mut scope: Driver) -> Option[usize] {
         let mut { first, second, id: old } = task;
@@ -27,7 +27,7 @@ instance Plan[ReverseSelect!, Driver -> bool] {
         let b = Plan[Sleep!, Driver -> Completion[()]]::stage(&mut second, &mut scope);
         let id = match a {
             Some(a) => match b {
-                Some(b) => PlanDriver[Driver]::pair(&mut scope, Pair.{ kind: PairKind::Select, first: a, second: b }),
+                Some(b) => DrivePlan[Driver]::pair(&mut scope, Pair.{ kind: PairKind::Select, first: a, second: b }),
                 None => Option::None,
             },
             None => Option::None,
@@ -38,7 +38,7 @@ instance Plan[ReverseSelect!, Driver -> bool] {
 
     fn collect(task: ReverseSelect!, &mut scope: Driver) -> bool {
         let { first, second, id } = task;
-        let selected = match PlanDriver[Driver]::result(&mut scope, id) {
+        let selected = match DrivePlan[Driver]::result(&mut scope, id) {
             First => true,
             _ => false,
         };
@@ -52,15 +52,15 @@ instance Plan[ReverseSelect!, Driver -> bool] {
             Ready => true,
             _ => false,
         };
-        let missing = PlanDriver[Driver]::result(&mut scope, Option::None);
-        let out_of_range = PlanDriver[Driver]::result(&mut scope, Option::Some.(id.unwrap() + 1));
+        let missing = DrivePlan[Driver]::result(&mut scope, Option::None);
+        let out_of_range = DrivePlan[Driver]::result(&mut scope, Option::Some.(id.unwrap() + 1));
         selected && cancelled && completed && invalid_result(missing) && invalid_result(out_of_range)
     }
 }
 
 struct InvalidRootTimer! { timer: Sleep!, bytes: Buffer!, missing_root: bool }
 
-forall Driver where PlanDriver[Driver].
+forall Driver where DrivePlan[Driver].
 instance Plan[InvalidRootTimer!, Driver -> (Buffer!, Completion[()])] {
     fn stage(&mut task: InvalidRootTimer!, &mut scope: Driver) -> Option[usize] {
         let mut { timer, bytes, missing_root } = task;
@@ -68,7 +68,7 @@ instance Plan[InvalidRootTimer!, Driver -> (Buffer!, Completion[()])] {
         task = InvalidRootTimer!.{ timer, bytes, missing_root };
         if missing_root { return Option::None; }
         // A second timer is disconnected from the staged root.
-        PlanDriver[Driver]::timer(&mut scope, Duration::from_nanos(0));
+        DrivePlan[Driver]::timer(&mut scope, Duration::from_nanos(0));
         root
     }
 
@@ -101,22 +101,22 @@ fn check_invalid_root(missing_root: bool) -> bool {
 
 struct RejectedPair { root: Option[usize], rejected: bool }
 
-forall Driver where PlanDriver[Driver].
+forall Driver where DrivePlan[Driver].
 instance Plan[RejectedPair, Driver -> bool] {
     fn stage(&mut task: RejectedPair, &mut scope: Driver) -> Option[usize] {
         let duration = Duration::from_nanos(0);
-        let root = PlanDriver[Driver]::timer(&mut scope, duration);
+        let root = DrivePlan[Driver]::timer(&mut scope, duration);
         let child = root.unwrap();
         let pair = Pair.{ kind: PairKind::Join, first: child, second: child };
-        let rejected = PlanDriver[Driver]::pair(&mut scope, pair).is_none();
-        let later = PlanDriver[Driver]::timer(&mut scope, duration);
+        let rejected = DrivePlan[Driver]::pair(&mut scope, pair).is_none();
+        let later = DrivePlan[Driver]::timer(&mut scope, duration);
         task = RejectedPair.{ root, rejected: rejected && later.is_none() };
         root
     }
 
     fn collect(task: RejectedPair, &mut scope: Driver) -> bool {
         let { root, rejected } = task;
-        let status = PlanDriver[Driver]::result(&mut scope, root).completion();
+        let status = DrivePlan[Driver]::result(&mut scope, root).completion();
         rejected && invalid_plan(status)
     }
 }
@@ -140,7 +140,7 @@ fn check_cancelled_join() -> bool {
 
 struct DeadlineDriver! { state: ScopeState!, timer: Option[usize], timer_result: Resolution }
 
-instance PlanDriver[DeadlineDriver!] {
+instance DrivePlan[DeadlineDriver!] {
     fn timer(&mut scope: DeadlineDriver!, duration: Duration) -> Option[usize] {
         let mut { state, timer, timer_result } = scope;
         let id = &mut state.add_leaf();
@@ -221,13 +221,13 @@ fn check_deadline_timer_results() -> bool {
 struct EarlyDeadline {}
 struct ExpiredStage! { output: Buffer! }
 
-instance Clock[EarlyDeadline] {
+instance ReadClock[EarlyDeadline] {
     fn now(&mut engine: EarlyDeadline) -> Duration { Duration::from_nanos(0) }
 }
 
 instance PlanOutput[ExpiredStage! -> Buffer!] {}
 
-instance StageDriver[ExpiredStage!, EarlyDeadline -> Buffer!] {
+instance DriveStage[ExpiredStage!, EarlyDeadline -> Buffer!] {
     fn drive(task: ExpiredStage!, &mut engine: EarlyDeadline, deadline: Option[Duration]) -> StageResult[Buffer!] {
         let { output } = task;
         StageResult.{ output, deadline_expired: true }
@@ -288,7 +288,7 @@ instance Discard[TestItem!] {
     }
 }
 
-instance Stream[TestStream! -> Map![Sleep!, Completion[()], (TestStream!, StreamOutcome[TestItem!]), (TestStream!,)]] {
+instance Pull[TestStream! -> Map![Sleep!, Completion[()], (TestStream!, StreamOutcome[TestItem!]), (TestStream!,)]] {
     fn next(source: TestStream!)
         -> Map![Sleep!, Completion[()], (TestStream!, StreamOutcome[TestItem!]), (TestStream!,)] {
         let { marker, delay } = source;
@@ -305,7 +305,7 @@ instance Stream[TestStream! -> Map![Sleep!, Completion[()], (TestStream!, Stream
     }
 }
 
-instance Sink[TestStream! -> TestItem!,
+instance WriteItem[TestStream! -> TestItem!,
     Map![Sleep!, Completion[()], (TestStream!, TestItem!, Completion[()]), (TestStream!, TestItem!)]] {
     fn write(writer: TestStream!, item: TestItem!)
         -> Map![Sleep!, Completion[()], (TestStream!, TestItem!, Completion[()]), (TestStream!, TestItem!)] {

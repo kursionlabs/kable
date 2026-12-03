@@ -5,7 +5,7 @@ use std::parse::parse_u64;
 use std::process::Args;
 use std::str::Str;
 use std::time::Duration;
-use task::{Completion, Sink, Stream, TransferStep};
+use task::{Completion, WriteItem, Pull, TransferStep};
 
 fn transfer(&mut runner: Runner!, &mut source: FileChunks!, &mut destination: OutputFile!, deadline: Option[Duration]) -> bool {
     while &mut source.remaining() != 0 {

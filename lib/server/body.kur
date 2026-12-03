@@ -1,12 +1,12 @@
 //! Request-scoped pulls of decoded HTTP body bytes.
 use async::Scope!;
-use http::{Body!, BodyCollection};
+use http::{Body!, CollectBody};
 use std::buffer::Buffer!;
 use std::heap::HeapAllocator;
 use std::mem::alloca;
 use std::option::Option;
 use std::ptr::{is_null, null};
-use task::{Completion, Discard, Failure, Map!, PlanOutput, Stream, StreamOutcome};
+use task::{Completion, Discard, Failure, Map!, PlanOutput, Pull, StreamOutcome};
 use task::driver::Plan;
 
 extern "C" fn kable_body_new(scope: *u8, limit: usize, read_size: usize, collect: u8) -> *u8;
@@ -24,7 +24,7 @@ instance Discard[Body!] {
 /// A single parser operation that collects the remaining raw body.
 type CollectedBody! = Map![BodyRead!, (Body!, StreamOutcome[Buffer!]), Completion[Buffer!], ()];
 
-instance BodyCollection[Body! -> CollectedBody!] {
+instance CollectBody[Body! -> CollectedBody!] {
     fn collect_body(body: Body!, limit: usize) -> CollectedBody! { collect(body, limit) }
 }
 
@@ -48,7 +48,7 @@ fn collect_with_read_size(body: Body!, limit: usize, read_size: usize) -> Collec
     })
 }
 
-instance Stream[Body! -> BodyRead!] {
+instance Pull[Body! -> BodyRead!] {
     fn next(body: Body!) -> BodyRead! {
         BodyRead!.{ body, limit: usize::MAX, read_size: 0, all: false, pull: null(), id: Option::None }
     }

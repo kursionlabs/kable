@@ -78,9 +78,9 @@ A GET during a partial upload sees the previous value.
 
 The Todo app uses Kable's synchronous Kursal JSON codec in [lib/json](lib/json/lib.kur).
 `decode` consumes a buffer and returns an owned value or an error with a byte offset.
-The `Deserializable[NewTodo!]` instance takes the `title` field as decoded UTF-8
+The `Deserialize[NewTodo!]` instance takes the `title` field as decoded UTF-8
 text and checks that it is nonempty. `decode_as[NewTodo!]` combines parsing and
-that schema check into the decoder callback. For responses, `Serializable[Todo!]`
+that schema check into the decoder callback. For responses, `Serialize[Todo!]`
 defines how one todo becomes a JSON value. Object fields and array items accept
 serializable values directly, and `.encode()` writes compact JSON. The decoder accepts up to 128
 nested arrays and objects and rejects duplicate keys, including escaped equivalents.
@@ -112,7 +112,7 @@ The server listens on loopback, accepts `GET` and `HEAD`, and serves
 Opening the file and checking its length use the worker pool with a two-second
 deadline. `GET` sends `Content-Length` and reads one 64 KiB chunk after
 each socket write completes. `file.chunks(offset, length)` creates an
-owned `FileChunks!` stream. Its `Stream.next()` plans one read and returns
+owned `FileChunks!` stream. Its `.next()` plans one read and returns
 the stream with a chunk, EOF, cancellation, or an error after the read
 joins. Only a nonempty chunk advances the cursor. The server uses the same
 response writer as `reply(response_stream::stream(status, content_type, length, source))`,
@@ -181,7 +181,7 @@ After queuing a response, the connection has five seconds to write it,
 half-close, and drain peer input.
 
 Handlers run after the headers are validated. `Request!` owns a `Body!` that
-implements `task::Stream` and yields decoded byte chunks. After routing,
+implements `task::Pull` and yields decoded byte chunks. After routing,
 `request.into_body()` releases the target and returns the owned stream. Use
 `request.into_body().collect(limit)` to collect directly in the request parser, as in `/echo`, or
 `body.destroy()` to discard it. Body pulls and collection use the original
@@ -294,13 +294,13 @@ input on `resume(input)`. For an abandoned call, `discard_with(context)`
 passes the state and context to cleanup. Task sequences use the context to
 return any prior result to the skipped handoff's cleanup callback.
 
-Import `thunk::Resumable` to call `resume(input)`. Each resume consumes the
+Import `thunk::Resume` to call `resume(input)`. Each resume consumes the
 current state and returns `Step::Done(output)` or `Step::Suspended(next)`.
 Import `thunk::Discard` to release abandoned state with `discard()`. A
 named state can implement both traits directly.
 
 `thunk::suspend(state, step)` builds a `Suspension!` that implements
-`Resumable` and `Discard`. Each step can return updated state, which the
+`Resume` and `Discard`. Each step can return updated state, which the
 library packages with the same step and cleanup functions. Use
 `suspend_with(state, step, cleanup)` to supply a cleanup function.
 Put owned values in `state` and capture copyable configuration in
@@ -427,7 +427,7 @@ Import `task::PlanOutput` to use the plan adapters. Driver implementations use
 The virtual clock is a reference driver for timer plans. It uses the same
 `ScopeState!` policy as libuv. [Virtual clock implementation](lib/virtual_clock/lib.kur)
 
-1. Implement `PlanDriver[Scope]` to register timers and pairs and report
+1. Implement `DrivePlan[Scope]` to register timers and pairs and report
    joined results. Register nodes with `ScopeState!`'s `.add_leaf()` and
    `.add_pair(pair)` and use the IDs they return. Register a pair's children
    before the pair. Both bundled drivers reject further registrations for an
@@ -449,14 +449,14 @@ The virtual clock is a reference driver for timer plans. It uses the same
    scope and root, then call `prepared.collect(close)` after the scope joins
    or when staging or submission fails.
 
-An engine that supports sequences also implements `Clock` and
-`StageDriver`. Pass an optional absolute deadline in the engine's clock to
+An engine that supports sequences also implements `ReadClock` and
+`DriveStage`. Pass an optional absolute deadline in the engine's clock to
 `drive_sequence_until`. Each stage uses that deadline and reports parent
 deadline expiry alongside its joined output. [Driver interfaces](lib/task/driver.kur) · [Sequence interfaces](lib/task/sequence.kur)
 
 ### Pull-based streams
 
-Import `task::Stream` to call `source.next()`. It moves the source into a
+Import `task::Pull` to call `source.next()`. It moves the source into a
 one-shot plan. After the plan joins it returns the source alongside
 `StreamOutcome[Item]`. `Item(value)` transfers ownership of the item, and
 `Eof` marks the end of input. `TimedOut`, `Cancelled` and `Failed(failure)`
@@ -475,7 +475,7 @@ the source and a `StreamOutcome` after both plans join. The item type's
 
 ### Sequential writes
 
-Import `task::Sink` to call `writer.write(bytes)` on an output file or a TCP
+Import `task::WriteItem` to call `writer.write(bytes)` on an output file or a TCP
 connection. The plan owns both values until it joins and returns
 `(writer, bytes, status)`. A `Completion::Ready` status means the writer
 accepted the full buffer. The caller can release or reuse the buffer on
@@ -584,7 +584,7 @@ bytes written so far.
 `lib/tcp/` runs a loopback listener with one in-flight operation per
 connection. `Listener!::bind_connections(port, read_next)` calls
 `read_next(connection)` once per accepted connection. Import `task::PlanOutput`
-to use `.defer_tcp(...)` on a plan and `task::Sink` to use `.send(...)`. The
+to use `.defer_tcp(...)` on a plan and `task::WriteItem` to use `.send(...)`. The
 echo handler uses them to run both
 `connection.next_within(Duration::from_secs(1))` and
 `connection.send_within(bytes, Duration::from_secs(1))` on the listener loop.
@@ -625,7 +625,7 @@ Other connections can continue while either operation is pending.
 
 The session example gives each connection a `Session!` that owns its
 pending bytes and tracks whether it has retried an idle read. The read
-continuation uses `Resumable` to feed each chunk into the session. A chunk
+continuation uses `Resume` to feed each chunk into the session. A chunk
 resets the retry flag. When the session returns complete lines, the write
 continuation holds the trailing bytes in a fresh session until the write
 joins. The read uses `.defer_tcp_owned_with(state, resume, discard)` to log

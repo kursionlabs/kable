@@ -14,9 +14,9 @@ use std::ptr::{is_null, null};
 use std::cap::Read;
 use std::str::Str;
 use std::time::Duration;
-use task::{Completion, Discard, Failure, Map!, PlanOutput, Sink, Stream, StreamOutcome};
-use task::driver::{Pair, PairKind, Plan, PlanDriver, Resolution, Resource, ScopeState!, prepare};
-use task::sequence::{Chain, Clock, Sequence!, SequenceOutcome, StageDriver, StageResult, drive_sequence_until};
+use task::{Completion, Discard, Failure, Map!, PlanOutput, WriteItem, Pull, StreamOutcome};
+use task::driver::{Pair, PairKind, Plan, DrivePlan, Resolution, Resource, ScopeState!, prepare};
+use task::sequence::{Chain, ReadClock, Sequence!, SequenceOutcome, DriveStage, StageResult, drive_sequence_until};
 
 export host;
 export CollectBytes;
@@ -143,7 +143,7 @@ impl OutputFile! {
     }
 }
 
-instance Sink[OutputFile! -> Buffer!,
+instance WriteItem[OutputFile! -> Buffer!,
     Map![WriteChunk!, (OutputFile!, Buffer!, usize, Completion[()]), (OutputFile!, Buffer!, Completion[()]), ()]] {
     fn write(file: OutputFile!, bytes: Buffer!)
         -> Map![WriteChunk!, (OutputFile!, Buffer!, usize, Completion[()]), (OutputFile!, Buffer!, Completion[()]), ()] {
@@ -214,7 +214,7 @@ instance Discard[FileChunks!] {
     fn discard(chunks: FileChunks!) { chunks.close(); }
 }
 
-instance Stream[FileChunks! ->
+instance Pull[FileChunks! ->
     Map![ReadChunk!, (OpenedFile!, Completion[Buffer!]), (FileChunks!, StreamOutcome[Buffer!]), (u64, u64)]] {
     /// Plans a read of at most 64 KiB and advances only by the bytes read.
     fn next(source: FileChunks!)
@@ -499,7 +499,7 @@ instance Plan[WriteChunk!, Scope! -> (OutputFile!, Buffer!, usize, Completion[()
     }
 }
 
-instance PlanDriver[Scope!] {
+instance DrivePlan[Scope!] {
     fn timer(&mut scope: Scope!, duration: Duration) -> Option[usize] {
         let mut { raw } = scope;
         let id = unsafe kable_scope_add_timer(raw, timer_millis(duration));
@@ -590,12 +590,12 @@ fn with_runner(body: closure[Env](&mut _: Runner!) -> Output) -> Output {
     output
 }
 
-instance Clock[Runner!] {
+instance ReadClock[Runner!] {
     fn now(&mut engine: Runner!) -> Duration { monotonic_now() }
 }
 
 forall Task, Output where Plan[Task, Scope! -> Output].
-instance StageDriver[Task, Runner! -> Output] {
+instance DriveStage[Task, Runner! -> Output] {
     fn drive(task: Task, &mut engine: Runner!, deadline: Option[Duration]) -> StageResult[Output] {
         &mut engine.drive(task, deadline)
     }

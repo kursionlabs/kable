@@ -2,7 +2,7 @@
 use package::{Scope!, kable_scope_add_operation, registered};
 use std::option::Option;
 use std::ptr::is_null;
-use task::continuation::{Child, ContinuationDriver, Handoff};
+use task::continuation::{Child, DriveContinuation, Handoff};
 
 extern "C" fn kable_scope_budget_expired(scope: *u8) -> u8;
 extern "C" fn kable_chain_new(parent: *u8, state: *u8,
@@ -11,7 +11,7 @@ extern "C" fn kable_chain_start(chain: *u8, loop: *u8, done: unsafe fn(*u8) -> (
 extern "C" fn kable_chain_stop(chain: *u8) -> u8;
 extern "C" fn kable_chain_free(chain: *u8) -> ();
 
-instance ContinuationDriver[Scope!] {
+instance DriveContinuation[Scope!] {
     fn child_scope() -> Scope! { Scope!::new() }
 
     fn close_child(scope: Scope!) { scope.close(); }
@@ -23,7 +23,7 @@ instance ContinuationDriver[Scope!] {
     }
 
     unsafe fn register(&mut parent: Scope!, child: Child, handoff: Handoff) -> (*u8, Option[usize]) {
-        let raw = ContinuationDriver[Scope!]::scope_address(&mut parent);
+        let raw = DriveContinuation[Scope!]::scope_address(&mut parent);
         let chain = unsafe kable_chain_new(raw, handoff.context, handoff.advance, child.scope, child.root);
         let id = if is_null(chain) { Option::None }
             else { registered(unsafe kable_scope_add_operation(raw, chain, kable_chain_start, kable_chain_stop)) };

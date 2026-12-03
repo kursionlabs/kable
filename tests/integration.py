@@ -1586,7 +1586,7 @@ path="{ROOT / 'lib/task'}"
 """)
     (package / "lib.kur").write_text("""
 use std::buffer::Buffer!;
-use task::{Discard, PlanOutput, Stream, StreamOutcome};
+use task::{Discard, PlanOutput, Pull, StreamOutcome};
 use tcp::{Action!, Connection!, OperationPlan!};
 
 fn receive(connection: Connection!) -> Action! {

@@ -3,9 +3,9 @@ use std::buffer::Buffer!;
 use std::io::{eprint, print};
 use std::option::{Option, Result};
 use std::time::Duration;
-use task::{Completion, PlanOutput, Sink, Stream, StreamOutcome};
+use task::{Completion, PlanOutput, WriteItem, Pull, StreamOutcome};
 use tcp::{Action!, Connection!, Listener!};
-use thunk::{Discard, Resumable, Step};
+use thunk::{Discard, Resume, Step};
 
 struct Session! { pending: Buffer!, retried: bool }
 
@@ -31,7 +31,7 @@ fn discard_line(pending: Buffer!) {
     eprint(f"Closed session with {length} buffered bytes.\n");
 }
 
-instance Resumable[Session! -> Buffer!, Lines!] {
+instance Resume[Session! -> Buffer!, Lines!] {
     fn resume(session: Session!, bytes: Buffer!) -> Step[Session!, Lines!] {
         let { pending, retried } = session;
         let pending = pending.put(bytes);

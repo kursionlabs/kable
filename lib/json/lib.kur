@@ -20,23 +20,23 @@ struct Object! { members: OwnedVec![Member!] }
 
 /// Converts an owned application value into a JSON value.
 forall T.
-trait Serializable { fn serialize(value: T) -> Json!; }
+trait Serialize { fn serialize(value: T) -> Json!; }
 
 /// Consumes the JSON value on both success and schema mismatch.
 forall T.
-trait Deserializable { fn deserialize(value: Json!) -> Option[T]; }
+trait Deserialize { fn deserialize(value: Json!) -> Option[T]; }
 
-instance Serializable[Json!] { fn serialize(value: Json!) -> Json! { value } }
-instance Serializable[bool] {
+instance Serialize[Json!] { fn serialize(value: Json!) -> Json! { value } }
+instance Serialize[bool] {
     fn serialize(value: bool) -> Json! { if value { Json!::True } else { Json!::False } }
 }
-instance Serializable[usize] { fn serialize(value: usize) -> Json! { Json!::uint(value) } }
-instance Serializable[Text!] { fn serialize(value: Text!) -> Json! { value.value() } }
-instance Serializable[Array!] { fn serialize(value: Array!) -> Json! { value.value() } }
-instance Serializable[Object!] { fn serialize(value: Object!) -> Json! { value.value() } }
+instance Serialize[usize] { fn serialize(value: usize) -> Json! { Json!::uint(value) } }
+instance Serialize[Text!] { fn serialize(value: Text!) -> Json! { value.value() } }
+instance Serialize[Array!] { fn serialize(value: Array!) -> Json! { value.value() } }
+instance Serialize[Object!] { fn serialize(value: Object!) -> Json! { value.value() } }
 
-instance Deserializable[Json!] { fn deserialize(value: Json!) -> Option[Json!] { Option::Some.(value) } }
-instance Deserializable[bool] {
+instance Deserialize[Json!] { fn deserialize(value: Json!) -> Option[Json!] { Option::Some.(value) } }
+instance Deserialize[bool] {
     fn deserialize(value: Json!) -> Option[bool] {
         match value {
             True => return Option::Some.(true),
@@ -50,18 +50,18 @@ instance Deserializable[bool] {
         Option::None
     }
 }
-instance Deserializable[Text!] { fn deserialize(value: Json!) -> Option[Text!] { value.into_string() } }
+instance Deserialize[Text!] { fn deserialize(value: Json!) -> Option[Text!] { value.into_string() } }
 
-forall T where Serializable[T].
+forall T where Serialize[T].
 impl T {
     fn encode(self) -> Buffer! { self.serialize().encode() }
 }
 
 /// Decoder callback for consumers that treat syntax and schema errors alike.
-forall T where Deserializable[T].
+forall T where Deserialize[T].
 fn decode_as(bytes: Buffer!) -> Option[T] {
     let value = decode(bytes).ok()?;
-    Deserializable[T]::deserialize(value)
+    Deserialize[T]::deserialize(value)
 }
 
 impl Number! {
@@ -85,7 +85,7 @@ impl Text! {
 impl Array! {
     fn new() -> Array! { Array!.{ items: OwnedVec!::new[Json!]() } }
     fn into_items(self) -> OwnedVec![Json!] { self.items }
-    forall T where Serializable[T].
+    forall T where Serialize[T].
     fn push(&mut self, value: T) { &mut self.items.push(value.serialize()); }
     fn value(self) -> Json! { Json!::Array.(self) }
 }
@@ -93,7 +93,7 @@ impl Array! {
 impl Object! {
     fn new() -> Object! { Object!.{ members: OwnedVec!::new[Member!]() } }
     fn into_members(self) -> OwnedVec![Member!] { self.members }
-    forall T where Serializable[T].
+    forall T where Serialize[T].
     fn field(self, name: Str['static], value: T) -> Object! {
         let mut obj = self;
         let mut key = Text!.{ bytes: Buffer!::new().put(name) };

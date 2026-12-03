@@ -11,7 +11,7 @@ export discard_owned;
 export driver;
 export continuation;
 export sequence;
-use package::driver::{Pair, PairKind, Plan, PlanDriver, Resolution};
+use package::driver::{Pair, PairKind, Plan, DrivePlan, Resolution};
 
 /// The outcome a plan exposes independently of where it runs.
 forall Task -> Output.
@@ -97,14 +97,14 @@ impl StreamOutcome[T] {
 /// A source that builds a one-shot plan for its next item.
 /// The plan returns (Source, StreamOutcome[Item]) after joining.
 forall Source -> Next.
-trait Stream {
+trait Pull {
     fn next(source: Source) -> Next;
 }
 
 forall Source, Item, Output, Env.
 struct MappedStream! { source: Source, transform: closure[Env](Item) -> Output }
 
-forall Source, Next, Item where Stream[Source -> Next], PlanOutput[Next -> (Source, StreamOutcome[Item])].
+forall Source, Next, Item where Pull[Source -> Next], PlanOutput[Next -> (Source, StreamOutcome[Item])].
 impl Source {
     /// Applies the transform to each owned item as it is pulled.
     /// The stream keeps its transform for later pulls, so captures must be copyable.
@@ -122,9 +122,9 @@ instance Discard[MappedStream![Source, Item, Output, Env]] {
     }
 }
 
-forall Source, Next, Item, Output, Env where Copy[Env], Stream[Source -> Next],
+forall Source, Next, Item, Output, Env where Copy[Env], Pull[Source -> Next],
     PlanOutput[Next -> (Source, StreamOutcome[Item])].
-instance Stream[MappedStream![Source, Item, Output, Env] -> Map![Next, (Source, StreamOutcome[Item]),
+instance Pull[MappedStream![Source, Item, Output, Env] -> Map![Next, (Source, StreamOutcome[Item]),
     (MappedStream![Source, Item, Output, Env], StreamOutcome[Output]), (closure[Env](Item) -> Output,)]] {
     fn next(stream: MappedStream![Source, Item, Output, Env]) -> Map![Next, (Source, StreamOutcome[Item]),
         (MappedStream![Source, Item, Output, Env], StreamOutcome[Output]), (closure[Env](Item) -> Output,)] {
@@ -143,7 +143,7 @@ instance Stream[MappedStream![Source, Item, Output, Env] -> Map![Next, (Source, 
     }
 }
 
-forall Source, Next, Item where Stream[Source -> Next],
+forall Source, Next, Item where Pull[Source -> Next],
     PlanOutput[Next -> (Source, StreamOutcome[Item])], Discard[Item].
 impl Source {
     /// Reads under a local deadline and returns the source after both plans join.
@@ -168,16 +168,16 @@ impl Source {
 /// The joined plan returns (Writer, Item, Completion[()]) on every path.
 /// Ready means the writer accepted the whole item.
 forall Writer -> Item, Write.
-trait Sink {
+trait WriteItem {
     fn write(writer: Writer, item: Item) -> Write;
 }
 
-forall Writer, Item, Write where Sink[Writer -> Item, Write],
+forall Writer, Item, Write where WriteItem[Writer -> Item, Write],
     PlanOutput[Write -> (Writer, Item, Completion[()])], Discard[Item].
 impl Writer {
     /// Plans a write that discards the item after join on every outcome.
     fn send(self, item: Item) -> Map![Write, (Writer, Item, Completion[()]), (Writer, Completion[()]), ()] {
-        Sink[Writer -> Item, Write]::write(self, item).map(|result| {
+        WriteItem[Writer -> Item, Write]::write(self, item).map(|result| {
             let (writer, item, completion) = result;
             item.discard();
             (writer, completion)
@@ -187,7 +187,7 @@ impl Writer {
     /// Sends under a local deadline, returning the writer and one completion after join.
     fn send_within(self, item: Item, duration: Duration) -> Map![PairPlan![Sleep!, Write, Side],
         (Completion[()], (Writer, Item, Completion[()]), Completion[Side]), (Writer, Completion[()]), ()] {
-        deadline::race(Sink[Writer -> Item, Write]::write(self, item), duration).map(|result| {
+        deadline::race(WriteItem[Writer -> Item, Write]::write(self, item), duration).map(|result| {
             let ((writer, item, completion), status) = deadline::resolve(result);
             item.discard();
             (writer, deadline::finish(completion, status))
@@ -203,8 +203,8 @@ exposed enum TransferStep {
     End(Writer, Completion[()]),
 }
 
-forall Source, Next, Item, Writer, Write where Stream[Source -> Next],
-    PlanOutput[Next -> (Source, StreamOutcome[Item])], Sink[Writer -> Item, Write],
+forall Source, Next, Item, Writer, Write where Pull[Source -> Next],
+    PlanOutput[Next -> (Source, StreamOutcome[Item])], WriteItem[Writer -> Item, Write],
     PlanOutput[Write -> (Writer, Item, Completion[()])], Discard[Item].
 impl Source {
     /// Reads once and returns the source with a send plan or the end of input.
@@ -275,30 +275,30 @@ instance PlanOutput[Sleep! -> Completion[()]] {}
 forall First, Second, A, B, Status where PlanOutput[First -> A], PlanOutput[Second -> B].
 instance PlanOutput[PairPlan![First, Second, Status] -> (A, B, Completion[Status])] {}
 
-forall Driver where PlanDriver[Driver].
+forall Driver where DrivePlan[Driver].
 instance Plan[Sleep!, Driver -> Completion[()]] {
     fn stage(&mut task: Sleep!, &mut scope: Driver) -> Option[usize] {
         let mut { duration, id } = task;
-        let id = PlanDriver[Driver]::timer(&mut scope, duration);
+        let id = DrivePlan[Driver]::timer(&mut scope, duration);
         task = Sleep!.{ duration, id };
         id
     }
 
     fn collect(task: Sleep!, &mut scope: Driver) -> Completion[()] {
         let mut { duration, id } = task;
-        PlanDriver[Driver]::result(&mut scope, id).completion()
+        DrivePlan[Driver]::result(&mut scope, id).completion()
     }
 }
 
-forall First, Second, A, B, Driver where PlanDriver[Driver], Plan[First, Driver -> A], Plan[Second, Driver -> B].
+forall First, Second, A, B, Driver where DrivePlan[Driver], Plan[First, Driver -> A], Plan[Second, Driver -> B].
 fn stage_pair(&mut first: First, &mut second: Second, &mut scope: Driver, kind: PairKind) -> Option[usize] {
     let a = Plan[First, Driver -> A]::stage(&mut first, &mut scope);
     let b = Plan[Second, Driver -> B]::stage(&mut second, &mut scope);
-    PlanDriver[Driver]::pair(&mut scope, Pair.{ kind, first: a?, second: b? })
+    DrivePlan[Driver]::pair(&mut scope, Pair.{ kind, first: a?, second: b? })
 }
 
 forall First, Second, A, B, Status, Driver
-    where PlanDriver[Driver], Plan[First, Driver -> A], Plan[Second, Driver -> B].
+    where DrivePlan[Driver], Plan[First, Driver -> A], Plan[Second, Driver -> B].
 instance Plan[PairPlan![First, Second, Status], Driver -> (A, B, Completion[Status])] {
     fn stage(&mut task: PairPlan![First, Second, Status], &mut scope: Driver) -> Option[usize] {
         let mut { first, second, kind, resolve, id } = task;
@@ -311,7 +311,7 @@ instance Plan[PairPlan![First, Second, Status], Driver -> (A, B, Completion[Stat
         let mut { first, second, kind, resolve, id } = task;
         let a = Plan[First, Driver -> A]::collect(first, &mut scope);
         let b = Plan[Second, Driver -> B]::collect(second, &mut scope);
-        let result = PlanDriver[Driver]::result(&mut scope, id);
+        let result = DrivePlan[Driver]::result(&mut scope, id);
         (a, b, resolve(result))
     }
 }

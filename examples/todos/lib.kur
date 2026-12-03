@@ -2,11 +2,11 @@
 use http::{Request!, Response!};
 use std::parse::parse_usize;
 use std::collections::vec::OwnedVec!;
-use json::{Array!, Json!, Object!, Text!, Serializable, Deserializable, decode_as};
+use json::{Array!, Json!, Object!, Text!, Serialize, Deserialize, decode_as};
 use std::io::{eprint, print};
 use std::option::{Option, Result};
 use task::Discard;
-use web::{App!, AppAction!, JsonBody};
+use web::{App!, AppAction!, TakeBody};
 
 struct Todos! { items: OwnedVec![Todo!] }
 
@@ -28,16 +28,16 @@ instance Dispose[Todo! -> ()] {
     fn dispose(todo: Todo!) { todo.title.destroy(); }
 }
 
-instance Deserializable[Change] {
+instance Deserialize[Change] {
     fn deserialize(doc: Json!) -> Option[Change] {
-        let done = Deserializable[bool]::deserialize(doc.take_field("done")?)?;
+        let done = Deserialize[bool]::deserialize(doc.take_field("done")?)?;
         Option::Some.(Change.{ done })
     }
 }
 
 instance Discard[Change] { fn discard(change: Change) {} }
 
-instance Deserializable[NewTodo!] {
+instance Deserialize[NewTodo!] {
     fn deserialize(doc: Json!) -> Option[NewTodo!] {
         let mut title = doc.take_field("title")?.into_string()?;
         if &mut title.len() == 0 { title.destroy(); return Option::None; }
@@ -49,7 +49,7 @@ instance Discard[NewTodo!] {
     fn discard(todo: NewTodo!) { todo.title.destroy(); }
 }
 
-instance Serializable[Todo!] {
+instance Serialize[Todo!] {
     fn serialize(todo: Todo!) -> Json! {
         let { id, title, done } = todo;
         Object!::new().field("id", id).field("title", title).field("done", done).value()

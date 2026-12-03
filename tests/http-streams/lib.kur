@@ -9,7 +9,7 @@ use std::io::{eprint, print};
 use std::option::Option;
 use std::process::trap;
 use std::time::Duration;
-use task::{Completion, Discard, Map!, PlanOutput, Sleep!, Stream, StreamOutcome, sleep};
+use task::{Completion, Discard, Map!, PlanOutput, Sleep!, Pull, StreamOutcome, sleep};
 use task::continuation::ChainPlan!;
 
 struct Memory! { remaining: u8, may_pull: bool, report_discard: bool }
@@ -21,7 +21,7 @@ instance Discard[Memory!] {
     }
 }
 
-instance Stream[Memory! -> Map![Sleep!, Completion[()], (Memory!, StreamOutcome[Buffer!]), (u8, bool, bool)]] {
+instance Pull[Memory! -> Map![Sleep!, Completion[()], (Memory!, StreamOutcome[Buffer!]), (u8, bool, bool)]] {
     fn next(memory: Memory!) -> Map![Sleep!, Completion[()], (Memory!, StreamOutcome[Buffer!]), (u8, bool, bool)] {
         let { remaining, may_pull, report_discard } = memory;
         if !may_pull { trap(); }
