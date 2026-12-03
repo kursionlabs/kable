@@ -7,7 +7,7 @@ use http::{Body!, Method, Request!, RequestHead, Response!, ResponseBody!, Respo
 use package::{body, response_stream, static_files};
 use std::heap::HeapAllocator;
 use std::buffer::Buffer!;
-use std::cap::Exclusive!;
+use std::cap::Tag!;
 use std::mem::{alloca, sizeof};
 use std::option::{Option, Result};
 use std::ptr::is_null;
@@ -190,7 +190,7 @@ unsafe fn apply(client: *u8, action: Action!, head: bool, http10: bool) -> i32 {
 
 unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connect: u8,
     expect: u8, content_length: u64, body_limit: u64, bytes: *u8, len: usize, target_len: usize) -> u16 {
-    let mut exists 'k. (brand, access) = Exclusive!::fresh();
+    let exists 'k. (brand, access) = Tag!::fresh();
     // The parser lends these bytes until the callback returns.
     let mut bytes = if len == 0 { Str::empty(&access) }
         else { unsafe Str::from_raw_parts_branded(bytes, len, brand) };
