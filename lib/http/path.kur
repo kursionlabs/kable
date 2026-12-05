@@ -3,12 +3,35 @@ use std::array::Array!;
 use std::buffer::Buffer!;
 use std::collections::vec::OwnedVec!;
 use std::option::Option;
+use std::parse::{Parse, Scan};
 use std::cap::Read;
 use std::str::Str;
 
 struct Segment { start: usize, length: usize }
 struct Capture { name: Str['static], segment: Segment }
 enum Captures! { Empty, One(Capture), Many(OwnedVec![Capture]) }
+
+// Scan a path segment in its shared byte lend.
+struct SegmentCursor { position: usize, length: usize }
+
+instance Scan[SegmentCursor, Array![u8]] {
+    fn peek_at(&bytes: Array![u8], &cursor: SegmentCursor, offset: usize) -> Option[u8] {
+        if offset >= cursor.length - cursor.position { return Option::None; }
+        &bytes.get(cursor.position + offset)
+    }
+
+    fn advance(&mut cursor: SegmentCursor, count: usize) {
+        let remaining = cursor.length - cursor.position;
+        cursor.position = cursor.position + (if count < remaining { count } else { remaining });
+    }
+}
+
+/// Parses an entire captured path segment as an unsigned integer.
+fn parse_usize(&bytes: Array![u8]) -> Option[usize] {
+    let mut cursor = SegmentCursor.{ position: 0, length: &bytes.len() };
+    let value = Parse[usize, SegmentCursor, Array![u8]]::parse(&bytes, &mut cursor).ok()?;
+    if cursor.position == cursor.length { Option::Some.(value) } else { Option::None }
+}
 
 impl Segment {
     forall T, Env where Copy[Env].

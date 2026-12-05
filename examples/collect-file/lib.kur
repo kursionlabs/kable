@@ -3,7 +3,7 @@ use std::fmt::Write;
 use async::{CollectBytes, open_file, run, run_with_deadline};
 use std::io::{eprint, stderr, stdout};
 use std::option::Option;
-use std::parse::{parse_usize, parse_u64};
+use std::parse::parse_all;
 use std::process::Args;
 use std::time::Duration;
 
@@ -14,11 +14,11 @@ fn usage() -> i32 {
 
 fn main(args: Args) -> i32 {
     if args.len() < 3 || args.len() > 4 { return usage(); }
-    let limit = match args.bytes(2).unwrap().view(&(), |&bytes| parse_usize(&bytes)) {
+    let limit = match parse_all(&(), args.bytes(2).unwrap()).ok() {
         Some(limit) => limit, None => return usage(),
     };
     let deadline = match args.bytes(3) {
-        Some(arg) => match arg.view(&(), |&bytes| parse_u64(&bytes)) {
+        Some(arg) => match parse_all(&(), arg).ok() {
             Some(ms) => Option::Some.(Duration::from_millis(ms)), None => return usage(),
         },
         None => Option::None,

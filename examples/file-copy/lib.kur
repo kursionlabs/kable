@@ -1,7 +1,7 @@
 use async::{FileChunks!, OutputFile!, Runner!, create_file, open_file, with_runner};
 use std::io::{eprint, stderr};
 use std::option::{Option, Result};
-use std::parse::parse_u64;
+use std::parse::parse_all;
 use std::process::Args;
 use std::str::Str;
 use std::time::Duration;
@@ -85,7 +85,7 @@ fn main(args: Args) -> i32 {
     let destination = args.bytes(2).unwrap();
     let deadline = match args.bytes(3) {
         None => Option::None,
-        Some(value) => match value.view(&(), |&bytes| parse_u64(&bytes)) {
+        Some(value) => match parse_all(&(), value).ok() {
             Some(ms) => Option::Some.(Duration::from_millis(ms)),
             None => return usage(),
         },

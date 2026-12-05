@@ -1,7 +1,7 @@
 use server::{Server!, static_files};
 use std::io::{eprint, stderr, stdout};
 use std::option::{Option, Result};
-use std::parse::parse_u64;
+use std::parse::parse_all;
 use std::process::Args;
 
 extern "C" fn uv_chdir(path: *u8) -> i32;
@@ -13,14 +13,11 @@ fn usage() -> i32 {
 
 fn main(args: Args) -> i32 {
     if args.len() < 2 || args.len() > 3 { return usage(); }
-    let port = match args.bytes(2) {
+    let port: u16 = match args.bytes(2) {
         None => 8080,
         Some(bytes) => {
-            match bytes.view(&(), |&bytes| parse_u64(&bytes)) {
-                Some(port) => {
-                    if port > 65535 { return usage(); }
-                    port as u16
-                },
+            match parse_all(&(), bytes).ok() {
+                Some(port) => port,
                 None => return usage(),
             }
         },

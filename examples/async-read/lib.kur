@@ -3,7 +3,7 @@ use async::{read_file, run_with_deadline};
 use std::buffer::Buffer!;
 use std::io::{eprint, stderr, stdout};
 use std::option::Option;
-use std::parse::parse_u64;
+use std::parse::parse_all;
 use std::process::Args;
 use std::time::Duration;
 use task::{Completion, Discard, join};
@@ -47,7 +47,7 @@ fn main(args: Args) -> i32 {
         None => return usage(),
     };
     let deadline = match args.bytes(3usize) {
-        Some(value) => match value.view(&(), |&bytes| parse_u64(&bytes)) {
+        Some(value) => match parse_all(&(), value).ok() {
             Some(ms) => Duration::from_millis(ms),
             None => return usage(),
         },

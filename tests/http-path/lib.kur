@@ -1,6 +1,6 @@
 //! Captures stay attached to one route match and can be read in any order.
 use http::{Body!, Method, Request!};
-use std::parse::parse_usize;
+use http::path::parse_usize;
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Option;
