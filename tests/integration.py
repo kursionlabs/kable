@@ -818,16 +818,6 @@ def build_file_gate(directory):
     return library
 
 
-def check_dependent_handoff(directory):
-    fixture = directory / "dependent-handoff"
-    fixture.mkdir()
-    (fixture / "example.txt").write_bytes(b"prefix")
-    (fixture / "footer.txt").write_bytes(b"footer")
-    binary = build("tests/dependent-task", directory / "dependent-task")
-    result = subprocess.run([binary], cwd=fixture, capture_output=True, timeout=5, check=True)
-    assert result.stderr == b"Discarded the joined prefix.\n", result
-
-
 def assert_received(client, data):
     received = bytearray()
     while len(received) < len(data):
@@ -1119,7 +1109,6 @@ def main():
             subprocess.run([thunk], check=True, timeout=5)
             check_thunk_message(build("examples/thunk-message", Path(directory) / "thunk-message"))
             check_timer_engines(Path(directory))
-            check_dependent_handoff(Path(directory))
             async_read = build("examples/async-read", Path(directory) / "async-read")
             collect_file = build("examples/collect-file", Path(directory) / "collect-file")
             check_file_collection(collect_file, Path(directory))
@@ -1254,16 +1243,15 @@ def check_timer_engines(directory):
     check(build("tests/task-scope", directory / "task-scope"))
     check(build("tests/task-collection", directory / "task-collection"))
     check(build_virtual("tests/task-collection", directory))
-    check(build("tests/hosted-plan", directory / "hosted-plan"))
     check(build("tests/virtual-clock", directory / "virtual-clock"))
     check_virtual_file_rejected(directory)
     print("Kable task driver contract checks passed")
 
-    for name in ("timer-race", "task-chain"):
+    for name in ("timer-race",):
         package = f"examples/{name}"
         check(build(package, directory / name))
         check(build_virtual(package, directory))
-    print("Kable timer and sequence examples passed on both drivers")
+    print("Kable timer examples passed on both drivers")
 
 
 if __name__ == "__main__":

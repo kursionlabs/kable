@@ -1,20 +1,80 @@
+//! Prints a file read within a byte limit and an optional time budget, one chunk at a time.
 use std::fmt::Write;
-//! Prints file chunks collected within a byte limit and an optional time budget.
-use async::{CollectBytes, open_file, run, run_with_deadline};
+use async::{FileChunks!, Runner!, open_file, with_runner};
+use std::buffer::Buffer!;
 use std::io::{eprint, stderr, stdout};
 use std::option::Option;
 use std::parse::parse_all;
 use std::process::Args;
+use std::str::Str;
 use std::time::Duration;
+use task::{Discard, Pull, StreamOutcome};
+
+const READING: u8 = 0;
+const DONE: u8 = 1;
+const OVER_LIMIT: u8 = 2;
+const EXPIRED: u8 = 3;
+const FAILED: u8 = 4;
 
 fn usage() -> i32 {
     eprint("usage: collect-file PATH BYTE_LIMIT [DEADLINE_MS]\n");
     2
 }
 
+/// Reads chunks until the end, collecting at most `limit` bytes. Cancellation and the
+/// budget both arrive as the read's outcome, so the loop needs no clock of its own.
+fn collect(&mut runner: Runner!, source: FileChunks!, limit: usize) -> (u8, Buffer!) {
+    let mut source = source;
+    let mut bytes = Buffer!::new();
+    let mut state = READING;
+    while state == READING {
+        let (next, outcome) = &mut runner.run(source.next());
+        source = next;
+        match outcome {
+            Item(chunk) => {
+                if &bytes.len() + &chunk.len() > limit {
+                    chunk.dispose();
+                    state = OVER_LIMIT;
+                } else {
+                    bytes = bytes.put(chunk);
+                }
+            },
+            Eof => { state = DONE; },
+            TimedOut | Cancelled => { state = EXPIRED; },
+            Failed(failure) => {
+                f"collect-file: {failure}\n".write(stderr()).dispose();
+                state = FAILED;
+            },
+        }
+    }
+    source.discard();
+    (state, bytes)
+}
+
+fn read(&mut runner: Runner!, path: Str['static], limit: usize, deadline: Option[Duration]) -> i32 {
+    let mut file = match &mut runner.run(open_file(&(), path)) {
+        Ready(file) => file,
+        Failed(failure) => { f"collect-file: {failure}\n".write(stderr()).dispose(); return 1; },
+        _ => return 1,
+    };
+    let size = &mut file.len();
+    let source = file.chunks(0, size);
+    let (state, bytes) = match deadline {
+        Some(duration) => &mut runner.within(duration, |&mut lane| collect(&mut lane, source, limit)),
+        None => collect(&mut runner, source, limit),
+    };
+    if state == DONE {
+        return if stdout().put(bytes).dispose().is_ok() { 0 } else { 1 };
+    }
+    bytes.dispose();
+    if state == OVER_LIMIT { f"collect-file: exceeds {limit} bytes\n".write(stderr()).dispose(); }
+    if state == EXPIRED { eprint("collect-file: deadline expired\n"); }
+    1
+}
+
 fn main(args: Args) -> i32 {
     if args.len() < 3 || args.len() > 4 { return usage(); }
-    let limit = match parse_all(&(), args.bytes(2).unwrap()).ok() {
+    let limit: usize = match parse_all(&(), args.bytes(2).unwrap()).ok() {
         Some(limit) => limit, None => return usage(),
     };
     let deadline = match args.bytes(3) {
@@ -23,23 +83,6 @@ fn main(args: Args) -> i32 {
         },
         None => Option::None,
     };
-    let mut file = match run(open_file(&(), args.bytes(1).unwrap())) {
-        Ready(file) => file,
-        Failed(failure) => { f"collect-file: {failure}\n".write(stderr()).dispose(); return 1; },
-        _ => return 1,
-    };
-    let size = &mut file.len();
-    let plan = file.chunks(0, size).collect(limit);
-    let outcome = match deadline {
-        Some(duration) => run_with_deadline(plan, duration),
-        None => run(plan),
-    };
-    match outcome {
-        Ready(bytes) => if stdout().put(bytes).dispose().is_ok() { 0 } else { 1 },
-        Cancelled | TimedOut => { eprint("collect-file: deadline expired\n"); 1 },
-        Failed(failure) => match failure {
-            LimitExceeded => { f"collect-file: exceeds {limit} bytes\n".write(stderr()).dispose(); 1 },
-            _ => { f"collect-file: {failure}\n".write(stderr()).dispose(); 1 },
-        },
-    }
+    let path = args.bytes(1).unwrap();
+    with_runner(|&mut runner| read(&mut runner, path, limit, deadline))
 }

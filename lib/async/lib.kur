@@ -1,7 +1,6 @@
 //! Structured waits, joins, and bounded file operations on libuv.
-use package::{and_then, host, lock, operation};
+use package::{lock, operation};
 use package::operation::OperationPlan!;
-use package::stream_collect::CollectBytes;
 use package::file_request::{
     FileRequest!, collect_chunk_count, collect_descriptor, collect_read, kable_file_chunk, kable_file_new,
     kable_file_write_chunk,
@@ -16,11 +15,8 @@ use std::cap::Read;
 use std::str::Str;
 use std::time::Duration;
 use task::{Completion, Discard, Failure, Map!, PlanOutput, WriteItem, Pull, StreamOutcome};
-use task::driver::{Pair, PairKind, Plan, DrivePlan, Resolution, Resource, ScopeState!, prepare};
-use task::sequence::{Chain, ReadClock, Sequence!, SequenceOutcome, DriveStage, StageResult, drive_sequence_until};
+use task::driver::{Pair, PairKind, Plan, DrivePlan, Resolution, Resource, ScopeState!, StageResult, prepare};
 
-export host;
-export CollectBytes;
 export lock;
 export OperationPlan!;
 
@@ -35,7 +31,6 @@ extern "C" fn kable_scope_add_operation(scope: *u8, context: *u8,
     start: unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32,
     stop: unsafe fn(*u8) -> u8) -> usize;
 extern "C" fn kable_scope_fail_allocation(scope: *u8) -> ();
-extern "C" fn kable_scope_require_host(scope: *u8, key: u64) -> *u8;
 extern "C" fn kable_scope_run(scope: *u8, root: usize, end_ms: u64, timed: u8) -> u8;
 extern "C" fn kable_runner_new() -> *u8;
 extern "C" fn kable_runner_run(loop: *u8, scope: *u8, root: usize, end_ms: u64, timed: u8) -> u8;
@@ -273,10 +268,6 @@ fn monotonic_now() -> Duration { Duration::from_millis(unsafe kable_now_millis()
 
 fn deadline_after(budget: Duration) -> Duration { monotonic_now().add(budget) }
 
-fn sequence_deadline(budget: Option[Duration]) -> Option[Duration] {
-    budget.map(|duration| deadline_after(duration))
-}
-
 // Scalar encoding used by the native scope adapter.
 const CANCELLED: i32 = 0i32;
 const COMPLETED: i32 = 1i32;
@@ -364,14 +355,6 @@ impl Scope! {
         let raw = unsafe kable_scope_new(policy, add_leaf, add_pair, scope_event);
         if is_null(raw) { unsafe scope_event(policy, 8u8, 0usize); }
         Scope!.{ raw }
-    }
-
-    /// Registers the required host and lends the native scope through collection.
-    unsafe fn require_host(&mut self, key: u64) -> *u8 {
-        let mut { raw } = self;
-        let mut scope = unsafe kable_scope_require_host(raw, key);
-        self = Scope!.{ raw };
-        scope
     }
 
     /// The context lives through collection. Start schedules an asynchronous
@@ -754,12 +737,6 @@ impl Runner! {
         output
     }
 
-    /// Runs a sequence on this loop with one optional budget for all stages.
-    forall Stages, Output where Chain[Stages, Runner! -> Output].
-    fn run_sequence(&mut self, plan: Sequence![Stages, Output], budget: Option[Duration]) -> SequenceOutcome[Output] {
-        drive_sequence_until(plan, &mut self, sequence_deadline(budget))
-    }
-
     forall Task, Output where Plan[Task, Scope! -> Output].
     fn drive(&mut self, task: Task, deadline: Option[Duration]) -> StageResult[Output] {
         let mut { loop } = self;
@@ -778,25 +755,3 @@ fn with_runner(body: closure[Env](&mut _: Runner!) -> Output) -> Output {
     unsafe kable_runner_free(loop);
     output
 }
-
-instance ReadClock[Runner!] {
-    fn now(&mut engine: Runner!) -> Duration { monotonic_now() }
-}
-
-forall Task, Output where Plan[Task, Scope! -> Output].
-instance DriveStage[Task, Runner! -> Output] {
-    fn drive(task: Task, &mut engine: Runner!, deadline: Option[Duration]) -> StageResult[Output] {
-        &mut engine.drive(task, deadline)
-    }
-}
-
-/// Runs a sequence with an optional shared time budget that includes loop setup.
-forall Stages, Output where Chain[Stages, Runner! -> Output].
-fn run_sequence(plan: Sequence![Stages, Output], budget: Option[Duration]) -> SequenceOutcome[Output] {
-    let deadline = sequence_deadline(budget);
-    with_runner(|&mut runner| drive_sequence_until(plan, &mut runner, deadline))
-}
-
-forall T.
-/// A named completion plan bound to the libuv driver.
-type Task! = task::continuation::ChainPlan![Completion[T], Scope!];

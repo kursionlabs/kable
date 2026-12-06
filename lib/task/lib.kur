@@ -2,15 +2,13 @@
 use std::fmt::{Format, Write};
 use std::option::Option;
 use std::time::Duration;
-use package::{continuation, deadline, driver, sequence};
+use package::{deadline, driver};
 use package::cleanup::{Discard, discard, discard_owned};
 export deadline::status as deadline_status;
 export Discard;
 export discard;
 export discard_owned;
 export driver;
-export continuation;
-export sequence;
 use package::driver::{Pair, PairKind, Plan, DrivePlan, Resolution};
 
 /// The outcome a plan exposes independently of where it runs.

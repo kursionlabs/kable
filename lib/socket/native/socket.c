@@ -4,7 +4,7 @@
  * it runs and leaves nothing active once it retires, so a joined plan can
  * always be collected. Cancelling a read or an accept retires at once. A write
  * cannot be taken back from libuv, so cancelling one closes the socket and
- * waits for the write's own callback, as the hosted TCP transport does. */
+ * waits for the write's own callback. */
 #include <arpa/inet.h>
 #include <stdint.h>
 #include <stdlib.h>

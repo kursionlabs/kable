@@ -203,8 +203,7 @@ a cleanup function.
 
 `thunk::defer(state, evaluate, cleanup)` stores a one-shot call that takes
 input on `resume(input)`. For an abandoned call, `discard_with(context)`
-passes the state and context to cleanup. Task sequences use the context to
-return any prior result to the skipped handoff's cleanup callback.
+passes the state and context to cleanup.
 
 Import `thunk::Resume` to call `resume(input)`. Each resume consumes the
 current state and returns `Step::Done(output)` or `Step::Suspended(next)`.
@@ -244,16 +243,16 @@ virtual clock builds and links without libuv. The integration suite builds
 the same timer program against both drivers and compares its outcomes.
 
 Import plans, combinators, and outcome types from `task`. For standalone
-execution, import `run`, `run_with_deadline`, or `run_sequence` from the
-runner. TCP and HTTP handlers submit plans through their listener.
+execution, import `run` or `run_with_deadline`. Inside a task, wait for a
+plan with `runner.run(plan)` and bound a group of waits with `runner.within(...)`.
 
-Timers, deadlines, and sequence budgets take `std::time::Duration`.
+Timers and deadlines take `std::time::Duration`.
 The libuv runner uses a millisecond clock. It rounds positive timer
 durations up to whole milliseconds and preserves zero. The virtual clock
 advances in nanoseconds.
 
 `PlanOutput[Task -> Output]` determines the outcome type from the plan alone
-for adapters such as `.map` and `.within`. The runners and `prepare_hosted`
+for adapters such as `.map` and `.within`. The runners
 use `Plan[Task, Driver -> Output]` to determine the outcome on their selected
 driver. A file plan has a known outcome even when the selected driver cannot
 execute file reads.
@@ -312,12 +311,16 @@ nested waits.
 `plan.map(transform)` converts the plan's joined outcome. Its closure can
 capture owned state and runs once, including on cancellation or failure.
 
-`plan.and_then(next)` builds a `ChainPlan![Completion[Output], Scope!]`
-from two plans that return `Completion` values. It composes with `run`,
-`join`, and `.within` on libuv and the virtual clock. Give the resulting
-plan a type annotation to select its driver. For a libuv completion chain,
-`async::Task![T]` names `ChainPlan![Completion[T], Scope!]`. A libuv chain can use a
-request body if its first child registers the connection host during staging.
+To run one plan after another, wait for each in turn:
+
+```kursal
+let first = &mut runner.run(read_file(&(), "a.txt", limit));
+let second = &mut runner.run(read_file(&(), "b.txt", limit));
+```
+
+Each wait is a line of code, so the second read can depend on the first by
+ordinary control flow, and an early `return` ends the task. `completion.and_then(next)`
+chains `Completion` values when no wait is needed in between.
 
 For plans producing `Completion[T]`, `plan.within(duration)` returns the
 same completion type. If the local timer wins, it discards any late value
@@ -357,88 +360,26 @@ The virtual clock is a reference driver for timer plans. It uses the same
    from unstarted to active to retired once.
 3. Check `joined()` after the root resolves or a resource retires. Once
    `run` returns, `.drive(...)` collects the owned outcome and closes the
-   scope. Hosted drivers can use `&prepared.with_scope(...)` to access the
-   scope and root, then call `prepared.collect(close)` after the scope joins
-   or when staging or submission fails.
+   scope.
 
-An engine that supports sequences also implements `ReadClock` and
-`DriveStage`. Pass an optional absolute deadline in the engine's clock to
-`drive_sequence_until`. Each stage uses that deadline and reports parent
-deadline expiry alongside its joined output. [Driver interfaces](lib/task/driver.kur) · [Sequence interfaces](lib/task/sequence.kur)
+[Driver interfaces](lib/task/driver.kur)
 
-### Pull-based streams
-
-Import `task::Pull` to call `source.next()`. It moves the source into a
-one-shot plan. After the plan joins it returns the source alongside
-`StreamOutcome[Item]`. `Item(value)` transfers ownership of the item, and
-`Eof` marks the end of input. `TimedOut`, `Cancelled` and `Failed(failure)`
-report how the pull stopped. The caller decides when to request another item.
-File chunks and TCP connections both use this interface. TCP EOF ends the read
-side and the returned connection can still write. A file stream's `remaining()`
-reports any requested bytes left unread at EOF.
-
-`source.map_items(transform)` passes each owned item to the transform as it
-is pulled. It forwards EOF, timeout, cancellation, and failure. The HTTP
-stream test fixture uses it to uppercase relay data one chunk at a time.
-
-`source.next_within(duration)` races a read against a local timer. It returns
-the source and a `StreamOutcome` after both plans join. The item type's
-`Discard` instance releases any item from an interrupted read.
-
-### Sequential writes
-
-Import `task::WriteItem` to call `writer.write(bytes)` on an output file or a TCP
-connection. The plan owns both values until it joins and returns
-`(writer, bytes, status)`. A `Completion::Ready` status means the writer
-accepted the full buffer. The caller can release or reuse the buffer on
-every path.
-
-`writer.send(item)` uses the item's `Discard` instance after join on every
-outcome and returns `(writer, status)`. File output advances its position by
-the bytes written, including during a partial write.
-`writer.send_within(item, duration)` uses the same result shape and reports
 `Completion::TimedOut` if its local timer wins. Enclosing cancellation still
 reports `Completion::Cancelled`.
 
-### Standalone sequencing
+### Sequential steps
 
-Import `task::PlanOutput` to start a chain with `first.then(resume)` in the style
-of Kursal’s iterator chaining. The previous plan determines the closure’s
-input type. The closure consumes the previous outcome
-and returns `Some(next)` to start another stage or `None` to stop. Both
-the closure captures and the previous outcome must be copyable because
-the handoff can be skipped.
-
-Use `.then_owned(state, resume)` for a handoff with owned values that
-implement `Discard`. The closure takes ownership of the state and the
-outcome after the previous stage joins. If the handoff is skipped, it
-discards the state and any available prior outcome. Use
-`.then_owned_with(state, resume, cancel)` to supply a cleanup function that
-receives the state and an optional outcome. The `resume` closure’s captures
-must be copyable.
-
-`chain.into_plan()` lets `run` and `run_with_deadline` drive the sequence on
-either engine. It preserves `Stopped` and the cleanup for skipped handoffs.
-`run_sequence(chain, budget)` also drives a standalone chain on either engine.
-Inside a libuv `with_runner` callback, `&runner.run_sequence(chain, budget)`
-drives the chain on the same loop as other runs in the callback.
-The budget is an `Option[Duration]` that applies to the whole chain and starts
-when `run_sequence` is called. A standalone libuv run includes loop setup.
-For a single plan, use `run` or `run_with_deadline`.
-Match the sequence result using `task::sequence::SequenceOutcome`.
-
-- `Finished(output)` returns the final stage's joined output, including any
-  cancellation or failure reported by that stage.
-- `Stopped` means a continuation returned `None`.
-- `Cancelled` means the shared deadline prevented a handoff. Each skipped
-  handoff releases its owned state through `Discard` or its cleanup function.
-
-A stage's local `.within()` timeout is part of the output passed to the next
-continuation while the shared budget remains.
+A task runs its steps as ordinary code on `&mut runner`. `runner.run(plan)` waits
+for one plan, and `runner.within(budget, ...)` gives every wait inside it one
+shared budget, so a later wait after the budget has run out is cancelled at once.
+A step that is skipped is simply a line that does not run, and owned values
+are released by the code that holds them, so there are no handoff callbacks
+to write. The [collect-file example](examples/collect-file/lib.kur) reads a file
+chunk by chunk under a byte limit and an optional budget this way:
 
 ```sh
-../kursal/bin/kursal build examples/task-chain -o bin/task-chain
-bin/task-chain
+../kursal/bin/kursal build examples/collect-file -o bin/collect-file
+bin/collect-file README.md 65536 1000
 ```
 
 ### Bounded file reads
@@ -509,7 +450,7 @@ bytes written so far.
 - `examples/task-cancel/`, `task-stress/`, `task-lock/` — cancellation, many tasks, and exclusion
 - `examples/async-read/` — two bounded reads under a shared deadline
 - `examples/timer-race/` — timer races, joins, and nested cancellation with linear payloads
-- `examples/task-chain/` — explicit sequential adapters and owned state on both engines
+- `examples/collect-file/` — a file collected chunk by chunk under a byte limit and a budget
 - `examples/thunk-message/` — a message parser that resumes one line at a time
 
 ```sh

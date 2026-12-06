@@ -6,14 +6,12 @@ use std::option::Option;
 use std::ptr::null;
 use std::time::Duration;
 use task::Failure;
-use task::continuation::{Child, DriveContinuation, Handoff};
-use task::driver::{Pair, Plan, DrivePlan, Resolution, Resource, ScopeState!, prepare};
-use task::sequence::{Chain, ReadClock, Sequence!, SequenceOutcome, DriveStage, StageResult, drive_sequence_until, remaining_budget};
+use task::driver::{Pair, Plan, DrivePlan, Resolution, Resource, ScopeState!, StageResult, prepare};
 
 struct Virtual! { raw: *u8 }
 export Virtual! as Scope!;
 
-enum Node { Empty, Timer(Duration), Chain(Child, Handoff) }
+enum Node { Empty, Timer(Duration) }
 
 struct State! {
     policy: ScopeState!,
@@ -64,38 +62,8 @@ instance DrivePlan[Virtual!] {
     }
 }
 
-instance DriveContinuation[Virtual!] {
-    fn child_scope() -> Virtual! { new_scope() }
-
-    fn close_child(scope: Virtual!) { close_scope(scope); }
-
-    fn scope_address(&mut scope: Virtual!) -> *u8 {
-        let mut { raw } = scope;
-        scope = Virtual!.{ raw };
-        raw
-    }
-
-    unsafe fn register(&mut parent: Virtual!, child: Child, handoff: Handoff) -> (*u8, Option[usize]) {
-        (null(), register_node(&mut parent, Node::Chain.(child, handoff), |&mut policy| &mut policy.add_leaf()))
-    }
-
-    unsafe fn budget_expired(parent: *u8) -> bool {
-        let (clock, deadline) = unsafe time_info(parent);
-        expired(unsafe *clock, deadline)
-    }
-
-    unsafe fn release(registration: *u8) {}
-}
-
 fn expired(now: Duration, limit: Option[Duration]) -> bool {
     match limit { Some(end) => end.as_nanos() <= now.as_nanos(), None => false }
-}
-
-unsafe fn time_info(raw: *u8) -> (*Duration, Option[Duration]) {
-    let address = unsafe (raw as *State!);
-    let mut { clock, deadline, ..rest } = unsafe *address;
-    unsafe *address = State!.{ clock, deadline, ..rest };
-    (clock, deadline)
 }
 
 unsafe fn node_at(raw: *u8, id: usize) -> Node {
@@ -104,13 +72,6 @@ unsafe fn node_at(raw: *u8, id: usize) -> Node {
     let node = &mut nodes.at(id);
     unsafe *address = State!.{ nodes, ..rest };
     node
-}
-
-unsafe fn set_node(raw: *u8, id: usize, node: Node) {
-    let address = unsafe (raw as *State!);
-    let mut { nodes, ..rest } = unsafe *address;
-    &mut nodes.set(id, node);
-    unsafe *address = State!.{ nodes, ..rest };
 }
 
 unsafe fn joined(raw: *u8) -> bool {
@@ -139,42 +100,11 @@ unsafe fn start(raw: *u8, root: Option[usize], clock: *Duration, deadline: Optio
                 &mut nodes.set(index, Node::Timer.(now.add(duration)));
                 &mut policy.started(Resource::Leaf.(index));
             },
-            Chain => &mut policy.started(Resource::Leaf.(index)),
             Empty => (),
         };
         index = index + 1;
     }
     unsafe *address = State!.{ policy, nodes, invalid, clock, deadline };
-    index = 0;
-    while index < count {
-        match unsafe node_at(raw, index) {
-            Chain(child, handoff) => unsafe drive_child(raw, index, child, handoff, false),
-            _ => (),
-        };
-        index = index + 1;
-    }
-}
-
-unsafe fn advance_child(handoff: Handoff, cancelled: u8) -> Option[Child] {
-    let mut { context, advance } = handoff;
-    let mut scope = unsafe alloca[*u8]();
-    let root = unsafe alloca[usize]();
-    if (unsafe advance(context, cancelled, scope, root)) == 0 { return Option::None; }
-    Option::Some.(Child.{ scope: unsafe *scope, root: unsafe *root })
-}
-
-unsafe fn drive_child(raw: *u8, id: usize, first: Child, handoff: Handoff, finished: bool) {
-    let (clock, deadline) = unsafe time_info(raw);
-    let mut next = if finished { unsafe advance_child(handoff, 0) } else { Option::Some.(first) };
-    while next.is_some() {
-        let child = next.unwrap();
-        unsafe set_node(raw, id, Node::Chain.(child, handoff));
-        let root = if child.root == usize::MAX { Option::None } else { Option::Some.(child.root) };
-        unsafe start(child.scope, root, clock, deadline);
-        if !unsafe joined(child.scope) { return; }
-        next = unsafe advance_child(handoff, 0);
-    }
-    unsafe settle(raw, id);
 }
 
 unsafe fn take_cancel(raw: *u8) -> Option[usize] {
@@ -189,13 +119,6 @@ unsafe fn retire_cancelled(raw: *u8) {
     let mut pending = unsafe take_cancel(raw);
     while pending.is_some() {
         let id = pending.unwrap();
-        match unsafe node_at(raw, id) {
-            Chain(child, handoff) => {
-                unsafe cancel_scope(child.scope);
-                let ignored = unsafe advance_child(handoff, 1);
-            },
-            _ => (),
-        };
         let address = unsafe (raw as *State!);
         let mut { policy, nodes, ..rest } = unsafe *address;
         &mut nodes.set(id, Node::Empty);
@@ -231,7 +154,6 @@ unsafe fn next_event(raw: *u8) -> Option[(usize, Duration)] {
     while index < &mut nodes.len() {
         let due = match &mut nodes.at(index) {
             Timer(due) => Option::Some.(due),
-            Chain(child, handoff) => (unsafe next_event(child.scope)).map(|event| { let (id, due) = event; due }),
             Empty => Option::None,
         };
         match due {
@@ -253,11 +175,6 @@ unsafe fn next_event(raw: *u8) -> Option[(usize, Duration)] {
 unsafe fn fire(raw: *u8, id: usize) {
     match unsafe node_at(raw, id) {
         Timer => unsafe settle(raw, id),
-        Chain(child, handoff) => {
-            let (index, due) = (unsafe next_event(child.scope)).unwrap();
-            unsafe fire(child.scope, index);
-            if unsafe joined(child.scope) { unsafe drive_child(raw, id, child, handoff, true); }
-        },
         Empty => (),
     }
 }
@@ -311,34 +228,3 @@ fn run(task: Task) -> Output { drive(task, Option::None) }
 
 forall Task, Output where Plan[Task, Virtual! -> Output].
 fn run_with_deadline(task: Task, duration: Duration) -> Output { drive(task, Option::Some.(duration)) }
-
-struct SequenceClock! { time: Duration }
-
-instance ReadClock[SequenceClock!] {
-    fn now(&mut engine: SequenceClock!) -> Duration {
-        let mut { time } = engine;
-        engine = SequenceClock!.{ time };
-        time
-    }
-}
-
-forall Task, Output where Plan[Task, Virtual! -> Output].
-instance DriveStage[Task, SequenceClock! -> Output] {
-    fn drive(task: Task, &mut engine: SequenceClock!, deadline: Option[Duration]) -> StageResult[Output] {
-        let remaining = remaining_budget(&mut engine, deadline);
-        let mut { time } = engine;
-        let (result, elapsed) = drive_timed(task, remaining);
-        let time = time.add(elapsed);
-        engine = SequenceClock!.{ time };
-        result
-    }
-}
-
-forall Stages, Output where Chain[Stages, SequenceClock! -> Output].
-fn run_sequence(plan: Sequence![Stages, Output], budget: Option[Duration]) -> SequenceOutcome[Output] {
-    let mut clock = SequenceClock!.{ time: Duration::from_nanos(0) };
-    // The clock starts at zero, so the budget gives the absolute deadline.
-    let result = drive_sequence_until(plan, &mut clock, budget);
-    let mut { time } = clock;
-    result
-}

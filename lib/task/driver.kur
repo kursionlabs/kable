@@ -10,6 +10,10 @@ export Resolution;
 export Resource;
 export ScopeState!;
 
+/// A joined plan and whether its parent deadline expired while driving it.
+forall Output.
+exposed struct StageResult { output: Output, deadline_expired: bool }
+
 impl Resolution {
     /// Converts a leaf or join resolution into its completion status.
     fn completion(self) -> Completion[()] {

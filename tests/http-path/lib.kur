@@ -7,7 +7,7 @@ use std::option::Option;
 
 fn main() -> i32 {
     // No body operations are scheduled for this synthetic request.
-    let body = unsafe Body!::from_request(0, Option::None);
+    let body = Body!::detached(Option::None, false);
     let mut req = Request!::new(Method::Get, Buffer!::new().put("/teams/12/todos/34?tab=open"), body);
     let mut ok = &mut req.match_route("/teams/:team/todos/:todo");
     ok = ok && &mut req.path_param("todo", |&bytes| parse_usize(&bytes)).unwrap_or(0) == 34;

@@ -1,6 +1,5 @@
 use std::fmt::Write;
-use async::{Scope!, run, run_sequence, run_with_deadline};
-use task::continuation::ChainPlan!;
+use async::{Scope!, run, run_with_deadline};
 use std::buffer::Buffer!;
 use std::option::Option;
 use std::process::trap;
@@ -8,7 +7,6 @@ use std::time::Duration;
 use task::{Completion, DeadlineStatus, Discard, Failure, Map!, PlanOutput, WriteItem, Sleep!, Pull, StreamOutcome,
     join, select, sleep};
 use task::driver::{Pair, PairKind, Plan, DrivePlan, Resolution, Resource, ScopeState!};
-use task::sequence::{ReadClock, SequenceOutcome, DriveStage, StageResult, drive_sequence_until};
 
 struct ReverseSelect! { first: Sleep!, second: Sleep!, id: Option[usize] }
 
@@ -218,66 +216,6 @@ fn check_deadline_timer_results() -> bool {
     }
 }
 
-struct EarlyDeadline {}
-struct ExpiredStage! { output: Buffer! }
-
-instance ReadClock[EarlyDeadline] {
-    fn now(&mut engine: EarlyDeadline) -> Duration { Duration::from_nanos(0) }
-}
-
-instance PlanOutput[ExpiredStage! -> Buffer!] {}
-
-instance DriveStage[ExpiredStage!, EarlyDeadline -> Buffer!] {
-    fn drive(task: ExpiredStage!, &mut engine: EarlyDeadline, deadline: Option[Duration]) -> StageResult[Buffer!] {
-        let { output } = task;
-        StageResult.{ output, deadline_expired: true }
-    }
-}
-
-fn unexpected_resume(state: Buffer!, output: Buffer!) -> Option[ExpiredStage!] {
-    state.dispose();
-    output.dispose();
-    trap()
-}
-
-fn discard_expired(state: Buffer!, output: Option[Buffer!]) {
-    let mut state = state;
-    let mut output = output.unwrap();
-    let valid = &state.len() == 5 && &output.len() == 6;
-    state.dispose();
-    output.dispose();
-    if !valid { trap(); }
-}
-
-fn check_reported_deadline() -> bool {
-    let stage = ExpiredStage!.{ output: Buffer!::new().put("output") };
-    let plan = stage.then_owned_with(Buffer!::new().put("state"),
-        |state, output| unexpected_resume(state, output), discard_expired);
-    let mut engine = EarlyDeadline.{};
-    match drive_sequence_until(plan, &mut engine, Option::Some.(Duration::from_secs(1))) {
-        Cancelled => true,
-        Finished(output) => { output.dispose(); false },
-        Stopped => false,
-    }
-}
-
-fn check_local_timeout_handoff() -> bool {
-    let immediate = Duration::from_nanos(0);
-    let stage = sleep(Duration::from_secs(30)).observe_deadline(immediate);
-    let plan = stage.then(|outcome| {
-        let (status, deadline) = outcome;
-        match status { Completion::Cancelled => (), _ => trap() };
-        match deadline {
-            DeadlineStatus::TimedOut => Option::Some.(sleep(immediate)),
-            _ => trap(),
-        }
-    });
-    match run_sequence(plan, Option::None) {
-        Finished(status) => match status { Ready => true, _ => false },
-        _ => false,
-    }
-}
-
 struct TestStream! { marker: Buffer!, delay: Duration }
 struct TestItem! { bytes: Buffer! }
 
@@ -379,29 +317,10 @@ fn check_timed_send() -> bool {
     match status { Ready => returned, _ => false }
 }
 
-fn check_dependent_plan() -> bool {
-    let step = Duration::from_millis(15);
-    let plan: ChainPlan![Completion[()], Scope!] = sleep(step).and_then(|unit| sleep(step));
-    let (first, second, status) = run(select(plan, sleep(Duration::from_millis(100))));
-    match first { Ready => (), _ => return false };
-    match second { Cancelled => (), _ => return false };
-    match status {
-        Ready(side) => match side { First => true, Second => false },
-        _ => false,
-    }
-}
-
-fn check_sequence_plan() -> bool {
-    let instant = Duration::from_nanos(0);
-    let sequence = sleep(instant).then(|status| -> Option[Sleep!] { Option::None });
-    let plan: ChainPlan![SequenceOutcome[Completion[()]], Scope!] = sequence.into_plan();
-    match run(plan) { Stopped => true, _ => false }
-}
-
 fn main() -> i32 {
     let plan = ReverseSelect!.{ first: sleep(Duration::from_nanos(0)), second: sleep(Duration::from_secs(30)), id: Option::None };
     let rejected_pair = RejectedPair.{ root: Option::None, rejected: false };
     if run(plan) && check_invalid_root(true) && check_invalid_root(false) && run(rejected_pair) && check_cancelled_join() &&
-        check_deadline_timer_results() && check_reported_deadline() && check_local_timeout_handoff() &&
-        check_timed_stream() && check_timed_send() && check_dependent_plan() && check_sequence_plan() { 0 } else { 1 }
+        check_deadline_timer_results() &&
+        check_timed_stream() && check_timed_send() { 0 } else { 1 }
 }
