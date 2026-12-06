@@ -18,6 +18,10 @@ extern "C" fn kable_socket_new_write(socket: *u8, bytes: *u8, len: usize) -> *u8
 extern "C" fn kable_socket_start_write(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
 extern "C" fn kable_socket_stop_write(request: *u8) -> u8;
 extern "C" fn kable_socket_collect_write(request: *u8) -> i32;
+extern "C" fn kable_socket_new_drain(socket: *u8) -> *u8;
+extern "C" fn kable_socket_start_drain(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_socket_stop_drain(request: *u8) -> u8;
+extern "C" fn kable_socket_collect_drain(request: *u8) -> ();
 extern "C" fn kable_listener_open(loop: *u8, port: u16, error: *i32) -> *u8;
 extern "C" fn kable_listener_port(listener: *u8) -> u16;
 extern "C" fn kable_accept_new(listener: *u8) -> *u8;
@@ -165,6 +169,29 @@ instance WriteItem[Socket! -> Buffer!, OperationPlan![(Socket!, Buffer!), (Socke
         OperationPlan!.{
             state: (socket, bytes), prepare: prepare_write, start: kable_socket_start_write,
             stop: kable_socket_stop_write, finish: finish_write, context: null(), id: Option::None,
+        }
+    }
+}
+
+fn prepare_drain(&mut socket: Socket!) -> *u8 {
+    let mut { raw } = socket;
+    socket = Socket!.{ raw };
+    unsafe kable_socket_new_drain(raw)
+}
+
+fn finish_drain(socket: Socket!, request: *u8, completion: Completion[()]) -> (Socket!, Completion[()]) {
+    unsafe kable_socket_collect_drain(request);
+    (socket, completion)
+}
+
+impl Socket! {
+    /// Plans a lingering close: end the write side, then discard what the peer
+    /// still sends until it hangs up or 64 KiB has passed. Bound it with a
+    /// deadline, and close the socket afterwards.
+    fn linger(self) -> OperationPlan![Socket!, (Socket!, Completion[()])] {
+        OperationPlan!.{
+            state: self, prepare: prepare_drain, start: kable_socket_start_drain,
+            stop: kable_socket_stop_drain, finish: finish_drain, context: null(), id: Option::None,
         }
     }
 }

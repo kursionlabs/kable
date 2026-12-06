@@ -12,6 +12,7 @@
 
 enum { READ_SIZE = 16384 };
 struct Accept;
+struct Drain;
 
 typedef struct {
     uv_tcp_t handle;
@@ -24,6 +25,7 @@ typedef struct {
     size_t read_size;
     struct Accept *waiting; /* listener only */
     int pending;            /* listener only: a connection is queued */
+    struct Drain *draining;
     char input[READ_SIZE];
 } Endpoint;
 
@@ -167,6 +169,85 @@ int32_t kable_socket_collect_write(uint8_t *raw) {
     free(write);
     return status;
 }
+
+/* ---- lingering close ----
+ * Ends the write side, then discards what the peer still sends until it hangs
+ * up or `LINGER_LIMIT` bytes have gone by. Closing a socket with unread input
+ * resets the connection and can destroy a response the peer has not read yet. */
+enum { LINGER_LIMIT = 65536 };
+
+typedef struct Drain {
+    Endpoint *socket;
+    uv_shutdown_t request;
+    size_t seen;
+    int reading;
+    int done;
+    void (*ready)(uint8_t *);
+    uint8_t *context;
+} Drain;
+
+uint8_t *kable_socket_new_drain(uint8_t *raw) {
+    Drain *drain = calloc(1, sizeof *drain);
+    if (drain) drain->socket = (Endpoint *)raw;
+    return (uint8_t *)drain;
+}
+
+static void drain_finish(Drain *drain) {
+    if (drain->done) return;
+    drain->done = 1;
+    drain->socket->draining = NULL;
+    drain->ready(drain->context);
+}
+
+static void drain_read(uv_stream_t *stream, ssize_t count, const uv_buf_t *buffer) {
+    (void)buffer;
+    Endpoint *endpoint = stream->data;
+    Drain *drain = endpoint->draining;
+    if (!drain || count == 0) return;
+    if (count > 0) drain->seen += (size_t)count;
+    if (count < 0 || drain->seen > LINGER_LIMIT) {
+        uv_read_stop(stream);
+        drain->reading = 0;
+        drain_finish(drain);
+    }
+}
+
+static void drain_shutdown(uv_shutdown_t *request, int status) {
+    Drain *drain = request->data;
+    if (status < 0) { drain_finish(drain); return; }
+    drain->reading = 1;
+    if (uv_read_start((uv_stream_t *)&drain->socket->handle, allocate_read, drain_read) < 0) {
+        drain->reading = 0;
+        drain_finish(drain);
+    }
+}
+
+int32_t kable_socket_start_drain(uint8_t *raw, uint8_t *loop, void (*ready)(uint8_t *), uint8_t *context) {
+    (void)loop;
+    Drain *drain = (Drain *)raw;
+    if (!drain) return UV_ENOMEM;
+    if (drain->socket->closing) return UV_ECANCELED;
+    if (drain->socket->read_ready) return UV_EBUSY;
+    drain->ready = ready;
+    drain->context = context;
+    drain->request.data = drain;
+    drain->socket->draining = drain;
+    int status = uv_shutdown(&drain->request, (uv_stream_t *)&drain->socket->handle, drain_shutdown);
+    if (status < 0) drain->socket->draining = NULL;
+    return status;
+}
+
+/* Closing the socket retires a drain that is reading at once. One still
+ * shutting down finishes through its own callback, which libuv calls on close. */
+uint8_t kable_socket_stop_drain(uint8_t *raw) {
+    Drain *drain = (Drain *)raw;
+    int waiting = !drain->reading && !drain->done;
+    drain->socket->draining = NULL;
+    close_endpoint(drain->socket);
+    return waiting ? 1 : 0;
+}
+
+void kable_socket_collect_drain(uint8_t *raw) { free(raw); }
 
 /* ---- listening ---- */
 

@@ -42,6 +42,9 @@ const REQUEST_HEADERS: u16 = 4;
 
 const READ_TIMEOUT: u64 = 10000;
 const WRITE_TIMEOUT: u64 = 5000;
+const LINGER_TIMEOUT: u64 = 1000;
+/// Tasks beyond this many are refused at accept: connections over the cap are closed unread.
+const MAX_TASKS: u64 = 130;
 
 /// A request whose head has been read. The body stays on the wire until the
 /// handler asks for it, so a handler can refuse a request from its head alone.
@@ -244,6 +247,11 @@ fn serve_connection(&mut runner: Runner!, socket: Socket!,
         unsafe kable_httpd_request_free(parser);
         send(&mut runner, socket, Response!::rejected(status), head, http10)
     };
+    // Let the peer read the response before the connection closes, even when it
+    // is still sending a body that was refused. Shutdown does not cut this short.
+    let (sent, lingered) = &mut runner.shielded(|&mut lane| {
+        &mut lane.within(Duration::from_millis(LINGER_TIMEOUT), |&mut lane| &mut lane.run(sent.linger()))
+    });
     sent.close();
 }
 
@@ -257,7 +265,8 @@ fn serve(&mut runner: Runner!, listener: Listener!, handler: closure[Env](&mut _
         let (next, accepted) = &mut runner.run(listener.accept());
         listener = next;
         match accepted {
-            Ready(socket) => &mut runner.spawn_detached(|&mut lane| serve_connection(&mut lane, socket, handler)),
+            Ready(socket) => if &mut runner.tasks() >= MAX_TASKS { socket.close(); }
+                else { &mut runner.spawn_detached(|&mut lane| serve_connection(&mut lane, socket, handler)); },
             _ => { serving = false; },
         }
     }

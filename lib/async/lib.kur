@@ -51,6 +51,7 @@ extern "C" fn kable_waitq_new() -> *u8;
 extern "C" fn kable_waitq_free(queue: *u8) -> ();
 extern "C" fn kable_waitq_park(runner: *u8, queue: *u8) -> u8;
 extern "C" fn kable_waitq_wake(queue: *u8) -> u8;
+extern "C" fn kable_runner_tasks(runner: *u8) -> u64;
 extern "C" fn kable_runner_drain(runner: *u8, grace_ms: u64) -> ();
 extern "C" fn kable_scope_result(scope: *u8, id: usize) -> i32;
 extern "C" fn kable_scope_free(scope: *u8) -> ();
@@ -701,6 +702,14 @@ impl Runner! {
         unsafe kable_runner_shield(loop, -1);
         self = Runner!.{ loop };
         output
+    }
+
+    /// How many spawned tasks have not ended.
+    fn tasks(&mut self) -> u64 {
+        let mut { loop } = self;
+        let count = unsafe kable_runner_tasks(loop);
+        self = Runner!.{ loop };
+        count
     }
 
     /// Drives every spawned task to its end. Tasks still running once the grace

@@ -680,6 +680,9 @@ void kable_runner_restore_deadline(uint8_t *raw, uint64_t previous) {
     *(runner->current ? &runner->current->deadline : &runner->deadline) = previous;
 }
 
+/* How many spawned tasks have not ended. */
+uint64_t kable_runner_tasks(uint8_t *raw) { return ((Runner *)raw)->live; }
+
 /* Cancels every live task but the caller. A cancelled task can end, and free
    itself, while it is being cancelled, so each pass restarts from the list head. */
 static void cancel_every_task(Runner *runner) {

@@ -1307,6 +1307,31 @@ def check_httpd_body(binary):
                 with connect(port) as client:
                     client.sendall(request)
                     assert client.recv(12)[9:12] == status, (request, status)
+            # A refused request whose body is already on the wire still gets its answer:
+            # the server drains the input instead of resetting the connection.
+            for _ in range(5):
+                response = exchange(
+                    port,
+                    b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n" + b"x" * 40000)
+                assert response[1] == 413, response[:3]
+            # Past 128 connections the server closes new ones unread, and recovers once they leave.
+            idle = [connect(port) for _ in range(150)]
+            try:
+                time.sleep(0.3)
+                refused = 0
+                for client in idle:
+                    client.settimeout(0.05)
+                    try:
+                        if client.recv(1) == b"":
+                            refused += 1
+                    except (socket.timeout, ConnectionResetError):
+                        pass
+                assert 15 <= refused <= 25, refused
+            finally:
+                for client in idle:
+                    client.close()
+            time.sleep(0.2)
+            assert_response(exchange(port, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"), 200, b"Hello from Kable!\n")
             # The route table: unknown paths, wrong methods, and HEAD through GET.
             assert_response(exchange(port, b"GET /nope HTTP/1.1\r\nHost: x\r\n\r\n"), 404, b"Not Found\n")
             allow = assert_response(exchange(port, b"GET /echo HTTP/1.1\r\nHost: x\r\n\r\n"), 405,
