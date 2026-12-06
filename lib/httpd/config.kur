@@ -1,0 +1,88 @@
+//! How a server behaves: the time it gives each step, and the limits it enforces.
+
+/// Every value is a plain number, so a `Config` is copied freely into handlers.
+/// Start from `Config::default()` and change what differs:
+/// `Config::default().with_idle_ms(2000)`.
+exposed struct Config {
+    /// Budget for reading a request's head and a buffered body together.
+    read_ms: u64,
+    /// How long a connection may sit idle between requests before it is closed.
+    idle_ms: u64,
+    /// Budget for writing a buffered response.
+    write_ms: u64,
+    /// For a streamed response (and a streamed request body), how long one write or read may take.
+    stream_ms: u64,
+    /// How long to keep draining a closing connection so the peer can read the response.
+    linger_ms: u64,
+    /// Connections served at once. Past it, new ones are closed unread.
+    max_connections: u64,
+    /// Requests served on one connection before it is closed. One turns keep-alive off.
+    max_requests: u64,
+    /// Bytes allowed for the request line and headers.
+    max_head: u64,
+    /// The most body bytes any request may declare, which a handler's own limit can only lower.
+    max_body: u64,
+}
+
+impl Config {
+    fn default() -> Config {
+        Config.{
+            read_ms: 10000, idle_ms: 5000, write_ms: 5000, stream_ms: 5000, linger_ms: 1000,
+            max_connections: 128, max_requests: 100, max_head: 16384, max_body: 1073741824,
+        }
+    }
+
+    /// Sets the budget for a request's head and buffered body.
+    fn with_read_ms(self, value: u64) -> Config {
+        let { read_ms, ..rest } = self;
+        Config.{ read_ms: value, ..rest }
+    }
+
+    /// Sets how long an idle connection may wait for its next request.
+    fn with_idle_ms(self, value: u64) -> Config {
+        let { idle_ms, ..rest } = self;
+        Config.{ idle_ms: value, ..rest }
+    }
+
+    /// Sets the budget for a buffered response.
+    fn with_write_ms(self, value: u64) -> Config {
+        let { write_ms, ..rest } = self;
+        Config.{ write_ms: value, ..rest }
+    }
+
+    /// Sets the limit for one streamed write or read.
+    fn with_stream_ms(self, value: u64) -> Config {
+        let { stream_ms, ..rest } = self;
+        Config.{ stream_ms: value, ..rest }
+    }
+
+    /// Sets how long a closing connection is drained.
+    fn with_linger_ms(self, value: u64) -> Config {
+        let { linger_ms, ..rest } = self;
+        Config.{ linger_ms: value, ..rest }
+    }
+
+    /// Sets the connection cap.
+    fn with_max_connections(self, value: u64) -> Config {
+        let { max_connections, ..rest } = self;
+        Config.{ max_connections: value, ..rest }
+    }
+
+    /// Sets the requests served per connection; one turns keep-alive off.
+    fn with_max_requests(self, value: u64) -> Config {
+        let { max_requests, ..rest } = self;
+        Config.{ max_requests: value, ..rest }
+    }
+
+    /// Sets the bytes allowed for the request line and headers.
+    fn with_max_head(self, value: u64) -> Config {
+        let { max_head, ..rest } = self;
+        Config.{ max_head: value, ..rest }
+    }
+
+    /// Sets the most body bytes any request may declare.
+    fn with_max_body(self, value: u64) -> Config {
+        let { max_body, ..rest } = self;
+        Config.{ max_body: value, ..rest }
+    }
+}

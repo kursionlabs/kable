@@ -4,6 +4,8 @@
 use std::fmt::Write;
 use async::{OperationPlan!, Runner!};
 use std::buffer::Buffer!;
+use std::io::c_string;
+use std::str::Str;
 use std::mem::alloca;
 use std::option::{Option, Result};
 use std::ptr::{is_null, null};
@@ -21,7 +23,7 @@ extern "C" fn kable_socket_new_drain(socket: *u8) -> *u8;
 extern "C" fn kable_socket_start_drain(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
 extern "C" fn kable_socket_stop_drain(request: *u8) -> u8;
 extern "C" fn kable_socket_collect_drain(request: *u8) -> ();
-extern "C" fn kable_listener_open(loop: *u8, port: u16, error: *i32) -> *u8;
+extern "C" fn kable_listener_open_at(loop: *u8, host: *u8, port: u16, error: *i32) -> *u8;
 extern "C" fn kable_listener_port(listener: *u8) -> u16;
 extern "C" fn kable_accept_new(listener: *u8) -> *u8;
 extern "C" fn kable_accept_start(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
@@ -50,10 +52,18 @@ impl Socket! {
 impl Listener! {
     /// Listens on 127.0.0.1. Port zero lets the OS choose.
     fn open(&mut runner: Runner!, port: u16) -> Result[Listener!, i32] {
+        Listener!::open_at(&mut runner, "127.0.0.1", port)
+    }
+
+    /// Listens on one IPv4 address, such as "0.0.0.0" for every interface.
+    /// Port zero lets the OS choose.
+    fn open_at(&mut runner: Runner!, host: Str['static], port: u16) -> Result[Listener!, i32] {
         let error = unsafe alloca[i32]();
         let loop = unsafe &mut runner.event_loop(error);
         if is_null(loop) { return Result::Err.(unsafe *error); }
-        let raw = unsafe kable_listener_open(loop, port, error);
+        let name = c_string(&(), host);
+        let raw = unsafe kable_listener_open_at(loop, unsafe &name.as_ptr(), port, error);
+        name.dispose();
         if is_null(raw) { Result::Err.(unsafe *error) } else { Result::Ok.(Listener!.{ raw }) }
     }
 

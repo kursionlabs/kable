@@ -4,7 +4,7 @@
 //! shared state, or `()` when there is none, is just a copyable value.
 use async::Runner!;
 use http::{Method, Response!};
-use package::{Request!, serve_until_terminated};
+use package::{Config, Request!, serve_until_terminated_with};
 use socket::Listener!;
 use std::collections::vec::OwnedVec!;
 use std::heap::HeapAllocator;
@@ -91,16 +91,22 @@ fn dispatch(table: Table[C], &mut runner: Runner!, context: C, &mut request: Req
     }
 }
 
-/// Serves the routes until SIGINT or SIGTERM, as `serve_until_terminated` does.
+/// Serves the routes until SIGINT or SIGTERM, as `serve_until_terminated_with` does.
 forall C where Copy[C].
-fn serve_routes(&mut runner: Runner!, listener: Listener!, context: C, router: Router![C]) {
+fn serve_routes_with(&mut runner: Runner!, listener: Listener!, config: Config, context: C, router: Router![C]) {
     let { routes } = router;
     let cell = HeapAllocator::alloc(sizeof[OwnedVec![Route[C]]]()).into_raw();
     unsafe *(unsafe (cell as *OwnedVec![Route[C]])) = routes;
     let table = Table.{ cell };
-    serve_until_terminated(&mut runner, listener,
+    serve_until_terminated_with(&mut runner, listener, config,
         |&mut lane, &mut request| dispatch(table, &mut lane, context, &mut request));
     let routes = unsafe *(unsafe (cell as *OwnedVec![Route[C]]));
     routes.dispose();
     (unsafe HeapAllocator::adopt_raw(cell)).dispose();
+}
+
+/// Serves the routes with the default `Config`.
+forall C where Copy[C].
+fn serve_routes(&mut runner: Runner!, listener: Listener!, context: C, router: Router![C]) {
+    serve_routes_with(&mut runner, listener, Config::default(), context, router)
 }

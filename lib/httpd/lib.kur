@@ -5,24 +5,29 @@
 use std::fmt::Write;
 use async::Runner!;
 use http::{Body!, Method, RequestHead, Response!, ResponseBody!, ResponseFraming, select_file_range, validate_request_head};
-use package::{router, static_files, stream};
+use package::{config, router, static_files, stream};
+use package::config::Config;
 use socket::{Listener!, Socket!, terminated};
 use std::array::Array!;
 use std::buffer::Buffer!;
 use std::cap::Tag!;
 use std::mem::alloca;
 use std::option::{Option, Result};
+use std::heap::HeapAllocator;
+use std::mem::sizeof;
 use std::ptr::is_null;
 use std::str::Str;
 use std::time::{Duration, Instant};
 use task::{Completion, Pull, StreamOutcome, WriteItem};
 
 export Response!;
+export Config;
 export stream;
 export static_files;
 export router;
 
-extern "C" fn kable_httpd_request_new(validate: unsafe fn(u8, u8, u32, u8, u8, u64, u64, *u8, usize, usize) -> u16) -> *u8;
+extern "C" fn kable_httpd_request_new(validate: unsafe fn(u8, u8, u32, u8, u8, u64, u64, *u8, usize, usize) -> u16,
+    max_head: usize, max_body: usize) -> *u8;
 extern "C" fn kable_httpd_request_free(request: *u8) -> ();
 extern "C" fn kable_httpd_set_body_limit(request: *u8, limit: usize) -> ();
 extern "C" fn kable_httpd_take_body(request: *u8, length: *usize) -> *u8;
@@ -43,11 +48,6 @@ const REQUEST_HEADERS: u16 = 4;
 
 /// The most body bytes held at once while streaming: one read plus what came with the head.
 const STREAM_BUFFER: usize = 65536;
-const READ_TIMEOUT: u64 = 10000;
-const WRITE_TIMEOUT: u64 = 5000;
-const LINGER_TIMEOUT: u64 = 1000;
-/// Tasks beyond this many are refused at accept: connections over the cap are closed unread.
-const MAX_TASKS: u64 = 130;
 
 /// A request whose head has been read. The body stays on the wire until the
 /// handler asks for it, so a handler can refuse a request from its head alone.
@@ -60,6 +60,7 @@ struct Request! {
     length: Option[u64],
     received: u64,
     started: Instant,
+    config: Config,
 }
 
 impl Request! {
@@ -79,22 +80,22 @@ impl Request! {
     /// 413 over the limit, 408 when the peer stalls, 400 when it hangs up early.
     /// Waits with the runner, so other connections carry on.
     fn body(&mut self, &mut runner: Runner!, limit: usize) -> Result[Buffer!, u16] {
-        let mut { inner, socket, parser, body_pending, json, length, received, started } = self;
+        let mut { inner, socket, parser, body_pending, json, length, received, started, config } = self;
         if !body_pending {
-            self = Request!.{ inner, socket, parser, body_pending, json, length, received, started };
+            self = Request!.{ inner, socket, parser, body_pending, json, length, received, started, config };
             return Result::Ok.(Buffer!::new());
         }
         match length {
             Some(declared) => if declared > limit as u64 {
-                self = Request!.{ inner, socket, parser, body_pending, json, length, received, started };
+                self = Request!.{ inner, socket, parser, body_pending, json, length, received, started, config };
                 return Result::Err.(413);
             },
             None => (),
         };
         unsafe kable_httpd_set_body_limit(parser, limit);
         let first = unsafe kable_request_resume(parser);
-        let (socket, result) = advance(&mut runner, socket, parser, first, false, started);
-        self = Request!.{ inner, socket, parser, body_pending: false, json, length, received, started };
+        let (socket, result) = advance(&mut runner, socket, parser, first, false, started, config.read_ms);
+        self = Request!.{ inner, socket, parser, body_pending: false, json, length, received, started, config };
         if result != 0 { return Result::Err.(if result == REQUEST_TRUNCATED || result == REQUEST_CLOSED { 400 } else { result }); }
         let size = unsafe alloca[usize]();
         let data = unsafe kable_httpd_take_body(parser, size);
@@ -110,9 +111,9 @@ impl Request! {
     /// error is the status to send: 413 past `limit` bytes in all, 408 when the peer
     /// stalls, 400 when it hangs up early. Do not mix with `body`.
     fn chunk(&mut self, &mut runner: Runner!, limit: u64) -> Result[Option[Buffer!], u16] {
-        let mut { inner, socket, parser, body_pending, json, length, received, started } = self;
+        let mut { inner, socket, parser, body_pending, json, length, received, started, config } = self;
         if !body_pending {
-            self = Request!.{ inner, socket, parser, body_pending, json, length, received, started };
+            self = Request!.{ inner, socket, parser, body_pending, json, length, received, started, config };
             return Result::Ok.(Option::None);
         }
         let mut socket = socket;
@@ -147,7 +148,7 @@ impl Request! {
                     looking = false;
                 } else {
                     // Streaming judges progress, not total time: each read gets the full wait.
-                    let (next, fed) = step(&mut runner, socket, parser, Duration::from_millis(READ_TIMEOUT));
+                    let (next, fed) = step(&mut runner, socket, parser, Duration::from_millis(config.read_ms));
                     socket = next;
                     result = fed;
                 }
@@ -158,7 +159,7 @@ impl Request! {
             }
         }
         self = Request!.{
-            inner, socket, parser, body_pending: body_pending && !ended && failure == 0, json, length, received, started,
+            inner, socket, parser, body_pending: body_pending && !ended && failure == 0, json, length, received, started, config,
         };
         if failure != 0 { taken.dispose(); Result::Err.(failure) }
         else if has_piece { Result::Ok.(Option::Some.(taken)) }
@@ -208,7 +209,7 @@ impl Request! {
 
     /// Ends the request and returns its connection for the response.
     fn finish(self) -> Socket! {
-        let { inner, socket, parser, body_pending, json, length, received, started } = self;
+        let { inner, socket, parser, body_pending, json, length, received, started, config } = self;
         inner.destroy();
         unsafe kable_httpd_request_free(parser);
         socket
@@ -250,7 +251,7 @@ fn step(&mut runner: Runner!, socket: Socket!, parser: *u8, patience: Duration) 
 
 /// Reads and feeds the parser until it needs the handler (the head is done and a
 /// body follows, when `stop_at_head`), has a whole request, rejects it, or the peer is gone.
-fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_at_head: bool, started: Instant) -> (Socket!, u16) {
+fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_at_head: bool, started: Instant, read_ms: u64) -> (Socket!, u16) {
     let mut socket = socket;
     let mut result = first;
     while result == REQUEST_MORE || (result == REQUEST_HEADERS && !stop_at_head) {
@@ -258,7 +259,7 @@ fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_
             result = unsafe kable_request_resume(parser);
         } else {
             // One budget covers the head and a buffered body together, so a trickle cannot hold the connection.
-            let patience = Duration::from_millis(READ_TIMEOUT).sub(started.elapsed());
+            let patience = Duration::from_millis(read_ms).sub(started.elapsed());
             let (next, fed) = step(&mut runner, socket, parser, patience);
             socket = next;
             result = fed;
@@ -267,7 +268,7 @@ fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_
     (socket, result)
 }
 
-fn send(&mut runner: Runner!, socket: Socket!, response: Response!, head: bool, http10: bool) -> Socket! {
+fn send(&mut runner: Runner!, socket: Socket!, response: Response!, head: bool, http10: bool, config: Config) -> Socket! {
     let (response, body) = response.into_parts();
     match body {
         Buffered(bytes) => {
@@ -277,21 +278,21 @@ fn send(&mut runner: Runner!, socket: Socket!, response: Response!, head: bool, 
             let wire = if head { bytes.dispose(); headers } else { headers.put(bytes) };
             // The response finishes, within its write limit, even during shutdown.
             let (socket, status) = &mut runner.shielded(|&mut lane| {
-                &mut lane.run(socket.send_within(wire, Duration::from_millis(WRITE_TIMEOUT)))
+                &mut lane.run(socket.send_within(wire, Duration::from_millis(config.write_ms)))
             });
             socket
         },
-        Streamed(body) => stream::send(&mut runner, socket, body, response, head, http10),
+        Streamed(body) => stream::send(&mut runner, socket, body, response, head, http10, config.stream_ms),
     }
 }
 
 /// Serves one request on the connection, then closes it.
 forall Env where Copy[Env].
-fn serve_connection(&mut runner: Runner!, socket: Socket!,
+fn serve_connection(&mut runner: Runner!, socket: Socket!, config: Config,
     handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
     let started = Instant::now();
-    let parser = unsafe kable_httpd_request_new(validate_head);
-    let (socket, result) = advance(&mut runner, socket, parser, REQUEST_MORE, true, started);
+    let parser = unsafe kable_httpd_request_new(validate_head, config.max_head as usize, config.max_body as usize);
+    let (socket, result) = advance(&mut runner, socket, parser, REQUEST_MORE, true, started, config.read_ms);
     if result == REQUEST_CLOSED || is_null(parser) {
         unsafe kable_httpd_request_free(parser);
         socket.close();
@@ -322,7 +323,7 @@ fn serve_connection(&mut runner: Runner!, socket: Socket!,
             Body!::detached(known, json)
         );
         let mut request = Request!.{
-            inner, socket, parser, body_pending: status == REQUEST_HEADERS, json, length: known, received: 0, started,
+            inner, socket, parser, body_pending: status == REQUEST_HEADERS, json, length: known, received: 0, started, config,
         };
         let answer = handler(&mut runner, &mut request);
         let socket = request.finish();
@@ -335,44 +336,81 @@ fn serve_connection(&mut runner: Runner!, socket: Socket!,
             };
             socket
         } else {
-            send(&mut runner, socket, answer, head, http10)
+            send(&mut runner, socket, answer, head, http10, config)
         }
     } else {
         unsafe kable_httpd_request_free(parser);
-        send(&mut runner, socket, Response!::rejected(status), head, http10)
+        send(&mut runner, socket, Response!::rejected(status), head, http10, config)
     };
     // Let the peer read the response before the connection closes, even when it
     // is still sending a body that was refused. Shutdown does not cut this short.
     let (sent, lingered) = &mut runner.shielded(|&mut lane| {
-        &mut lane.within(Duration::from_millis(LINGER_TIMEOUT), |&mut lane| &mut lane.run(sent.linger()))
+        &mut lane.within(Duration::from_millis(config.linger_ms), |&mut lane| &mut lane.run(sent.linger()))
     });
     sent.close();
 }
 
 /// Accepts connections until the listener fails, serving each as its own task.
-/// The handler is copied into every connection, so share state through `Shared`.
+/// `live` counts the connections being served, which the caller owns and frees
+/// once every task has ended.
 forall Env where Copy[Env].
-fn serve(&mut runner: Runner!, listener: Listener!, handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
+fn accept_loop(&mut runner: Runner!, listener: Listener!, config: Config, live: *u64,
+    handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
     let mut listener = listener;
     let mut serving = true;
     while serving {
         let (next, accepted) = &mut runner.run(listener.accept());
         listener = next;
         match accepted {
-            Ready(socket) => if &mut runner.tasks() >= MAX_TASKS { socket.close(); }
-                else { &mut runner.spawn_detached(|&mut lane| serve_connection(&mut lane, socket, handler)); },
+            Ready(socket) => if (unsafe *live) >= config.max_connections { socket.close(); }
+                else {
+                    unsafe *live = (unsafe *live) + 1;
+                    &mut runner.spawn_detached(|&mut lane| {
+                        serve_connection(&mut lane, socket, config, handler);
+                        unsafe *live = (unsafe *live) - 1;
+                    });
+                },
             _ => { serving = false; },
         }
     }
     listener.close();
 }
 
-/// Runs `serve` until SIGINT or SIGTERM, then stops accepting and cancels connections that
+unsafe fn new_counter() -> *u64 {
+    let counter = HeapAllocator::alloc(sizeof[u64]()).into_raw();
+    let counter = unsafe (counter as *u64);
+    unsafe *counter = 0;
+    counter
+}
+
+unsafe fn free_counter(counter: *u64) {
+    (unsafe HeapAllocator::adopt_raw(unsafe (counter as *u8))).dispose();
+}
+
+/// Accepts connections until the listener fails, serving each as its own task,
+/// then waits for them to finish. The handler is copied into every connection,
+/// so share state through `Shared`.
+forall Env where Copy[Env].
+fn serve_with(&mut runner: Runner!, listener: Listener!, config: Config,
+    handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
+    let live = unsafe new_counter();
+    accept_loop(&mut runner, listener, config, live, handler);
+    &mut runner.wait();
+    unsafe free_counter(live);
+}
+
+forall Env where Copy[Env].
+fn serve(&mut runner: Runner!, listener: Listener!, handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
+    serve_with(&mut runner, listener, Config::default(), handler)
+}
+
+/// Runs `serve_with` until SIGINT or SIGTERM, then stops accepting and cancels connections that
 /// are reading or waiting. A response already being written finishes within its limit.
 forall Env where Copy[Env].
-fn serve_until_terminated(&mut runner: Runner!, listener: Listener!,
+fn serve_until_terminated_with(&mut runner: Runner!, listener: Listener!, config: Config,
     handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
-    let accepting = &mut runner.spawn(|&mut lane| serve(&mut lane, listener, handler));
+    let live = unsafe new_counter();
+    let accepting = &mut runner.spawn(|&mut lane| accept_loop(&mut lane, listener, config, live, handler));
     // The watcher owns the accept loop's handle: a signal cancels it, and the handle comes back.
     let watcher = &mut runner.spawn(|&mut lane| {
         &mut lane.run(terminated());
@@ -384,4 +422,11 @@ fn serve_until_terminated(&mut runner: Runner!, listener: Listener!,
     accepting.collect(&mut runner);
     // Connections reading or waiting are cancelled at once; a response being written finishes.
     &mut runner.drain(Duration::from_millis(0));
+    unsafe free_counter(live);
+}
+
+forall Env where Copy[Env].
+fn serve_until_terminated(&mut runner: Runner!, listener: Listener!,
+    handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
+    serve_until_terminated_with(&mut runner, listener, Config::default(), handler)
 }

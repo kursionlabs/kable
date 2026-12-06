@@ -28,7 +28,7 @@ static int append(KableRequestBytes *bytes, const char *src, size_t len, size_t 
 }
 
 static int append_head(KableRequest *request, const char *at, size_t len) {
-    int status = append(&request->head, at, len, MAX_HEAD);
+    int status = append(&request->head, at, len, request->max_head);
     if (status == 0) return 0;
     request->rejection = status == ENOBUFS ? 431 : 500;
     return HPE_USER;
@@ -167,7 +167,7 @@ static const llhttp_settings_t settings = {
 };
 
 void kable_request_init(KableRequest *request, KableValidateHead validate_head) {
-    *request = (KableRequest){ .validate_head = validate_head, .body_limit = MAX_BODY, .max_body = MAX_BODY, .content_length = UINT64_MAX };
+    *request = (KableRequest){ .validate_head = validate_head, .body_limit = MAX_BODY, .max_head = MAX_HEAD, .max_body = MAX_BODY, .content_length = UINT64_MAX };
     llhttp_init(&request->parser, HTTP_REQUEST, &settings);
     request->parser.data = request;
 }
@@ -215,7 +215,7 @@ uint8_t kable_request_view(KableRequest *request, uint8_t *http10,
 uint16_t kable_request_feed(KableRequest *request, const uint8_t *bytes, size_t remaining) {
     const char *data = (const char *)bytes;
     while (remaining) {
-        size_t limit = request->headers_done ? request->max_body + 4 * MAX_HEAD : MAX_HEAD;
+        size_t limit = request->headers_done ? request->max_body + 4 * request->max_head : request->max_head;
         size_t budget = limit - request->wire_bytes;
         size_t count = remaining < budget ? remaining : budget;
         llhttp_errno_t result = llhttp_execute(&request->parser, data, count);
@@ -223,7 +223,7 @@ uint16_t kable_request_feed(KableRequest *request, const uint8_t *bytes, size_t 
             if (request->headers_paused) {
                 size_t consumed = (size_t)(llhttp_get_error_pos(&request->parser) - data);
                 request->wire_bytes += consumed;
-                int status = append(&request->pending, data + consumed, remaining - consumed, request->max_body + 4 * MAX_HEAD);
+                int status = append(&request->pending, data + consumed, remaining - consumed, request->max_body + 4 * request->max_head);
                 return status == 0 ? REQUEST_HEADERS : status == ENOBUFS ? 413 : 500;
             }
             return REQUEST_COMPLETE;
@@ -233,10 +233,10 @@ uint16_t kable_request_feed(KableRequest *request, const uint8_t *bytes, size_t 
             if (result == HPE_INVALID_VERSION) return 505;
             return request->rejection ? request->rejection : 400;
         }
-        if (!request->headers_done && request->wire_bytes == MAX_HEAD) {
+        if (!request->headers_done && request->wire_bytes == request->max_head) {
             return 431;
         }
-        if (request->wire_bytes == request->max_body + 4 * MAX_HEAD) {
+        if (request->wire_bytes == request->max_body + 4 * request->max_head) {
             return 413;
         }
         remaining -= count;

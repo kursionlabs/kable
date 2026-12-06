@@ -13,11 +13,10 @@ use std::time::Duration;
 use task::{Completion, Discard, Pull, StreamOutcome, WriteItem};
 use task::driver::Plan;
 
-const WRITE_IDLE: u64 = 5000;
 
 /// What the stream needs from the connection that is sending it: the runner and the
 /// socket, which the stream borrows for the send and hands back.
-struct Host! { runner: Runner!, socket: Socket! }
+struct Host! { runner: Runner!, socket: Socket!, idle_ms: u64 }
 
 forall Source.
 struct Pending! { source: Source, length: Option[u64] }
@@ -47,11 +46,11 @@ unsafe fn take(context: *u8) -> Pending![Source] {
 
 /// Sends a streamed response on the connection and returns the socket.
 fn send(&mut runner: Runner!, socket: Socket!, body: StreamBody!, response: ResponseHead,
-    head: bool, http10: bool) -> Socket! {
+    head: bool, http10: bool, idle_ms: u64) -> Socket! {
     let host = unsafe alloca[Host!]();
-    unsafe *host = Host!.{ runner: unsafe &mut runner.alias(), socket };
+    unsafe *host = Host!.{ runner: unsafe &mut runner.alias(), socket, idle_ms };
     let status = unsafe body.send(unsafe (host as *u8), response, head, http10);
-    let { runner: alias, socket } = unsafe *host;
+    let { runner: alias, socket, idle_ms } = unsafe *host;
     alias.forget();
     socket
 }
@@ -90,10 +89,10 @@ fn frame(framing: ResponseFraming, outcome: StreamOutcome[Buffer!]) -> Step! {
 }
 
 /// Writes one buffer and reports whether it went out.
-fn write(&mut runner: Runner!, socket: Socket!, bytes: Buffer!) -> (Socket!, bool) {
+fn write(&mut runner: Runner!, socket: Socket!, bytes: Buffer!, idle_ms: u64) -> (Socket!, bool) {
     // A write that has started finishes, within its idle limit, even during shutdown.
     let (socket, outcome) = &mut runner.shielded(|&mut lane| {
-        &mut lane.run(socket.send_within(bytes, Duration::from_millis(WRITE_IDLE)))
+        &mut lane.run(socket.send_within(bytes, Duration::from_millis(idle_ms)))
     });
     (socket, match outcome { Ready => true, _ => false })
 }
@@ -102,14 +101,14 @@ forall Source, Read where Discard[Source], Pull[Source -> Read],
     Plan[Read, Scope! -> (Source, StreamOutcome[Buffer!])].
 unsafe fn start(context: *u8, host: *u8, response: ResponseHead, head: bool, http10: bool) -> i32 {
     let { source, length } = unsafe take[Source](context);
-    let { runner, socket } = unsafe *(unsafe (host as *Host!));
+    let { runner, socket, idle_ms } = unsafe *(unsafe (host as *Host!));
     let mut runner = runner;
     let framing = match length {
         Some(length) => ResponseFraming::Fixed.(length),
         None => if http10 { ResponseFraming::CloseDelimited } else { ResponseFraming::Chunked },
     };
     let headers = response.encode(framing, http10);
-    let (socket, sent) = write(&mut runner, socket, headers);
+    let (socket, sent) = write(&mut runner, socket, headers, idle_ms);
     let mut socket = socket;
     let mut source = source;
     let mut framing = framing;
@@ -121,7 +120,7 @@ unsafe fn start(context: *u8, host: *u8, response: ResponseHead, head: bool, htt
         match frame(framing, outcome) {
             Send(next_framing, bytes) => {
                 framing = next_framing;
-                let (next, sent) = write(&mut runner, socket, bytes);
+                let (next, sent) = write(&mut runner, socket, bytes, idle_ms);
                 socket = next;
                 if !sent { ok = false; live = false; }
                 else if complete(framing) { live = false; }
@@ -130,6 +129,6 @@ unsafe fn start(context: *u8, host: *u8, response: ResponseHead, head: bool, htt
         }
     }
     source.discard();
-    unsafe *(unsafe (host as *Host!)) = Host!.{ runner, socket };
+    unsafe *(unsafe (host as *Host!)) = Host!.{ runner, socket, idle_ms };
     if ok { 0 } else { -1 }
 }

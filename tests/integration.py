@@ -124,6 +124,76 @@ def check_http(port):
     assert_response(exchange(port, request + request), 200, b"ok\n")
 
 
+def check_server_config(binary):
+    """Each option of the kable program changes the behaviour it names."""
+    def run(*options, host=b"127.0.0.1"):
+        return subprocess.Popen([str(binary), *options, "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def stop(process):
+        process.terminate()
+        assert process.wait(timeout=8) == 0
+        process.stdout.close()
+        process.stderr.close()
+
+    bad = subprocess.run([str(binary), "--idle-ms"], capture_output=True, timeout=5)
+    assert bad.returncode == 2 and b"usage:" in bad.stderr, bad
+    bad = subprocess.run([str(binary), "--nonsense", "1", "0"], capture_output=True, timeout=5)
+    assert bad.returncode == 2, bad
+
+    # The connection cap.
+    process = run("--max-connections", "3")
+    try:
+        port = listening_port(process, b"Listening on http://127.0.0.1:")
+        idle = [connect(port) for _ in range(6)]
+        try:
+            time.sleep(0.3)
+            refused = 0
+            for client in idle:
+                client.settimeout(0.05)
+                try:
+                    refused += client.recv(1) == b""
+                except (socket.timeout, ConnectionResetError):
+                    pass
+            assert refused == 3, refused
+        finally:
+            for client in idle:
+                client.close()
+    finally:
+        stop(process)
+
+    # The request budget.
+    process = run("--read-ms", "300")
+    try:
+        port = listening_port(process, b"Listening on http://127.0.0.1:")
+        with connect(port) as client:
+            client.sendall(b"GET /health HTTP/1.1\r\nHost: lo")
+            client.settimeout(3)
+            started = time.monotonic()
+            assert_response(read_response(client), 408, b"Request Timeout\n")
+            assert time.monotonic() - started < 2
+    finally:
+        stop(process)
+
+    # The head limit.
+    process = run("--max-head", "200")
+    try:
+        port = listening_port(process, b"Listening on http://127.0.0.1:")
+        assert_response(exchange(port, HEALTH), 200, b"ok\n")
+        big = b"GET /health HTTP/1.1\r\nHost: x\r\nX-Pad: " + b"a" * 300 + b"\r\n\r\n"
+        assert exchange(port, big)[1] == 431
+    finally:
+        stop(process)
+
+    # The bind address.
+    process = run("--host", "0.0.0.0")
+    try:
+        port = listening_port(process, b"Listening on http://0.0.0.0:")
+        assert_response(exchange(port, HEALTH), 200, b"ok\n")
+    finally:
+        stop(process)
+    print("Kable server option checks passed")
+
+
 def check_concurrency(port, process):
     with connect(port) as partial, socket.socket() as output, socket.socket() as blocked:
         partial.sendall(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\na")
@@ -1134,6 +1204,7 @@ def main():
                                httpd_static, args.check_timeout)
             check_task_examples(build("examples/task-cancel", Path(directory) / "task-cancel"),
                                 build("examples/task-stress", Path(directory) / "task-stress"))
+            check_server_config(binary)
             run_checks([str(binary)], args.check_timeout)
 
 

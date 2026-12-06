@@ -285,9 +285,9 @@ static void connection_arrived(uv_stream_t *stream, int status) {
     accept->ready(accept->context);
 }
 
-uint8_t *kable_listener_open(uint8_t *loop, uint16_t port, int32_t *error) {
+uint8_t *kable_listener_open_at(uint8_t *loop, const char *host, uint16_t port, int32_t *error) {
     struct sockaddr_in address;
-    *error = uv_ip4_addr("127.0.0.1", port, &address);
+    *error = uv_ip4_addr(host, port, &address);
     if (*error < 0) return NULL;
     Endpoint *listener = new_endpoint((uv_loop_t *)loop, error);
     if (!listener) return NULL;

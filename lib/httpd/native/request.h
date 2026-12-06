@@ -30,6 +30,7 @@ typedef struct {
     KableRequestBytes pending;
     size_t body_bytes;
     size_t body_limit;
+    size_t max_head; /* Most bytes the request line and headers may take. */
     size_t max_body; /* Most body bytes the whole request may carry; a streaming reader raises it. */
     size_t wire_bytes;
     uint64_t content_length;

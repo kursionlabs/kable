@@ -2,14 +2,13 @@
 #include "request.h"
 #include <stdlib.h>
 
-enum { MAX_STREAM = 1 << 30 };
-
-uint8_t *kable_httpd_request_new(KableValidateHead validate_head) {
+uint8_t *kable_httpd_request_new(KableValidateHead validate_head, size_t max_head, size_t max_body) {
     KableRequest *request = malloc(sizeof *request);
     if (request) {
         kable_request_init(request, validate_head);
-        /* The handler sets the real limit: `body` takes one, and `chunk` streams past it. */
-        request->max_body = MAX_STREAM;
+        /* The handler sets the real body limit: `body` takes one, and `chunk` streams up to this ceiling. */
+        request->max_head = max_head;
+        request->max_body = max_body;
     }
     return (uint8_t *)request;
 }

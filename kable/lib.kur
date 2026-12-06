@@ -1,6 +1,6 @@
 use async::{Runner!, with_runner};
-use httpd::{Request!, Response!};
-use httpd::router::{Router!, serve_routes};
+use httpd::{Config, Request!, Response!};
+use httpd::router::{Router!, serve_routes_with};
 use socket::Listener!;
 use std::io::{eprint, stderr, stdout};
 use std::fmt::Write;
@@ -31,26 +31,72 @@ fn echo(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! 
     }
 }
 
-fn parse_port(bytes: Str['static]) -> Option[u16] {
-    parse_all(&(), bytes).ok()
+struct Settings { config: Config, host: Str['static], port: u16 }
+
+fn number(args: Args, at: usize) -> Option[u64] {
+    match args.bytes(at) {
+        Some(bytes) => parse_all(&(), bytes).ok(),
+        None => Option::None,
+    }
+}
+
+/// Reads `[OPTIONS] [PORT]`. Each option takes one value.
+fn parse_args(args: Args) -> Option[Settings] {
+    let mut config = Config::default();
+    let mut host = "127.0.0.1";
+    let mut port = 8080u16;
+    let mut at = 1usize;
+    let mut valid = true;
+    while valid && at < args.len() {
+        let arg = args.bytes(at).unwrap();
+        if arg.is(&(), "--host") {
+            match args.bytes(at + 1) {
+                Some(value) => { host = value; },
+                None => { valid = false; },
+            };
+            at = at + 2;
+        } else if arg.is(&(), "--read-ms") {
+            match number(args, at + 1) { Some(v) => { config = config.with_read_ms(v); }, None => { valid = false; } };
+            at = at + 2;
+        } else if arg.is(&(), "--idle-ms") {
+            match number(args, at + 1) { Some(v) => { config = config.with_idle_ms(v); }, None => { valid = false; } };
+            at = at + 2;
+        } else if arg.is(&(), "--write-ms") {
+            match number(args, at + 1) { Some(v) => { config = config.with_write_ms(v); }, None => { valid = false; } };
+            at = at + 2;
+        } else if arg.is(&(), "--max-connections") {
+            match number(args, at + 1) { Some(v) => { config = config.with_max_connections(v); }, None => { valid = false; } };
+            at = at + 2;
+        } else if arg.is(&(), "--max-requests") {
+            match number(args, at + 1) { Some(v) => { config = config.with_max_requests(v); }, None => { valid = false; } };
+            at = at + 2;
+        } else if arg.is(&(), "--max-head") {
+            match number(args, at + 1) { Some(v) => { config = config.with_max_head(v); }, None => { valid = false; } };
+            at = at + 2;
+        } else if at + 1 == args.len() {
+            match parse_all(&(), arg).ok() { Some(p) => { port = p; }, None => { valid = false; } };
+            at = at + 1;
+        } else {
+            valid = false;
+        }
+    }
+    if valid { Option::Some.(Settings.{ config, host, port }) } else { Option::None }
 }
 
 fn usage() -> i32 {
-    eprint("usage: kable [PORT]\n");
+    eprint("usage: kable [--host ADDRESS] [--read-ms N] [--idle-ms N] [--write-ms N]\n");
+    eprint("             [--max-connections N] [--max-requests N] [--max-head BYTES] [PORT]\n");
     2i32
 }
 
 fn main(args: Args) -> i32 {
-    if args.len() > 2usize { return usage(); }
-    let port = match args.bytes(1usize) {
-        None => 8080u16,
-        Some(bytes) => match parse_port(bytes) {
-            Some(port) => port,
-            None => return usage(),
-        },
+    let settings = match parse_args(args) {
+        Some(settings) => settings,
+        None => return usage(),
     };
+    let { config, host, port } = settings;
     with_runner(|&mut runner| {
-        let mut listener = match Listener!::open(&mut runner, port) {
+        let mut listener = match Listener!::open_at(&mut runner, host, port) {
             Ok(listener) => listener,
             Err(code) => {
                 f"kable: cannot listen (libuv error {code})\n".write(stderr()).dispose();
@@ -58,12 +104,12 @@ fn main(args: Args) -> i32 {
             },
         };
         let port = &mut listener.port();
-        if f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
+        if f"Listening on http://{host}:{port}\n".write(stdout()).dispose().is_err() {
             listener.close();
             return 1i32;
         }
         let router = Router!::new().get("/", home).get("/health", health).get("/delay", delay).post("/echo", echo);
-        serve_routes(&mut runner, listener, (), router);
+        serve_routes_with(&mut runner, listener, config, (), router);
         0i32
     })
 }
