@@ -69,6 +69,9 @@ typedef struct Task {
     uint64_t deadline;
     struct Task *joiner;
     struct Task *next;
+    struct Task *all_next;
+    struct Task *all_prev;
+    int swept;
 } Task;
 
 typedef struct Runner {
@@ -76,6 +79,7 @@ typedef struct Runner {
     int start_error;
     int attempted;
     Task *current;
+    Task *all;
     uint64_t deadline;
     Task *ready_head;
     Task *ready_tail;
@@ -450,6 +454,8 @@ static void resume_task(Task *task) {
     if (task->finished) {
         munmap(task->stack, TASK_STACK);
         runner->live--;
+        if (task->all_prev) task->all_prev->all_next = task->all_next; else runner->all = task->all_next;
+        if (task->all_next) task->all_next->all_prev = task->all_prev;
         if (task->joiner) enqueue_task(task->joiner);
         if (task->detached) free(task);
     }
@@ -598,6 +604,9 @@ uint8_t *kable_runner_spawn(uint8_t *raw, void (*entry)(uint8_t *, uint8_t *), u
     task->context.uc_link = NULL;
     makecontext(&task->context, task_main, 0);
     task->detached = detached;
+    task->all_next = runner->all;
+    if (runner->all) runner->all->all_prev = task;
+    runner->all = task;
     runner->live++;
     enqueue_task(task);
     return (uint8_t *)task;
@@ -666,4 +675,45 @@ uint64_t kable_runner_deadline(uint8_t *raw, uint64_t ms) {
 void kable_runner_restore_deadline(uint8_t *raw, uint64_t previous) {
     Runner *runner = (Runner *)raw;
     *(runner->current ? &runner->current->deadline : &runner->deadline) = previous;
+}
+
+/* Cancels every live task but the caller. A cancelled task can end, and free
+   itself, while it is being cancelled, so each pass restarts from the list head. */
+static void cancel_every_task(Runner *runner) {
+    for (;;) {
+        Task *next = runner->all;
+        while (next && (next->swept || next == runner->current || next->finished)) next = next->all_next;
+        if (!next) return;
+        next->swept = 1;
+        kable_task_cancel((uint8_t *)next);
+    }
+}
+
+static void drain_wake(uv_timer_t *timer) { (void)timer; }
+
+/* Runs until every task has ended. Tasks still running when the grace period
+   is over are cancelled and given time to unwind. */
+void kable_runner_drain(uint8_t *raw, uint64_t grace_ms) {
+    Runner *runner = (Runner *)raw;
+    if (!runner->attempted || runner->start_error < 0) return;
+    start_ready(runner);
+    uint64_t end = kable_now_millis() + grace_ms;
+    uv_timer_t wake;
+    uv_timer_init(&runner->loop, &wake);
+    uv_timer_start(&wake, drain_wake, grace_ms, 0);
+    int swept = 0;
+    while (runner->live) {
+        if (!swept && kable_now_millis() >= end) {
+            swept = 1;
+            cancel_every_task(runner);
+            start_ready(runner);
+            continue;
+        }
+        uv_run(&runner->loop, UV_RUN_ONCE);
+        start_ready(runner);
+        if (runner->live && !uv_loop_alive(&runner->loop)) abort();
+    }
+    uv_timer_stop(&wake);
+    uv_close((uv_handle_t *)&wake, NULL);
+    uv_run(&runner->loop, UV_RUN_NOWAIT);
 }

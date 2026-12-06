@@ -1,0 +1,162 @@
+//! The todo API as straight-line handlers: each reads its input, updates the shared list, and replies.
+use async::{Runner!, with_runner};
+use http::Method;
+use http::path::parse_usize;
+use httpd::{Request!, Response!, Shared, State!, serve_until_terminated};
+use socket::Listener!;
+use std::collections::vec::OwnedVec!;
+use json::{Array!, Json!, Object!, Text!, Serialize, Deserialize, decode_as};
+use std::fmt::Write;
+use std::io::{stderr, stdout};
+use std::option::{Option, Result};
+use task::Discard;
+
+struct Todos! { items: OwnedVec![Todo!] }
+
+instance Discard[Todos!] {
+    fn discard(todos: Todos!) {
+        todos.items.dispose();
+    }
+}
+
+struct NewTodo! { title: Text! }
+struct Todo! { id: usize, title: Text!, done: bool }
+struct Change { done: bool }
+
+impl Todo! {
+    fn clone(&self) -> Todo! { Todo!.{ id: self.id, title: &self.title.clone(), done: self.done } }
+}
+
+instance Dispose[Todo! -> ()] {
+    fn dispose(todo: Todo!) { todo.title.destroy(); }
+}
+
+instance Deserialize[Change] {
+    fn deserialize(doc: Json!) -> Option[Change] {
+        let done = Deserialize[bool]::deserialize(doc.take_field("done")?)?;
+        Option::Some.(Change.{ done })
+    }
+}
+
+instance Discard[Change] { fn discard(change: Change) {} }
+
+instance Deserialize[NewTodo!] {
+    fn deserialize(doc: Json!) -> Option[NewTodo!] {
+        let mut title = doc.take_field("title")?.into_string()?;
+        if &mut title.len() == 0 { title.destroy(); return Option::None; }
+        Option::Some.(NewTodo!.{ title })
+    }
+}
+
+instance Discard[NewTodo!] {
+    fn discard(todo: NewTodo!) { todo.title.destroy(); }
+}
+
+instance Serialize[Todo!] {
+    fn serialize(todo: Todo!) -> Json! {
+        let { id, title, done } = todo;
+        Object!::new().field("id", id).field("title", title).field("done", done).value()
+    }
+}
+
+
+fn insert(&mut todos: Todos!, todo: NewTodo!) -> usize {
+    let id = &mut todos.items.len() + 1;
+    &mut todos.items.push(Todo!.{ id, title: todo.title, done: false });
+    id
+}
+
+fn lookup(&mut todos: Todos!, id: usize) -> Option[Todo!] {
+    if id == 0 { return Option::None; }
+    &mut todos.items.update(id - 1, |&mut todo| &todo.clone())
+}
+
+fn set_done(&mut todos: Todos!, id: usize, change: Change) -> Option[Todo!] {
+    &mut todos.items.update(id - 1, |&mut todo| {
+        todo.done = change.done;
+        &todo.clone()
+    })
+}
+
+fn item_response(todo: Option[Todo!]) -> Response! {
+    match todo {
+        Some(todo) => Response!::bytes(todo.encode(), "application/json"),
+        None => Response!::rejected(404),
+    }
+}
+
+fn list(todos: Shared[Todos!]) -> Response! {
+    let items = todos.update(|&mut todos| {
+        let mut items = Array!::new();
+        let mut index = 0usize;
+        while index < &mut todos.items.len() {
+            &mut items.push(lookup(&mut todos, index + 1).unwrap());
+            index = index + 1;
+        }
+        items
+    });
+    Response!::bytes(items.encode(), "application/json")
+}
+
+fn create(&mut runner: Runner!, todos: Shared[Todos!], &mut request: Request!) -> Response! {
+    match &mut request.json(&mut runner, decode_as[NewTodo!]) {
+        Ok(todo) => {
+            let id = todos.update(|&mut todos| insert(&mut todos, todo));
+            Response!::buffered(201, "application/json", Object!::new().field("id", id).encode())
+        },
+        Err(status) => Response!::rejected(status),
+    }
+}
+
+fn show(todos: Shared[Todos!], &mut request: Request!) -> Response! {
+    let found = match &mut request.path_param("id", |&bytes| parse_usize(&bytes)) {
+        Some(id) => todos.update(|&mut todos| lookup(&mut todos, id)),
+        None => Option::None,
+    };
+    item_response(found)
+}
+
+fn patch(&mut runner: Runner!, todos: Shared[Todos!], &mut request: Request!) -> Response! {
+    let id = &mut request.path_param("id", |&bytes| parse_usize(&bytes)).unwrap_or(0);
+    if id == 0 { return Response!::rejected(404); }
+    match &mut request.json(&mut runner, decode_as[Change]) {
+        Ok(change) => item_response(todos.update(|&mut todos| set_done(&mut todos, id, change))),
+        Err(status) => Response!::rejected(status),
+    }
+}
+
+/// HEAD is served by the GET handler.
+fn route(&mut runner: Runner!, todos: Shared[Todos!], &mut request: Request!) -> Response! {
+    let method = &request.method();
+    if &mut request.match_route("/todos") {
+        return match method {
+            Get | Head => list(todos),
+            Post => create(&mut runner, todos, &mut request),
+            _ => Response!::method_not_allowed("GET, HEAD, POST"),
+        };
+    }
+    if &mut request.match_route("/todos/:id") {
+        return match method {
+            Get | Head => show(todos, &mut request),
+            Patch => patch(&mut runner, todos, &mut request),
+            _ => Response!::method_not_allowed("GET, HEAD, PATCH"),
+        };
+    }
+    Response!::rejected(404)
+}
+
+fn main() -> i32 {
+    with_runner(|&mut runner| {
+        let mut listener = match Listener!::open(&mut runner, 0) {
+            Ok(listener) => listener,
+            Err(code) => { f"todos: bind failed ({code})\n".write(stderr()).dispose(); return 1; },
+        };
+        let port = &mut listener.port();
+        f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose();
+        let state = State!::new(Todos!.{ items: OwnedVec!::new[Todo!]() });
+        let todos = &state.shared();
+        serve_until_terminated(&mut runner, listener, |&mut lane, &mut request| route(&mut lane, todos, &mut request));
+        state.into_inner().discard();
+        0
+    })
+}

@@ -4,13 +4,15 @@
 //! everything it waits for it owns at every line.
 use std::fmt::Write;
 use async::Runner!;
+use std::heap::HeapAllocator;
+use std::mem::sizeof;
 use http::{Body!, Method, RequestHead, Response!, ResponseBody!, ResponseFraming, validate_request_head};
-use socket::{Listener!, Socket!};
+use socket::{Listener!, Socket!, terminated};
 use std::array::Array!;
 use std::buffer::Buffer!;
 use std::cap::Tag!;
 use std::mem::alloca;
-use std::option::Option;
+use std::option::{Option, Result};
 use std::ptr::is_null;
 use std::str::Str;
 use std::time::Duration;
@@ -20,7 +22,9 @@ export Response!;
 
 extern "C" fn kable_httpd_request_new(validate: unsafe fn(u8, u8, u32, u8, u8, u64, u64, *u8, usize, usize) -> u16) -> *u8;
 extern "C" fn kable_httpd_request_free(request: *u8) -> ();
-extern "C" fn kable_httpd_body(request: *u8, length: *usize) -> *u8;
+extern "C" fn kable_httpd_set_body_limit(request: *u8, limit: usize) -> ();
+extern "C" fn kable_httpd_take_body(request: *u8, length: *usize) -> *u8;
+extern "C" fn kable_httpd_content_length(request: *u8) -> u64;
 extern "C" fn kable_request_feed(request: *u8, bytes: *u8, length: usize) -> u16;
 extern "C" fn kable_request_resume(request: *u8) -> u16;
 extern "C" fn kable_request_eof(request: *u8) -> u16;
@@ -36,8 +40,16 @@ const REQUEST_HEADERS: u16 = 4;
 const READ_TIMEOUT: u64 = 10000;
 const WRITE_TIMEOUT: u64 = 5000;
 
-/// A request whose body has been read in full.
-struct Request! { inner: http::Request!, body: Buffer! }
+/// A request whose head has been read. The body stays on the wire until the
+/// handler asks for it, so a handler can refuse a request from its head alone.
+struct Request! {
+    inner: http::Request!,
+    socket: Socket!,
+    parser: *u8,
+    body_pending: bool,
+    json: bool,
+    length: Option[u64],
+}
 
 impl Request! {
     fn method(&self) -> Method { self.inner.method }
@@ -52,14 +64,53 @@ impl Request! {
         &mut self.inner.path_param(name, parse)
     }
 
-    /// Consumes the request and returns its body.
-    fn into_body(self) -> Buffer! {
-        let { inner, body } = self;
-        inner.destroy();
-        body
+    /// Reads the whole body, up to the limit. The error is the status to send:
+    /// 413 over the limit, 408 when the peer stalls, 400 when it hangs up early.
+    /// Waits with the runner, so other connections carry on.
+    fn body(&mut self, &mut runner: Runner!, limit: usize) -> Result[Buffer!, u16] {
+        let mut { inner, socket, parser, body_pending, json, length } = self;
+        if !body_pending {
+            self = Request!.{ inner, socket, parser, body_pending, json, length };
+            return Result::Ok.(Buffer!::new());
+        }
+        unsafe kable_httpd_set_body_limit(parser, limit);
+        let first = unsafe kable_request_resume(parser);
+        let (socket, result) = advance(&mut runner, socket, parser, first, false);
+        self = Request!.{ inner, socket, parser, body_pending: false, json, length };
+        if result != 0 { return Result::Err.(if result == REQUEST_TRUNCATED || result == REQUEST_CLOSED { 400 } else { result }); }
+        let size = unsafe alloca[usize]();
+        let data = unsafe kable_httpd_take_body(parser, size);
+        let count = unsafe *size;
+        Result::Ok.(if count == 0 { Buffer!::new() }
+            else { unsafe Buffer!::with_capacity(count).write_raw(data, count) })
     }
 
-    fn destroy(self) { self.into_body().dispose(); }
+    /// Decodes a JSON body. The head is checked before any body is read, so the
+    /// error is the status to send: 415 for another media type, 413 over 4096
+    /// bytes, 400 when it does not decode.
+    forall T.
+    fn json(&mut self, &mut runner: Runner!, decode: fn(Buffer!) -> Option[T]) -> Result[T, u16] {
+        if !self.json { return Result::Err.(415); }
+        match self.length {
+            Some(length) => if length > 4096 { return Result::Err.(413); },
+            None => (),
+        };
+        match &mut self.body(&mut runner, 4096) {
+            Ok(bytes) => match decode(bytes) {
+                Some(value) => Result::Ok.(value),
+                None => Result::Err.(400),
+            },
+            Err(status) => Result::Err.(status),
+        }
+    }
+
+    /// Ends the request and returns its connection for the response.
+    fn finish(self) -> Socket! {
+        let { inner, socket, parser, body_pending, json, length } = self;
+        inner.destroy();
+        unsafe kable_httpd_request_free(parser);
+        socket
+    }
 }
 
 unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connect: u8,
@@ -78,11 +129,12 @@ unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connec
     status
 }
 
-/// Reads until the parser has a whole request, a rejection, or the peer is gone.
-fn read_request(&mut runner: Runner!, socket: Socket!, parser: *u8) -> (Socket!, u16) {
+/// Reads and feeds the parser until it needs the handler (the head is done and a
+/// body follows, when `stop_at_head`), has a whole request, rejects it, or the peer is gone.
+fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_at_head: bool) -> (Socket!, u16) {
     let mut socket = socket;
-    let mut result = REQUEST_MORE;
-    while result == REQUEST_MORE || result == REQUEST_HEADERS {
+    let mut result = first;
+    while result == REQUEST_MORE || (result == REQUEST_HEADERS && !stop_at_head) {
         if result == REQUEST_HEADERS {
             result = unsafe kable_request_resume(parser);
         } else {
@@ -127,9 +179,11 @@ fn send(&mut runner: Runner!, socket: Socket!, response: Response!, head: bool, 
 }
 
 /// Serves one request on the connection, then closes it.
-fn serve_connection(&mut runner: Runner!, socket: Socket!, handler: fn(&mut _: Runner!, Request!) -> Response!) {
+forall Env where Copy[Env].
+fn serve_connection(&mut runner: Runner!, socket: Socket!,
+    handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
     let parser = unsafe kable_httpd_request_new(validate_head);
-    let (socket, result) = read_request(&mut runner, socket, parser);
+    let (socket, result) = advance(&mut runner, socket, parser, REQUEST_MORE, true);
     if result == REQUEST_CLOSED || is_null(parser) {
         unsafe kable_httpd_request_free(parser);
         socket.close();
@@ -142,51 +196,40 @@ fn serve_connection(&mut runner: Runner!, socket: Socket!, handler: fn(&mut _: R
     let head = code == 2;
     let http10 = (unsafe *version) != 0;
     let status = if result == REQUEST_TRUNCATED { 400 } else { result };
-    let rejected = if status != 0 { Option::Some.(status) } else { Option::None };
-    let sent = match rejected {
-        None => {
-            let method = match code {
-                1 => Method::Get,
-                2 => Method::Head,
-                3 => Method::Post,
-                4 => Method::Patch,
-                _ => Method::Other,
-            };
-            let length = unsafe *target_len;
-            let body_length = alloca_length(parser);
-            let inner = http::Request!::new(
-                method,
-                unsafe Buffer!::with_capacity(length).write_raw(unsafe *target, length),
-                Body!::detached(Option::Some.(body_length as u64), (unsafe kable_request_is_json(parser)) != 0)
-            );
-            let request = Request!.{ inner, body: collected_body(parser) };
-            unsafe kable_httpd_request_free(parser);
-            let answer = handler(&mut runner, request);
-            send(&mut runner, socket, answer, head, http10)
-        },
-        Some(code) => {
-            unsafe kable_httpd_request_free(parser);
-            send(&mut runner, socket, Response!::rejected(code), head, http10)
-        },
+    let sent = if status == 0 || status == REQUEST_HEADERS {
+        let method = match code {
+            1 => Method::Get,
+            2 => Method::Head,
+            3 => Method::Post,
+            4 => Method::Patch,
+            _ => Method::Other,
+        };
+        let length = unsafe *target_len;
+        let declared = unsafe kable_httpd_content_length(parser);
+        let known = if declared == u64::MAX { Option::None } else { Option::Some.(declared) };
+        let json = (unsafe kable_request_is_json(parser)) != 0;
+        let inner = http::Request!::new(
+            method,
+            unsafe Buffer!::with_capacity(length).write_raw(unsafe *target, length),
+            Body!::detached(known, json)
+        );
+        let mut request = Request!.{
+            inner, socket, parser, body_pending: status == REQUEST_HEADERS, json, length: known,
+        };
+        let answer = handler(&mut runner, &mut request);
+        let socket = request.finish();
+        send(&mut runner, socket, answer, head, http10)
+    } else {
+        unsafe kable_httpd_request_free(parser);
+        send(&mut runner, socket, Response!::rejected(status), head, http10)
     };
     sent.close();
 }
 
-fn alloca_length(parser: *u8) -> usize {
-    let length = unsafe alloca[usize]();
-    unsafe kable_httpd_body(parser, length);
-    unsafe *length
-}
-
-fn collected_body(parser: *u8) -> Buffer! {
-    let length = unsafe alloca[usize]();
-    let data = unsafe kable_httpd_body(parser, length);
-    let count = unsafe *length;
-    if count == 0 { Buffer!::new() } else { unsafe Buffer!::with_capacity(count).write_raw(data, count) }
-}
-
 /// Accepts connections until the listener fails, serving each as its own task.
-fn serve(&mut runner: Runner!, listener: Listener!, handler: fn(&mut _: Runner!, Request!) -> Response!) {
+/// The handler is copied into every connection, so share state through `Shared`.
+forall Env where Copy[Env].
+fn serve(&mut runner: Runner!, listener: Listener!, handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
     let mut listener = listener;
     let mut serving = true;
     while serving {
@@ -198,4 +241,64 @@ fn serve(&mut runner: Runner!, listener: Listener!, handler: fn(&mut _: Runner!,
         }
     }
     listener.close();
+}
+
+/// Runs `serve` until SIGINT or SIGTERM, then gives requests already in flight two seconds to finish.
+forall Env where Copy[Env].
+fn serve_until_terminated(&mut runner: Runner!, listener: Listener!,
+    handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
+    let accepting = &mut runner.spawn(|&mut lane| serve(&mut lane, listener, handler));
+    // The watcher owns the accept loop's handle: a signal cancels it, and the handle comes back.
+    let watcher = &mut runner.spawn(|&mut lane| {
+        &mut lane.run(terminated());
+        let mut accepting = accepting;
+        &mut accepting.cancel();
+        accepting
+    });
+    let accepting = watcher.collect(&mut runner);
+    accepting.collect(&mut runner);
+    // Requests in flight get a moment to finish; idle connections are cancelled after it.
+    &mut runner.drain(Duration::from_secs(2));
+}
+
+/// State owned by the caller and shared by every connection's handler.
+/// A connection reaches it through `Shared`, and only inside `update`.
+forall S.
+struct State! { cell: *u8 }
+
+/// A copyable reference to a `State!`. `update` runs a closure that cannot wait,
+/// so no task ever holds the state across a point where another could run.
+/// The owner must outlive every task that holds one.
+forall S.
+struct Shared { cell: *u8 }
+
+forall S where Sized[S].
+impl State![S] {
+    fn new(value: S) -> State![S] {
+        let cell = HeapAllocator::alloc(sizeof[S]()).into_raw();
+        unsafe *(unsafe (cell as *S)) = value;
+        State!.{ cell }
+    }
+
+    fn shared(&self) -> Shared[S] { Shared.{ cell: self.cell } }
+
+    /// Returns the state once every task has ended.
+    fn into_inner(self) -> S {
+        let { cell } = self;
+        let value = unsafe *(unsafe (cell as *S));
+        (unsafe HeapAllocator::adopt_raw(cell)).dispose();
+        value
+    }
+}
+
+forall S where Sized[S].
+impl Shared[S] {
+    forall Env, Output.
+    fn update(self, change: closure[Env](&mut _: S) -> Output) -> Output {
+        let { cell } = self;
+        let mut value = unsafe *(unsafe (cell as *S));
+        let output = change(&mut value);
+        unsafe *(unsafe (cell as *S)) = value;
+        output
+    }
 }

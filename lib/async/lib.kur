@@ -45,6 +45,7 @@ extern "C" fn kable_task_cancel(task: *u8) -> ();
 extern "C" fn kable_task_join(task: *u8) -> ();
 extern "C" fn kable_task_release(task: *u8) -> ();
 extern "C" fn kable_runner_wait(runner: *u8) -> ();
+extern "C" fn kable_runner_drain(runner: *u8, grace_ms: u64) -> ();
 extern "C" fn kable_scope_result(scope: *u8, id: usize) -> i32;
 extern "C" fn kable_scope_free(scope: *u8) -> ();
 extern "C" fn kable_file_close_descriptor(fd: i32) -> i32;
@@ -656,6 +657,14 @@ impl Runner! {
         unsafe kable_runner_restore_deadline(loop, previous);
         self = Runner!.{ loop };
         output
+    }
+
+    /// Drives every spawned task to its end. Tasks still running once the grace
+    /// period is over are cancelled and given time to unwind.
+    fn drain(&mut self, grace: Duration) {
+        let mut { loop } = self;
+        unsafe kable_runner_drain(loop, grace.as_millis());
+        self = Runner!.{ loop };
     }
 
     /// Drives every spawned task to its end.

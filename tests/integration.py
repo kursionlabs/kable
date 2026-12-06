@@ -1653,6 +1653,7 @@ def main():
             httpd_hello = build("examples/httpd-hello", Path(directory) / "httpd-hello")
             check_hello_server(httpd_hello)
             check_httpd_body(httpd_hello)
+            check_todo_pipeline(build("examples/httpd-todos", Path(directory) / "httpd-todos"))
             check_task_examples(build("examples/task-cancel", Path(directory) / "task-cancel"),
                                 build("examples/task-stress", Path(directory) / "task-stress"))
             run_checks([str(binary)], args.check_timeout)
