@@ -65,6 +65,8 @@ typedef struct Task {
     int cancelled;
     int detached;
     uint8_t *scope;
+    struct Task *waiting_on;
+    uint64_t deadline;
     struct Task *joiner;
     struct Task *next;
 } Task;
@@ -74,11 +76,13 @@ typedef struct Runner {
     int start_error;
     int attempted;
     Task *current;
+    uint64_t deadline;
     Task *ready_head;
     Task *ready_tail;
     size_t live;
 } Runner;
 
+void kable_task_cancel(uint8_t *raw);
 static void park_task(struct Task *task);
 static void wake_task(void *context);
 uv_loop_t *kable_runner_loop(uint8_t *raw, int32_t *error);
@@ -492,6 +496,8 @@ static uint8_t runner_run(Runner *runner, Scope *scope, size_t root, uint64_t en
     }
 
     uv_loop_t *loop = &runner->loop;
+    uint64_t *own = runner->current ? &runner->current->deadline : &runner->deadline;
+    if (*own && (!timed || *own < end_ms)) { end_ms = *own; timed = 1; }
     if (runner->current) {
         Task *task = runner->current;
         if (kable_scope_start((uint8_t *)scope, root, loop, end_ms, timed, wake_task, task)) {
@@ -616,6 +622,8 @@ void kable_task_cancel(uint8_t *raw) {
     if (task->finished) return;
     task->cancelled = 1;
     if (task->scope) kable_scope_cancel(task->scope);
+    /* A task parked in collect asks the task it waits for to stop too. */
+    if (task->waiting_on) kable_task_cancel((uint8_t *)task->waiting_on);
 }
 
 /* Waits for a task to end. From another task this parks; from outside it drives the loop. */
@@ -624,8 +632,12 @@ void kable_task_join(uint8_t *raw) {
     Runner *runner = task->runner;
     if (task->finished) return;
     if (runner->current) {
-        task->joiner = runner->current;
-        park_task(runner->current);
+        Task *self = runner->current;
+        task->joiner = self;
+        self->waiting_on = task;
+        if (self->cancelled) kable_task_cancel(raw);
+        park_task(self);
+        self->waiting_on = NULL;
         return;
     }
     start_ready(runner);
@@ -638,3 +650,20 @@ void kable_task_join(uint8_t *raw) {
 }
 
 void kable_task_release(uint8_t *raw) { free(raw); }
+
+/* Bounds every plan the current task, or the code outside any task, starts
+   from now on. Returns the previous bound for kable_runner_restore_deadline.
+   A bound can only tighten inside another one. */
+uint64_t kable_runner_deadline(uint8_t *raw, uint64_t ms) {
+    Runner *runner = (Runner *)raw;
+    uint64_t *own = runner->current ? &runner->current->deadline : &runner->deadline;
+    uint64_t previous = *own;
+    uint64_t end = kable_now_millis() + ms;
+    if (!previous || end < previous) *own = end;
+    return previous;
+}
+
+void kable_runner_restore_deadline(uint8_t *raw, uint64_t previous) {
+    Runner *runner = (Runner *)raw;
+    *(runner->current ? &runner->current->deadline : &runner->deadline) = previous;
+}

@@ -33,6 +33,28 @@ fn main() -> i32 {
         let total = stubborn.collect(&mut runner);
         let nested = outer.collect(&mut runner);
         f"nested={nested} stubborn={total}\n".write(stdout()).dispose();
-        if first == 0 && second == 1 && nested == 10 && total == 2 { 0i32 } else { 1i32 }
+
+        // Cancelling a task parked in collect cancels the task it waits for.
+        let parent = &mut runner.spawn(|&mut lane| {
+            let child = &mut lane.spawn(|&mut deeper| nap(&mut deeper, 30000));
+            child.collect(&mut lane) + 10
+        });
+        let mut parent = parent;
+        // Let both start and park first, then cancel only the parent.
+        &mut runner.run(sleep(Duration::from_millis(20)));
+        &mut parent.cancel();
+        let propagated = parent.collect(&mut runner);
+        f"propagated={propagated}\n".write(stdout()).dispose();
+
+        // One budget covers every wait inside it.
+        let budget = &mut runner.spawn(|&mut lane| &mut lane.within(Duration::from_millis(50), |&mut lane| {
+            nap(&mut lane, 30000) + nap(&mut lane, 30000)
+        }));
+        let spent = budget.collect(&mut runner);
+        let roomy = &mut runner.within(Duration::from_secs(5), |&mut lane| nap(&mut lane, 10));
+        f"spent={spent} roomy={roomy}\n".write(stdout()).dispose();
+        if first == 0 && second == 1 && nested == 10 && total == 2 && propagated == 11 && spent == 2 && roomy == 0 {
+            0i32
+        } else { 1i32 }
     })
 }

@@ -39,6 +39,8 @@ extern "C" fn kable_runner_run(loop: *u8, scope: *u8, root: usize, end_ms: u64, 
 extern "C" fn kable_runner_free(loop: *u8) -> ();
 extern "C" fn kable_runner_loop(runner: *u8, error: *i32) -> *u8;
 extern "C" fn kable_runner_spawn(runner: *u8, entry: unsafe fn(*u8, *u8) -> (), argument: *u8, detached: u8) -> *u8;
+extern "C" fn kable_runner_deadline(runner: *u8, ms: u64) -> u64;
+extern "C" fn kable_runner_restore_deadline(runner: *u8, previous: u64) -> ();
 extern "C" fn kable_task_cancel(task: *u8) -> ();
 extern "C" fn kable_task_join(task: *u8) -> ();
 extern "C" fn kable_task_release(task: *u8) -> ();
@@ -639,6 +641,21 @@ impl Runner! {
         let task = unsafe kable_runner_spawn(loop, task_entry[Env, ()], raw, 1u8);
         // The detached task writes its unit result into a box nobody reads.
         self = Runner!.{ loop };
+    }
+
+    /// Bounds all the plans `body` starts, across any number of waits, by one
+    /// budget. Plans that start after it runs out are cancelled at once.
+    /// Inside another bound this can only tighten it.
+    forall Env, Output.
+    fn within(&mut self, duration: Duration, body: closure[Env](&mut _: Runner!) -> Output) -> Output {
+        let mut { loop } = self;
+        let previous = unsafe kable_runner_deadline(loop, duration.as_millis());
+        self = Runner!.{ loop };
+        let output = body(&mut self);
+        let mut { loop } = self;
+        unsafe kable_runner_restore_deadline(loop, previous);
+        self = Runner!.{ loop };
+        output
     }
 
     /// Drives every spawned task to its end.

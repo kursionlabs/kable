@@ -1283,7 +1283,7 @@ def check_task_examples(cancel, stress):
     result = subprocess.run([cancel], check=True, timeout=10, capture_output=True)
     # A 30 second sleep is cancelled, so the whole run is short.
     assert time.monotonic() - started < 5
-    assert result.stdout == b"quick=0 slow=1\nnested=10 stubborn=2\n", result.stdout
+    assert result.stdout == b"quick=0 slow=1\nnested=10 stubborn=2\npropagated=11\nspent=2 roomy=0\n", result.stdout
     # Every task stays alive on its own stack until the one below it ends.
     result = subprocess.run([stress, "20000"], check=True, timeout=60, capture_output=True)
     assert result.stdout == b"tasks=20001\n", result.stdout
