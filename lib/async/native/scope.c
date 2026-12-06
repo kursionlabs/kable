@@ -66,6 +66,7 @@ typedef struct Task {
     int detached;
     uint8_t *scope;
     struct Task *waiting_on;
+    int shield;
     uint64_t deadline;
     struct Task *joiner;
     struct Task *next;
@@ -509,7 +510,7 @@ static uint8_t runner_run(Runner *runner, Scope *scope, size_t root, uint64_t en
         if (kable_scope_start((uint8_t *)scope, root, loop, end_ms, timed, wake_task, task)) {
             task->scope = (uint8_t *)scope;
             /* A cancelled task cancels whatever it starts next. */
-            if (task->cancelled) kable_scope_cancel(task->scope);
+            if (task->cancelled && !task->shield) kable_scope_cancel(task->scope);
             park_task(task);
             task->scope = NULL;
         }
@@ -630,6 +631,8 @@ void kable_task_cancel(uint8_t *raw) {
     Task *task = (Task *)raw;
     if (task->finished) return;
     task->cancelled = 1;
+    /* A shielded task is marked cancelled but keeps its plans running. */
+    if (task->shield) return;
     if (task->scope) kable_scope_cancel(task->scope);
     /* A task parked in collect asks the task it waits for to stop too. */
     if (task->waiting_on) kable_task_cancel((uint8_t *)task->waiting_on);
@@ -644,7 +647,7 @@ void kable_task_join(uint8_t *raw) {
         Task *self = runner->current;
         task->joiner = self;
         self->waiting_on = task;
-        if (self->cancelled) kable_task_cancel(raw);
+        if (self->cancelled && !self->shield) kable_task_cancel(raw);
         park_task(self);
         self->waiting_on = NULL;
         return;
@@ -761,4 +764,12 @@ uint8_t kable_waitq_wake(uint8_t *raw) {
     if (!queue->head) queue->tail = NULL;
     enqueue_task(task);
     return 1;
+}
+
+/* Plans the calling task starts while shielded run to their end even if the task
+   is cancelled. The task stays cancelled, so its plans start cancelled afterwards.
+   Calls nest. Outside any task there is nothing to shield. */
+void kable_runner_shield(uint8_t *raw, int delta) {
+    Runner *runner = (Runner *)raw;
+    if (runner->current) runner->current->shield += delta;
 }

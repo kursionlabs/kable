@@ -1709,6 +1709,10 @@ def main():
             check_httpd_body(httpd_hello)
             check_todo_pipeline(build("examples/httpd-todos", Path(directory) / "httpd-todos"))
             check_shared_state(build("examples/task-lock", Path(directory) / "task-lock"), Path(directory))
+            httpd_static = Path(directory) / "httpd-static-files"
+            httpd_static.mkdir()
+            check_static_files([str(build("examples/httpd-static", Path(directory) / "httpd-static"))],
+                               httpd_static, args.check_timeout)
             check_task_examples(build("examples/task-cancel", Path(directory) / "task-cancel"),
                                 build("examples/task-stress", Path(directory) / "task-stress"))
             run_checks([str(binary)], args.check_timeout)

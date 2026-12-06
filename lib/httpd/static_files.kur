@@ -1,0 +1,118 @@
+//! Serves regular files beneath the process working directory, one straight-line
+//! handler: open the file, pick the range from the head, stream the bytes.
+use std::fmt::Write;
+use async::{FileErrorKind, OpenedFile!, Runner!, file_error_kind, open_file_beneath_cwd};
+use http::{Method, Response!, ResponseHead};
+use package::{Request!, stream};
+use std::buffer::Buffer!;
+use std::option::Option;
+use std::str::Str;
+use std::time::Duration;
+use task::Completion;
+
+/// Serves a request beneath the working directory. Keep that directory fixed while the server runs.
+fn serve_from_cwd(&mut runner: Runner!, &mut request: Request!) -> Response! {
+    match &request.method() {
+        Get | Head => (),
+        _ => return Response!::method_not_allowed("GET, HEAD"),
+    }
+    let mut path = match file_path(&mut request.target()) {
+        Some(path) => path,
+        None => return Response!::rejected(400),
+    };
+    let content_type = path_type(&mut path);
+    let mut exists 'k. (access, bytes, restore) = path.open();
+    let plan = open_file_beneath_cwd(&access, bytes.as_str());
+    restore.restore(access).dispose();
+
+    match &mut runner.run_with_deadline(plan, Duration::from_secs(2)) {
+        Ready(file) => file_reply(&mut request, file, content_type),
+        TimedOut => Response!::rejected(504),
+        Cancelled => Response!::rejected(408),
+        Failed(failure) => Response!::rejected(match file_error_kind(failure) {
+            NotFound | NotADirectory | SymlinkLoop | CrossDevice | InvalidInput => 404,
+            PermissionDenied | TooLarge => 403,
+            Other => 500,
+        }),
+    }
+}
+
+fn file_reply(&mut request: Request!, file: OpenedFile!, content_type: Str['static]) -> Response! {
+    let mut file = file;
+    let total = &mut file.len();
+    let (status, start, count) = &mut request.select_range(total);
+    let head = ResponseHead::new(200, content_type).with_range(status, start, total);
+    stream::stream(head, Option::Some.(count), file.chunks(start, count))
+}
+
+fn hex(byte: u8) -> Option[u8] {
+    if byte >= b'0' && byte <= b'9' { return Option::Some.(byte - b'0'); }
+    if byte >= b'a' && byte <= b'f' { return Option::Some.(byte - b'a' + 10); }
+    if byte >= b'A' && byte <= b'F' { return Option::Some.(byte - b'A' + 10); }
+    Option::None
+}
+
+fn file_path(target: Buffer!) -> Option[Buffer!] {
+    let mut exists 'k. (access, bytes, restore) = target.open();
+    let raw = bytes.as_str();
+    let mut path = match raw.find_byte(&access, b'?', 0) {
+        Some(end) => raw.take(end),
+        None => raw,
+    };
+    let mut valid = path.len() > 0 && path.at(&access, 0) == b'/';
+    let mut decoded = Buffer!::with_capacity(path.len());
+    let mut last = b'/';
+    let mut i: usize = 1;
+    while valid && i < path.len() {
+        let mut byte = path.at(&access, i);
+        if byte == b'%' {
+            if path.len() - i < 3 {
+                valid = false;
+            } else {
+                let high = hex(path.at(&access, i + 1));
+                let low = hex(path.at(&access, i + 2));
+                valid = high.is_some() && low.is_some();
+                if valid { byte = high.unwrap() * 16 + low.unwrap(); }
+                i = i + 2;
+            }
+        }
+        valid = valid && byte >= 32 && byte != 127 && byte != b'\\';
+        if valid {
+            decoded = decoded.write_byte(byte);
+            last = byte;
+        }
+        i = i + 1;
+    }
+    restore.restore(access).dispose();
+    if valid {
+        Option::Some.(if last == b'/' { decoded.put("index.html") } else { decoded })
+    } else {
+        decoded.dispose();
+        Option::None
+    }
+}
+
+fn path_type(&mut path: Buffer!) -> Str['static] {
+    let mut exists 'k. (access, bytes, restore) = path.open();
+    let name = bytes.as_str();
+    let suffix = match name.rfind_byte(&access, b'.') {
+        Some(dot) => name.skip(dot),
+        None => name.skip(name.len()),
+    };
+    let content_type =
+        if suffix.is(&access, ".html") { "text/html; charset=utf-8" }
+        else if suffix.is(&access, ".css") { "text/css; charset=utf-8" }
+        else if suffix.is(&access, ".js") { "text/javascript; charset=utf-8" }
+        else if suffix.is(&access, ".txt") { "text/plain; charset=utf-8" }
+        else if suffix.is(&access, ".json") { "application/json" }
+        else if suffix.is(&access, ".xml") { "application/xml" }
+        else if suffix.is(&access, ".svg") { "image/svg+xml" }
+        else if suffix.is(&access, ".png") { "image/png" }
+        else if suffix.is(&access, ".jpg") || suffix.is(&access, ".jpeg") { "image/jpeg" }
+        else if suffix.is(&access, ".gif") { "image/gif" }
+        else if suffix.is(&access, ".webp") { "image/webp" }
+        else if suffix.is(&access, ".ico") { "image/x-icon" }
+        else { "application/octet-stream" };
+    path = restore.restore(access);
+    content_type
+}

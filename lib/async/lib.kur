@@ -46,6 +46,7 @@ extern "C" fn kable_task_cancel(task: *u8) -> ();
 extern "C" fn kable_task_join(task: *u8) -> ();
 extern "C" fn kable_task_release(task: *u8) -> ();
 extern "C" fn kable_runner_wait(runner: *u8) -> ();
+extern "C" fn kable_runner_shield(runner: *u8, delta: i32) -> ();
 extern "C" fn kable_waitq_new() -> *u8;
 extern "C" fn kable_waitq_free(queue: *u8) -> ();
 extern "C" fn kable_waitq_park(runner: *u8, queue: *u8) -> u8;
@@ -664,6 +665,18 @@ impl Runner! {
         output
     }
 
+    /// A second `Runner!` for the same loop, for code that must carry the runner
+    /// through a raw pointer. Give it back with `forget` and never use both at once.
+    /// Caller: the original is not used until the alias has been forgotten.
+    unsafe fn alias(&mut self) -> Runner! {
+        let mut { loop } = self;
+        self = Runner!.{ loop };
+        Runner!.{ loop }
+    }
+
+    /// Ends an alias without releasing the loop, which its original still owns.
+    fn forget(self) { let { loop } = self; }
+
     /// Parks the calling task on a queue until a waker makes it ready on purpose,
     /// and returns true. Outside any task nothing parks: the loop takes one step
     /// and this returns false, so the caller must look again.
@@ -673,6 +686,21 @@ impl Runner! {
         let queued = unsafe kable_waitq_park(loop, queue);
         self = Runner!.{ loop };
         queued != 0
+    }
+
+    /// Runs `body` so that cancelling the task cannot interrupt the plans it starts.
+    /// The task still counts as cancelled, so plans it starts afterwards are cancelled
+    /// at once. Use it for the one thing that must finish, such as sending a response.
+    forall Env, Output.
+    fn shielded(&mut self, body: closure[Env](&mut _: Runner!) -> Output) -> Output {
+        let mut { loop } = self;
+        unsafe kable_runner_shield(loop, 1);
+        self = Runner!.{ loop };
+        let output = body(&mut self);
+        let mut { loop } = self;
+        unsafe kable_runner_shield(loop, -1);
+        self = Runner!.{ loop };
+        output
     }
 
     /// Drives every spawned task to its end. Tasks still running once the grace

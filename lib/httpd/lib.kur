@@ -5,7 +5,8 @@
 use std::fmt::Write;
 use async::Runner!;
 use async::lock::Shared;
-use http::{Body!, Method, RequestHead, Response!, ResponseBody!, ResponseFraming, validate_request_head};
+use http::{Body!, Method, RequestHead, Response!, ResponseBody!, ResponseFraming, select_file_range, validate_request_head};
+use package::{static_files, stream};
 use socket::{Listener!, Socket!, terminated};
 use std::array::Array!;
 use std::buffer::Buffer!;
@@ -18,12 +19,15 @@ use std::time::Duration;
 use task::{Completion, Pull, StreamOutcome, WriteItem};
 
 export Response!;
+export stream;
+export static_files;
 
 extern "C" fn kable_httpd_request_new(validate: unsafe fn(u8, u8, u32, u8, u8, u64, u64, *u8, usize, usize) -> u16) -> *u8;
 extern "C" fn kable_httpd_request_free(request: *u8) -> ();
 extern "C" fn kable_httpd_set_body_limit(request: *u8, limit: usize) -> ();
 extern "C" fn kable_httpd_take_body(request: *u8, length: *usize) -> *u8;
 extern "C" fn kable_httpd_content_length(request: *u8) -> u64;
+extern "C" fn kable_range_header(request: *u8, length: *usize) -> *u8;
 extern "C" fn kable_request_feed(request: *u8, bytes: *u8, length: usize) -> u16;
 extern "C" fn kable_request_resume(request: *u8) -> u16;
 extern "C" fn kable_request_eof(request: *u8) -> u16;
@@ -103,6 +107,28 @@ impl Request! {
         }
     }
 
+    /// A copy of the request target, path and query.
+    fn target(&mut self) -> Buffer! {
+        let exists 'k. (access, bytes, restore) = self.inner.target.open();
+        let span = bytes.as_str();
+        let copy = f"{span}".write(&access, Buffer!::with_capacity(span.len()));
+        self.inner.target = restore.restore(access);
+        copy
+    }
+
+    /// Picks the status, first byte and byte count to send of a file of `total`
+    /// bytes, from the request's Range header: 200 for all of it, 206 for a part,
+    /// 416 when the range cannot be met.
+    fn select_range(&mut self, total: u64) -> (u16, u64, u64) {
+        let length = unsafe alloca[usize]();
+        let range = unsafe kable_range_header(self.parser, length);
+        let exists 'k. (brand, access) = Tag!::fresh();
+        let range = unsafe Str::from_raw_parts_branded(range, unsafe *length, brand);
+        let selected = select_file_range(&access, range, total);
+        access.dispose();
+        selected
+    }
+
     /// Ends the request and returns its connection for the response.
     fn finish(self) -> Socket! {
         let { inner, socket, parser, body_pending, json, length } = self;
@@ -157,24 +183,20 @@ fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_
 
 fn send(&mut runner: Runner!, socket: Socket!, response: Response!, head: bool, http10: bool) -> Socket! {
     let (response, body) = response.into_parts();
-    let (response, bytes) = match body {
-        Buffered(bytes) => (response, bytes),
-        // This server only sends whole bodies.
-        Streamed(stream) => {
-            stream.destroy();
-            let (fallback, replacement) = Response!::rejected(500).into_parts();
-            match replacement {
-                Buffered(bytes) => (fallback, bytes),
-                Streamed(other) => { other.destroy(); (fallback, Buffer!::new()) },
-            }
+    match body {
+        Buffered(bytes) => {
+            let mut bytes = bytes;
+            let length = &bytes.len() as u64;
+            let headers = response.encode(ResponseFraming::Fixed.(length), http10);
+            let wire = if head { bytes.dispose(); headers } else { headers.put(bytes) };
+            // The response finishes, within its write limit, even during shutdown.
+            let (socket, status) = &mut runner.shielded(|&mut lane| {
+                &mut lane.run(socket.send_within(wire, Duration::from_millis(WRITE_TIMEOUT)))
+            });
+            socket
         },
-    };
-    let mut bytes = bytes;
-    let length = &bytes.len() as u64;
-    let headers = response.encode(ResponseFraming::Fixed.(length), http10);
-    let wire = if head { bytes.dispose(); headers } else { headers.put(bytes) };
-    let (socket, status) = &mut runner.run(socket.send_within(wire, Duration::from_millis(WRITE_TIMEOUT)));
-    socket
+        Streamed(body) => stream::send(&mut runner, socket, body, response, head, http10),
+    }
 }
 
 /// Serves one request on the connection, then closes it.
@@ -242,7 +264,8 @@ fn serve(&mut runner: Runner!, listener: Listener!, handler: closure[Env](&mut _
     listener.close();
 }
 
-/// Runs `serve` until SIGINT or SIGTERM, then gives requests already in flight two seconds to finish.
+/// Runs `serve` until SIGINT or SIGTERM, then stops accepting and cancels connections that
+/// are reading or waiting. A response already being written finishes within its limit.
 forall Env where Copy[Env].
 fn serve_until_terminated(&mut runner: Runner!, listener: Listener!,
     handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
@@ -256,8 +279,8 @@ fn serve_until_terminated(&mut runner: Runner!, listener: Listener!,
     });
     let accepting = watcher.collect(&mut runner);
     accepting.collect(&mut runner);
-    // Requests in flight get a moment to finish; idle connections are cancelled after it.
-    &mut runner.drain(Duration::from_secs(2));
+    // Connections reading or waiting are cancelled at once; a response being written finishes.
+    &mut runner.drain(Duration::from_millis(0));
 }
 
 /// `serve_until_terminated` for handlers that share state. The handler gets the
