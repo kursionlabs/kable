@@ -1,0 +1,17 @@
+[package]
+name="socket"
+source_root="."
+c_sources=["native/socket.c"]
+link_flags=["-luv"]
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.async]
+path="../async"
+
+[dependencies.task]
+path="../task"
+
+[dependencies.tcp]
+path="../tcp"

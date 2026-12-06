@@ -1,0 +1,284 @@
+/* Sockets that live on a runner's loop between plans.
+ *
+ * Readiness is the loop's job, not the caller's: an operation registers while
+ * it runs and leaves nothing active once it retires, so a joined plan can
+ * always be collected. Cancelling a read or an accept retires at once. A write
+ * cannot be taken back from libuv, so cancelling one closes the socket and
+ * waits for the write's own callback, as the hosted TCP transport does. */
+#include <arpa/inet.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <uv.h>
+
+enum { READ_SIZE = 16384 };
+struct Accept;
+
+typedef struct {
+    uv_tcp_t handle;
+    int user_released;
+    int handle_closed;
+    int closing;
+    void (*read_ready)(uint8_t *);
+    uint8_t *read_context;
+    int32_t read_count;
+    size_t read_size;
+    struct Accept *waiting; /* listener only */
+    int pending;            /* listener only: a connection is queued */
+    char input[READ_SIZE];
+} Endpoint;
+
+typedef struct Accept {
+    Endpoint *listener;
+    Endpoint *accepted;
+    void (*ready)(uint8_t *);
+    uint8_t *context;
+    uv_timer_t defer;
+    int cancelled;
+    int status;
+} Accept;
+
+typedef struct {
+    Endpoint *socket;
+    uv_write_t request;
+    uv_buf_t buffer;
+    void (*ready)(uint8_t *);
+    uint8_t *context;
+    int status;
+} Write;
+
+static void maybe_free(Endpoint *endpoint) {
+    if (endpoint->user_released && endpoint->handle_closed) free(endpoint);
+}
+
+static void endpoint_closed(uv_handle_t *handle) {
+    Endpoint *endpoint = handle->data;
+    endpoint->handle_closed = 1;
+    maybe_free(endpoint);
+}
+
+static void close_endpoint(Endpoint *endpoint) {
+    if (!endpoint->closing) {
+        endpoint->closing = 1;
+        uv_close((uv_handle_t *)&endpoint->handle, endpoint_closed);
+    }
+}
+
+void kable_socket_close(uint8_t *raw) {
+    Endpoint *endpoint = (Endpoint *)raw;
+    endpoint->user_released = 1;
+    close_endpoint(endpoint);
+    maybe_free(endpoint);
+}
+
+static Endpoint *new_endpoint(uv_loop_t *loop, int32_t *error) {
+    Endpoint *endpoint = calloc(1, sizeof *endpoint);
+    if (!endpoint) { *error = UV_ENOMEM; return NULL; }
+    int status = uv_tcp_init(loop, &endpoint->handle);
+    if (status < 0) { free(endpoint); *error = status; return NULL; }
+    endpoint->handle.data = endpoint;
+    return endpoint;
+}
+
+/* ---- reads ---- */
+
+static void allocate_read(uv_handle_t *handle, size_t suggested, uv_buf_t *buffer) {
+    (void)suggested;
+    Endpoint *endpoint = handle->data;
+    *buffer = uv_buf_init(endpoint->input, READ_SIZE);
+}
+
+uint8_t kable_socket_stop_read(uint8_t *raw) {
+    Endpoint *endpoint = (Endpoint *)raw;
+    if (!endpoint->closing) uv_read_stop((uv_stream_t *)&endpoint->handle);
+    endpoint->read_ready = NULL;
+    return 0;
+}
+
+static void read_done(uv_stream_t *stream, ssize_t count, const uv_buf_t *buffer) {
+    (void)buffer;
+    Endpoint *endpoint = stream->data;
+    if (count == 0 || !endpoint->read_ready) return;
+    endpoint->read_count = count == UV_EOF ? 0 : (int32_t)count;
+    void (*ready)(uint8_t *) = endpoint->read_ready;
+    uint8_t *context = endpoint->read_context;
+    kable_socket_stop_read((uint8_t *)endpoint);
+    ready(context);
+}
+
+int32_t kable_socket_start_read(uint8_t *raw, uint8_t *loop, void (*ready)(uint8_t *), uint8_t *context) {
+    (void)loop;
+    Endpoint *endpoint = (Endpoint *)raw;
+    if (endpoint->closing) return UV_ECANCELED;
+    if (endpoint->read_ready) return UV_EBUSY;
+    int status = uv_read_start((uv_stream_t *)&endpoint->handle, allocate_read, read_done);
+    if (status == 0) {
+        endpoint->read_ready = ready;
+        endpoint->read_context = context;
+    }
+    return status;
+}
+
+/* The bytes are borrowed until the next read. */
+int32_t kable_socket_read_result(uint8_t *raw, uint8_t **bytes) {
+    Endpoint *endpoint = (Endpoint *)raw;
+    *bytes = (uint8_t *)endpoint->input;
+    return endpoint->read_count;
+}
+
+/* ---- writes ---- */
+
+uint8_t *kable_socket_new_write(uint8_t *raw, uint8_t *bytes, size_t len) {
+    static char empty;
+    Write *write = calloc(1, sizeof *write);
+    if (!write) return NULL;
+    write->socket = (Endpoint *)raw;
+    if (len > UINT32_MAX) write->status = UV_EINVAL;
+    else write->buffer = uv_buf_init(len ? (char *)bytes : &empty, (unsigned int)len);
+    return (uint8_t *)write;
+}
+
+static void write_done(uv_write_t *request, int status) {
+    Write *write = request->data;
+    write->status = status;
+    write->ready(write->context);
+}
+
+int32_t kable_socket_start_write(uint8_t *raw, uint8_t *loop, void (*ready)(uint8_t *), uint8_t *context) {
+    (void)loop;
+    Write *write = (Write *)raw;
+    if (!write) return UV_ENOMEM;
+    if (write->status < 0) return write->status;
+    if (write->socket->closing) return UV_ECANCELED;
+    write->ready = ready;
+    write->context = context;
+    write->request.data = write;
+    return uv_write(&write->request, (uv_stream_t *)&write->socket->handle, &write->buffer, 1, write_done);
+}
+
+uint8_t kable_socket_stop_write(uint8_t *raw) {
+    close_endpoint(((Write *)raw)->socket);
+    return 1;
+}
+
+int32_t kable_socket_collect_write(uint8_t *raw) {
+    Write *write = (Write *)raw;
+    if (!write) return UV_ENOMEM;
+    int status = write->status;
+    free(write);
+    return status;
+}
+
+/* ---- listening ---- */
+
+static void finish_accept(Accept *accept) {
+    Endpoint *listener = accept->listener;
+    listener->pending = 0;
+    listener->waiting = NULL;
+    uv_unref((uv_handle_t *)&listener->handle);
+    if (accept->cancelled) {
+        accept->status = UV_ECANCELED;
+        return;
+    }
+    int32_t error = 0;
+    Endpoint *socket = new_endpoint(listener->handle.loop, &error);
+    if (!socket) { accept->status = error; return; }
+    accept->status = uv_accept((uv_stream_t *)&listener->handle, (uv_stream_t *)&socket->handle);
+    if (accept->status < 0) { kable_socket_close((uint8_t *)socket); return; }
+    accept->accepted = socket;
+}
+
+static void connection_arrived(uv_stream_t *stream, int status) {
+    Endpoint *listener = stream->data;
+    Accept *accept = listener->waiting;
+    if (status < 0 || !accept) {
+        listener->pending = status == 0;
+        if (accept) {
+            listener->waiting = NULL;
+            uv_unref((uv_handle_t *)&listener->handle);
+            accept->status = status;
+            accept->ready(accept->context);
+        }
+        return;
+    }
+    finish_accept(accept);
+    accept->ready(accept->context);
+}
+
+uint8_t *kable_listener_open(uint8_t *loop, uint16_t port, int32_t *error) {
+    struct sockaddr_in address;
+    *error = uv_ip4_addr("127.0.0.1", port, &address);
+    if (*error < 0) return NULL;
+    Endpoint *listener = new_endpoint((uv_loop_t *)loop, error);
+    if (!listener) return NULL;
+    *error = uv_tcp_bind(&listener->handle, (const struct sockaddr *)&address, 0);
+    if (*error == 0) *error = uv_listen((uv_stream_t *)&listener->handle, 128, connection_arrived);
+    if (*error < 0) { kable_socket_close((uint8_t *)listener); return NULL; }
+    /* An idle listener must not keep a run alive; an accept in flight holds it. */
+    uv_unref((uv_handle_t *)&listener->handle);
+    return (uint8_t *)listener;
+}
+
+uint16_t kable_listener_port(uint8_t *raw) {
+    Endpoint *listener = (Endpoint *)raw;
+    struct sockaddr_in address;
+    int len = sizeof address;
+    if (uv_tcp_getsockname(&listener->handle, (struct sockaddr *)&address, &len) != 0) return 0;
+    return ntohs(address.sin_port);
+}
+
+uint8_t *kable_accept_new(uint8_t *raw) {
+    Accept *accept = calloc(1, sizeof *accept);
+    if (accept) accept->listener = (Endpoint *)raw;
+    return (uint8_t *)accept;
+}
+
+static void deferred_accept(uv_timer_t *timer) {
+    Accept *accept = timer->data;
+    finish_accept(accept);
+    uv_close((uv_handle_t *)timer, (uv_close_cb)NULL);
+    accept->ready(accept->context);
+}
+
+int32_t kable_accept_start(uint8_t *raw, uint8_t *loop, void (*ready)(uint8_t *), uint8_t *context) {
+    Accept *accept = (Accept *)raw;
+    if (!accept) return UV_ENOMEM;
+    Endpoint *listener = accept->listener;
+    if (listener->closing) return UV_ECANCELED;
+    if (listener->waiting) return UV_EBUSY;
+    accept->ready = ready;
+    accept->context = context;
+    uv_ref((uv_handle_t *)&listener->handle);
+    if (!listener->pending) {
+        listener->waiting = accept;
+        return 0;
+    }
+    /* A queued connection still completes on the loop, not inside start. */
+    int status = uv_timer_init((uv_loop_t *)loop, &accept->defer);
+    if (status < 0) { uv_unref((uv_handle_t *)&listener->handle); return status; }
+    accept->defer.data = accept;
+    listener->waiting = accept;
+    return uv_timer_start(&accept->defer, deferred_accept, 0, 0);
+}
+
+uint8_t kable_accept_stop(uint8_t *raw) {
+    Accept *accept = (Accept *)raw;
+    Endpoint *listener = accept->listener;
+    if (listener->waiting == accept && !uv_is_active((uv_handle_t *)&accept->defer)) {
+        listener->waiting = NULL;
+        uv_unref((uv_handle_t *)&listener->handle);
+        return 0;
+    }
+    /* The deferred completion still runs; it reports the cancellation. */
+    accept->cancelled = 1;
+    return 1;
+}
+
+/* Returns the connection on success; the caller owns it. */
+int32_t kable_accept_collect(uint8_t *raw, uint8_t **socket) {
+    Accept *accept = (Accept *)raw;
+    if (!accept) return UV_ENOMEM;
+    int status = accept->status;
+    *socket = (uint8_t *)accept->accepted;
+    free(accept);
+    return status;
+}

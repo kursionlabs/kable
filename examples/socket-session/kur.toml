@@ -1,0 +1,17 @@
+[package]
+name="socket_session"
+source_root="."
+kind="executable"
+entry="main"
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.task]
+path="../../lib/task"
+
+[dependencies.async]
+path="../../lib/async"
+
+[dependencies.socket]
+path="../../lib/socket"

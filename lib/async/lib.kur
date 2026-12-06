@@ -37,6 +37,9 @@ extern "C" fn kable_scope_run(scope: *u8, root: usize, end_ms: u64, timed: u8) -
 extern "C" fn kable_runner_new() -> *u8;
 extern "C" fn kable_runner_run(loop: *u8, scope: *u8, root: usize, end_ms: u64, timed: u8) -> u8;
 extern "C" fn kable_runner_free(loop: *u8) -> ();
+extern "C" fn kable_runner_loop(runner: *u8, error: *i32) -> *u8;
+extern "C" fn kable_runner_spawn(runner: *u8, entry: unsafe fn(*u8, *u8) -> (), argument: *u8) -> ();
+extern "C" fn kable_runner_wait(runner: *u8) -> ();
 extern "C" fn kable_scope_result(scope: *u8, id: usize) -> i32;
 extern "C" fn kable_scope_free(scope: *u8) -> ();
 extern "C" fn kable_file_close_descriptor(fd: i32) -> i32;
@@ -546,10 +549,55 @@ fn run_with_deadline(task: Task, duration: Duration) -> Output {
     run_standalone(task, Option::Some.(deadline))
 }
 
+forall Env.
+struct TaskPayload { f: closure[Env](&mut _: Runner!) -> () }
+
+/// Runs on the task's own stack. Takes the payload, then ends the lane
+/// without releasing the loop, which the spawner's runner still owns.
+forall Env.
+unsafe fn task_entry(runner: *u8, raw: *u8) -> () {
+    let { f } = unsafe *(unsafe (raw as *TaskPayload[Env]));
+    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
+    let mut lane = Runner!.{ loop: runner };
+    f(&mut lane);
+    let { loop } = lane;
+}
+
 /// Owns the libuv loop lent by with_runner.
 struct Runner! { loop: *u8 }
 
 impl Runner! {
+    /// Lends the event loop so a persistent handle, such as a socket, can register
+    /// on it. Returns null with a libuv code if the loop could not start.
+    /// Caller: the handle must be closed before the runner is released.
+    unsafe fn event_loop(&mut self, error: *i32) -> *u8 {
+        let mut { loop } = self;
+        let raw = unsafe kable_runner_loop(loop, error);
+        self = Runner!.{ loop };
+        raw
+    }
+
+    /// Starts straight-line code as a task on this loop. Inside the task,
+    /// `run` parks it instead of blocking the thread, so other tasks proceed
+    /// while it waits. The task gets its own `&mut Runner!` for the same loop.
+    /// It begins when the spawner next waits or ends, and wait drives it.
+    forall Env.
+    fn spawn(&mut self, body: closure[Env](&mut _: Runner!) -> ()) {
+        let mut { loop } = self;
+        let boxed = HeapAllocator::alloc(sizeof[TaskPayload[Env]]());
+        let raw = boxed.into_raw();
+        unsafe *(unsafe (raw as *TaskPayload[Env])) = TaskPayload.{ f: body };
+        unsafe kable_runner_spawn(loop, task_entry[Env], raw);
+        self = Runner!.{ loop };
+    }
+
+    /// Drives every spawned task to its end.
+    fn wait(&mut self) {
+        let mut { loop } = self;
+        unsafe kable_runner_wait(loop);
+        self = Runner!.{ loop };
+    }
+
     /// Runs and joins one plan on this loop.
     forall Task, Output where Plan[Task, Scope! -> Output].
     fn run(&mut self, task: Task) -> Output {

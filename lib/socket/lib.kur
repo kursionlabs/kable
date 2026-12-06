@@ -1,0 +1,166 @@
+//! Sockets that stay registered on a runner between plans, so sequential code
+//! can read, write, and decide on `&mut runner` without handing the
+//! connection to a callback.
+use std::fmt::Write;
+use async::Runner!;
+use std::buffer::Buffer!;
+use std::mem::alloca;
+use std::option::{Option, Result};
+use std::ptr::{is_null, null};
+use task::{Completion, Failure, PlanOutput, WriteItem, Pull, StreamOutcome};
+use tcp::OperationPlan!;
+
+extern "C" fn kable_socket_close(socket: *u8) -> ();
+extern "C" fn kable_socket_start_read(socket: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_socket_stop_read(socket: *u8) -> u8;
+extern "C" fn kable_socket_read_result(socket: *u8, bytes: *(*u8)) -> i32;
+extern "C" fn kable_socket_new_write(socket: *u8, bytes: *u8, len: usize) -> *u8;
+extern "C" fn kable_socket_start_write(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_socket_stop_write(request: *u8) -> u8;
+extern "C" fn kable_socket_collect_write(request: *u8) -> i32;
+extern "C" fn kable_listener_open(loop: *u8, port: u16, error: *i32) -> *u8;
+extern "C" fn kable_listener_port(listener: *u8) -> u16;
+extern "C" fn kable_accept_new(listener: *u8) -> *u8;
+extern "C" fn kable_accept_start(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_accept_stop(request: *u8) -> u8;
+extern "C" fn kable_accept_collect(request: *u8, socket: *(*u8)) -> i32;
+
+/// A connected socket registered on the runner that accepted it.
+/// Close it before the runner is released.
+struct Socket! { raw: *u8 }
+
+/// A listening socket registered on a runner.
+struct Listener! { raw: *u8 }
+
+impl Socket! {
+    /// Releases the socket. Pending libuv callbacks finish when the runner closes.
+    fn close(self) {
+        let mut { raw } = self;
+        unsafe kable_socket_close(raw);
+    }
+}
+
+impl Listener! {
+    /// Listens on 127.0.0.1. Port zero lets the OS choose.
+    fn open(&mut runner: Runner!, port: u16) -> Result[Listener!, i32] {
+        let error = unsafe alloca[i32]();
+        let loop = unsafe &mut runner.event_loop(error);
+        if is_null(loop) { return Result::Err.(unsafe *error); }
+        let raw = unsafe kable_listener_open(loop, port, error);
+        if is_null(raw) { Result::Err.(unsafe *error) } else { Result::Ok.(Listener!.{ raw }) }
+    }
+
+    fn port(&mut self) -> u16 {
+        let mut { raw } = self;
+        let port = unsafe kable_listener_port(raw);
+        self = Listener!.{ raw };
+        port
+    }
+
+    /// Plans one accept. The listener returns with the connection on success.
+    fn accept(self) -> OperationPlan![Listener!, (Listener!, Completion[Socket!])] {
+        OperationPlan!.{
+            state: self, prepare: prepare_accept, start: kable_accept_start,
+            stop: kable_accept_stop, finish: finish_accept, context: null(), id: Option::None,
+        }
+    }
+
+    fn close(self) {
+        let mut { raw } = self;
+        unsafe kable_socket_close(raw);
+    }
+}
+
+fn prepare_accept(&mut listener: Listener!) -> *u8 {
+    let mut { raw } = listener;
+    listener = Listener!.{ raw };
+    unsafe kable_accept_new(raw)
+}
+
+fn finish_accept(listener: Listener!, request: *u8, completion: Completion[()]) -> (Listener!, Completion[Socket!]) {
+    let socket = unsafe alloca[*u8]();
+    // Collection frees the request on every outcome.
+    let status = unsafe kable_accept_collect(request, socket);
+    let accepted = status >= 0 && !is_null(unsafe *socket);
+    let outcome = match completion {
+        Ready => if accepted { Completion::Ready.(Socket!.{ raw: unsafe *socket }) }
+                 else { Completion::Failed.(Failure::Operation.(status)) },
+        TimedOut | Cancelled => {
+            if accepted { unsafe kable_socket_close(unsafe *socket); }
+            Completion::Cancelled
+        },
+        Failed(failure) => {
+            if accepted { unsafe kable_socket_close(unsafe *socket); }
+            Completion::Failed.(failure)
+        },
+    };
+    (listener, outcome)
+}
+
+fn prepare_read(&mut socket: Socket!) -> *u8 {
+    let mut { raw } = socket;
+    socket = Socket!.{ raw };
+    raw
+}
+
+fn finish_read(socket: Socket!, context: *u8, completion: Completion[()]) -> (Socket!, StreamOutcome[Buffer!]) {
+    let outcome = match completion {
+        Ready => unsafe read_result(context),
+        TimedOut => StreamOutcome::TimedOut,
+        Cancelled => StreamOutcome::Cancelled,
+        Failed(failure) => StreamOutcome::Failed.(failure),
+    };
+    (socket, outcome)
+}
+
+unsafe fn read_result(raw: *u8) -> StreamOutcome[Buffer!] {
+    let data = unsafe alloca[*u8]();
+    let count = unsafe kable_socket_read_result(raw, data);
+    if count > 0 {
+        let length = count as usize;
+        StreamOutcome::Item.(unsafe Buffer!::with_capacity(length).write_raw(unsafe *data, length))
+    } else if count == 0 {
+        StreamOutcome::Eof
+    } else {
+        StreamOutcome::Failed.(Failure::Operation.(count))
+    }
+}
+
+instance Pull[Socket! -> OperationPlan![Socket!, (Socket!, StreamOutcome[Buffer!])]] {
+    /// Plans one read. EOF hands back the socket so its write side stays usable.
+    fn next(source: Socket!) -> OperationPlan![Socket!, (Socket!, StreamOutcome[Buffer!])] {
+        OperationPlan!.{
+            state: source, prepare: prepare_read, start: kable_socket_start_read,
+            stop: kable_socket_stop_read, finish: finish_read, context: null(), id: Option::None,
+        }
+    }
+}
+
+fn prepare_write(&mut state: (Socket!, Buffer!)) -> *u8 {
+    let mut ({ raw }, bytes) = state;
+    let request = unsafe kable_socket_new_write(raw, unsafe &bytes.as_ptr(), &bytes.len());
+    state = (Socket!.{ raw }, bytes);
+    request
+}
+
+fn finish_write(state: (Socket!, Buffer!), request: *u8, completion: Completion[()])
+    -> (Socket!, Buffer!, Completion[()]) {
+    let (socket, bytes) = state;
+    let status = unsafe kable_socket_collect_write(request);
+    let completion = completion.and_then(|unit| {
+        if status < 0 { Completion::Failed.(Failure::Operation.(status)) } else { Completion::Ready.(unit) }
+    });
+    (socket, bytes, completion)
+}
+
+instance WriteItem[Socket! -> Buffer!, OperationPlan![(Socket!, Buffer!), (Socket!, Buffer!, Completion[()])]] {
+    /// Returns the socket and buffer after the write joins. Cancelling an
+    /// in-flight write closes the socket, and the write may be partial.
+    fn write(socket: Socket!, bytes: Buffer!)
+        -> OperationPlan![(Socket!, Buffer!), (Socket!, Buffer!, Completion[()])] {
+        OperationPlan!.{
+            state: (socket, bytes), prepare: prepare_write, start: kable_socket_start_write,
+            stop: kable_socket_stop_write, finish: finish_write, context: null(), id: Option::None,
+        }
+    }
+}

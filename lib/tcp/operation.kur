@@ -15,7 +15,7 @@ use task::{Completion, Failure, PlanOutput, WriteItem, Pull, StreamOutcome};
 use task::driver::Plan;
 
 forall State, Output.
-struct OperationPlan! {
+exposed struct OperationPlan! {
     state: State,
     prepare: fn(&mut _: State) -> *u8,
     start: unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32,

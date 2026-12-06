@@ -1,7 +1,10 @@
+#define _GNU_SOURCE
 #include "scope.h"
 #include "timer.h"
 
 #include <stdlib.h>
+#include <sys/mman.h>
+#include <ucontext.h>
 
 enum { TIMER, PAIR, OPERATION };
 /* Matches the event bridge in async/lib.kur. */
@@ -49,11 +52,34 @@ struct Scope {
     uint8_t deadline_expired;
 };
 
-typedef struct {
+/* A task is straight-line code on its own stack. Waiting on a plan parks the
+   stack and returns to the loop, so one thread interleaves many tasks. */
+typedef struct Task {
+    ucontext_t context;
+    ucontext_t *caller;
+    void *stack;
+    struct Runner *runner;
+    void (*entry)(uint8_t *, uint8_t *);
+    uint8_t *argument;
+    int finished;
+    struct Task *next;
+} Task;
+
+typedef struct Runner {
     uv_loop_t loop;
     int start_error;
     int attempted;
+    Task *current;
+    Task *ready_head;
+    Task *ready_tail;
+    size_t live;
 } Runner;
+
+static void park_task(struct Task *task);
+static void wake_task(void *context);
+uv_loop_t *kable_runner_loop(uint8_t *raw, int32_t *error);
+enum { TASK_STACK = 256 * 1024 };
+static _Thread_local Task *starting_task;
 
 uint8_t *kable_scope_new(uint8_t *policy, policy_add_leaf add_leaf,
     policy_add_pair add_pair, policy_event event) {
@@ -390,10 +416,51 @@ uint8_t kable_chain_stop(uint8_t *raw) {
 
 void kable_chain_free(uint8_t *raw) { free(raw); }
 
-static void require_closed_handle(uv_handle_t *handle, void *context) {
-    (void)handle;
+static void require_idle_handle(uv_handle_t *handle, void *context) {
     (void)context;
-    abort();
+    if ((uv_is_active(handle) && uv_has_ref(handle)) || uv_is_closing(handle)) abort();
+}
+
+static void park_task(struct Task *task) { swapcontext(&task->context, task->caller); }
+
+static void resume_task(Task *task) {
+    Runner *runner = task->runner;
+    ucontext_t here;
+    Task *outer = runner->current;
+    task->caller = &here;
+    runner->current = task;
+    starting_task = task;
+    swapcontext(&here, &task->context);
+    runner->current = outer;
+    if (task->finished) {
+        munmap(task->stack, TASK_STACK);
+        free(task);
+        runner->live--;
+    }
+}
+
+/* Starts tasks spawned while another was running, once it parks or ends. */
+static void start_ready(Runner *runner) {
+    while (!runner->current && runner->ready_head) {
+        Task *task = runner->ready_head;
+        runner->ready_head = task->next;
+        if (!runner->ready_head) runner->ready_tail = NULL;
+        resume_task(task);
+    }
+}
+
+static void wake_task(void *context) {
+    Task *task = context;
+    Runner *runner = task->runner;
+    resume_task(task);
+    start_ready(runner);
+}
+
+static void task_main(void) {
+    Task *task = starting_task;
+    task->entry((uint8_t *)task->runner, task->argument);
+    task->finished = 1;
+    setcontext(task->caller);
 }
 
 static uint8_t runner_run(Runner *runner, Scope *scope, size_t root, uint64_t end_ms, uint8_t timed) {
@@ -413,15 +480,36 @@ static uint8_t runner_run(Runner *runner, Scope *scope, size_t root, uint64_t en
     }
 
     uv_loop_t *loop = &runner->loop;
+    if (runner->current) {
+        Task *task = runner->current;
+        if (kable_scope_start((uint8_t *)scope, root, loop, end_ms, timed, wake_task, task)) park_task(task);
+        return scope->deadline_expired;
+    }
     kable_scope_start((uint8_t *)scope, root, loop, end_ms, timed, NULL, NULL);
     if (uv_run(loop, UV_RUN_DEFAULT) != 0 || report(scope, PENDING, 0)) abort();
-    /* Inactive handles also have to close before the scope's storage is freed. */
-    uv_walk(loop, require_closed_handle, NULL);
+    /* Persistent handles may stay registered between runs, but none may still be
+       doing work for a joined scope. */
+    uv_walk(loop, require_idle_handle, NULL);
     return scope->deadline_expired;
 }
 
 static void runner_close(Runner *runner) {
-    if (runner->attempted && runner->start_error == 0 && uv_loop_close(&runner->loop) != 0) abort();
+    if (!runner->attempted || runner->start_error != 0) return;
+    /* Handles the owner closed finish closing here. A handle still open is a leak. */
+    uv_run(&runner->loop, UV_RUN_DEFAULT);
+    if (uv_loop_close(&runner->loop) != 0) abort();
+}
+
+/* Initializes the loop on first use so a persistent handle can register on it. */
+uv_loop_t *kable_runner_loop(uint8_t *raw, int32_t *error) {
+    Runner *runner = (Runner *)raw;
+    if (!runner) { *error = UV_ENOMEM; return NULL; }
+    if (!runner->attempted) {
+        runner->attempted = 1;
+        runner->start_error = uv_loop_init(&runner->loop);
+    }
+    *error = runner->start_error;
+    return runner->start_error < 0 ? NULL : &runner->loop;
 }
 
 uint8_t kable_scope_run(uint8_t *raw, size_t root, uint64_t end_ms, uint8_t timed) {
@@ -464,4 +552,40 @@ void kable_scope_free(uint8_t *raw) {
     report(scope, DESTROY, 0);
     free(scope->nodes);
     free(scope);
+}
+
+/* Runs entry(runner, argument) as a task. It starts when the spawner parks or ends,
+   or when wait is called, so spawning never reenters the caller. */
+void kable_runner_spawn(uint8_t *raw, void (*entry)(uint8_t *, uint8_t *), uint8_t *argument) {
+    Runner *runner = (Runner *)raw;
+    int32_t error;
+    if (!kable_runner_loop(raw, &error)) abort();
+    Task *task = calloc(1, sizeof *task);
+    if (!task) abort();
+    task->stack = mmap(NULL, TASK_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+    if (task->stack == MAP_FAILED) abort();
+    mprotect(task->stack, 4096, PROT_NONE);
+    task->runner = runner;
+    task->entry = entry;
+    task->argument = argument;
+    getcontext(&task->context);
+    task->context.uc_stack.ss_sp = task->stack;
+    task->context.uc_stack.ss_size = TASK_STACK;
+    task->context.uc_link = NULL;
+    makecontext(&task->context, task_main, 0);
+    runner->live++;
+    if (runner->ready_tail) runner->ready_tail->next = task; else runner->ready_head = task;
+    runner->ready_tail = task;
+}
+
+/* Drives every task to the end. Tasks that wait on nothing the loop can deliver are a bug. */
+void kable_runner_wait(uint8_t *raw) {
+    Runner *runner = (Runner *)raw;
+    if (!runner->attempted || runner->start_error < 0) return;
+    start_ready(runner);
+    while (runner->live) {
+        uv_run(&runner->loop, UV_RUN_DEFAULT);
+        start_ready(runner);
+        if (runner->live && !uv_loop_alive(&runner->loop)) abort();
+    }
 }
