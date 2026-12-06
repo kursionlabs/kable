@@ -1,0 +1,106 @@
+//! A route table: a method and a path pattern for each handler. Dispatch picks
+//! the handler, serves HEAD with the GET handler, and answers 405 with an Allow
+//! header or 404 when nothing fits. Every handler is given the same context, so
+//! shared state, or `()` when there is none, is just a copyable value.
+use async::Runner!;
+use http::{Method, Response!};
+use package::{Request!, serve_until_terminated};
+use socket::Listener!;
+use std::collections::vec::OwnedVec!;
+use std::heap::HeapAllocator;
+use std::mem::sizeof;
+use std::option::Option;
+use std::str::Str;
+
+/// A handler waits with the runner, reads the request, and returns the response.
+forall C.
+struct Route { path: Str['static], method: Method, handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response! }
+
+forall C.
+struct Router! { routes: OwnedVec![Route[C]] }
+
+forall C.
+impl Router![C] {
+    fn new() -> Router![C] { Router!.{ routes: OwnedVec!::new[Route[C]]() } }
+
+    fn get(self, path: Str['static], handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response!) -> Router![C] {
+        self.add(path, Method::Get, handler)
+    }
+
+    fn post(self, path: Str['static], handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response!) -> Router![C] {
+        self.add(path, Method::Post, handler)
+    }
+
+    fn patch(self, path: Str['static], handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response!) -> Router![C] {
+        self.add(path, Method::Patch, handler)
+    }
+
+    fn add(self, path: Str['static], method: Method,
+        handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response!) -> Router![C] {
+        let mut { routes } = self;
+        &mut routes.push(Route.{ path, method, handler });
+        Router!.{ routes }
+    }
+}
+
+// HEAD is served by the GET handler. Each distinct handler method has one bit.
+fn method_bit(method: Method) -> u8 {
+    match method { Get | Head => 1, Post => 2, Patch => 4, Other => 0 }
+}
+
+fn unavailable(allowed: u8) -> Response! {
+    let names = match allowed {
+        1 => "GET, HEAD",
+        2 => "POST",
+        3 => "GET, HEAD, POST",
+        4 => "PATCH",
+        5 => "GET, HEAD, PATCH",
+        6 => "POST, PATCH",
+        7 => "GET, HEAD, POST, PATCH",
+        _ => return Response!::rejected(404),
+    };
+    Response!::method_not_allowed(names)
+}
+
+/// A read-only reference to a table that `serve_routes` owns until every task is done.
+forall C.
+struct Table { cell: *u8 }
+
+/// Finds the handler for the request and calls it. The table is read without
+/// waiting, so no other task can be using it at the same moment.
+forall C where Copy[C].
+fn dispatch(table: Table[C], &mut runner: Runner!, context: C, &mut request: Request!) -> Response! {
+    let mut routes = unsafe *(unsafe (table.cell as *OwnedVec![Route[C]]));
+    let requested = method_bit(&request.method());
+    let mut allowed = 0u8;
+    let mut selected = Option::None;
+    let mut index = 0usize;
+    while index < &mut routes.len() && selected.is_none() {
+        let route = &mut routes.get(index).unwrap();
+        if &mut request.match_route(route.path) {
+            let bit = method_bit(route.method);
+            allowed = allowed | bit;
+            if requested == bit { selected = Option::Some.(route.handler); }
+        }
+        index = index + 1;
+    }
+    unsafe *(unsafe (table.cell as *OwnedVec![Route[C]])) = routes;
+    match selected {
+        Some(handler) => handler(&mut runner, context, &mut request),
+        None => unavailable(allowed),
+    }
+}
+
+/// Serves the routes until SIGINT or SIGTERM, as `serve_until_terminated` does.
+forall C where Copy[C].
+fn serve_routes(&mut runner: Runner!, listener: Listener!, context: C, router: Router![C]) {
+    let { routes } = router;
+    let cell = HeapAllocator::alloc(sizeof[OwnedVec![Route[C]]]()).into_raw();
+    unsafe *(unsafe (cell as *OwnedVec![Route[C]])) = routes;
+    let table = Table.{ cell };
+    serve_until_terminated(&mut runner, listener,
+        |&mut lane, &mut request| dispatch(table, &mut lane, context, &mut request));
+    let routes = unsafe *(unsafe (cell as *OwnedVec![Route[C]]));
+    routes.dispose();
+    (unsafe HeapAllocator::adopt_raw(cell)).dispose();
+}

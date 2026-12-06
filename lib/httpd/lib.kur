@@ -4,9 +4,8 @@
 //! everything it waits for it owns at every line.
 use std::fmt::Write;
 use async::Runner!;
-use async::lock::Shared;
 use http::{Body!, Method, RequestHead, Response!, ResponseBody!, ResponseFraming, select_file_range, validate_request_head};
-use package::{static_files, stream};
+use package::{router, static_files, stream};
 use socket::{Listener!, Socket!, terminated};
 use std::array::Array!;
 use std::buffer::Buffer!;
@@ -21,6 +20,7 @@ use task::{Completion, Pull, StreamOutcome, WriteItem};
 export Response!;
 export stream;
 export static_files;
+export router;
 
 extern "C" fn kable_httpd_request_new(validate: unsafe fn(u8, u8, u32, u8, u8, u64, u64, *u8, usize, usize) -> u16) -> *u8;
 extern "C" fn kable_httpd_request_free(request: *u8) -> ();
@@ -281,12 +281,4 @@ fn serve_until_terminated(&mut runner: Runner!, listener: Listener!,
     accepting.collect(&mut runner);
     // Connections reading or waiting are cancelled at once; a response being written finishes.
     &mut runner.drain(Duration::from_millis(0));
-}
-
-/// `serve_until_terminated` for handlers that share state. The handler gets the
-/// shared reference with each request and reaches the state through `with`.
-forall S, 'k.
-fn serve_until_terminated_shared(&mut runner: Runner!, listener: Listener!, shared: Shared[S, 'k],
-    handler: fn(&mut _: Runner!, Shared[S, 'k], &mut _: Request!) -> Response!) {
-    serve_until_terminated(&mut runner, listener, |&mut lane, &mut request| handler(&mut lane, shared, &mut request));
 }

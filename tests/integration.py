@@ -1307,6 +1307,16 @@ def check_httpd_body(binary):
                 with connect(port) as client:
                     client.sendall(request)
                     assert client.recv(12)[9:12] == status, (request, status)
+            # The route table: unknown paths, wrong methods, and HEAD through GET.
+            assert_response(exchange(port, b"GET /nope HTTP/1.1\r\nHost: x\r\n\r\n"), 404, b"Not Found\n")
+            allow = assert_response(exchange(port, b"GET /echo HTTP/1.1\r\nHost: x\r\n\r\n"), 405,
+                                    b"Method Not Allowed\n")
+            assert allow[b"allow"] == b"POST", allow
+            allow = assert_response(exchange(port, b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"),
+                                    405, b"Method Not Allowed\n")
+            assert allow[b"allow"] == b"GET, HEAD", allow
+            assert_response(exchange(port, b"HEAD / HTTP/1.1\r\nHost: x\r\n\r\n"), 200, b"Hello from Kable!\n",
+                            head=True)
             process.terminate()
             assert process.wait(timeout=5) == 0
         finally:
