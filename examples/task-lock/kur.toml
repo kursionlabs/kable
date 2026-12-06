@@ -1,0 +1,15 @@
+[package]
+name="task_lock"
+source_root="."
+kind="executable"
+entry="main"
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.task]
+path="../../lib/task"
+
+[dependencies.async]
+path="../../lib/async"
+

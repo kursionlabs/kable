@@ -1,0 +1,120 @@
+//! State shared by tasks on one runner, reached only by holding its capability.
+//!
+//! `State!::open` seals a fresh brand `'k`. The value's write capability,
+//! `Exclusive!['k]`, is a linear token kept in a gate. A task takes the token with
+//! `lock`, which parks the task while another holds it, and returns it with
+//! `unlock`. Reading or writing the value needs `&mut` of that token, so two
+//! accesses to one value cannot overlap, and a task cannot forget to unlock.
+//! `Shared` is a copyable reference any task may hold; without the token it is
+//! just a name.
+use package::Runner!;
+use std::heap::HeapAllocator;
+use std::mem::sizeof;
+use std::option::Option;
+use std::process::trap;
+use std::cap::Exclusive!;
+use std::mem::Ref;
+use std::owned::{Allocation!, Owned!};
+
+extern "C" fn kable_waitq_new() -> *u8;
+extern "C" fn kable_waitq_free(queue: *u8) -> ();
+extern "C" fn kable_waitq_wake(queue: *u8) -> ();
+
+/// Where the token waits while nobody holds the lock, and the tasks waiting for it.
+/// Copyable raw handles: only `lock` and `unlock` touch them, each in one step
+/// that cannot be interrupted by another task.
+forall 'k.
+struct Gate { slot: *Option[Exclusive!['k]], queue: *u8 }
+
+/// The owner of shared state. It can end only once every task is done with it.
+forall S, 'k.
+struct State! { allocation: Allocation![S, 'k], gate: Gate['k] }
+
+/// A copyable reference to shared state.
+forall S, 'k.
+struct Shared { value: Ref[S, 'k], gate: Gate['k] }
+
+forall S where Sized[S].
+impl State![S] {
+    /// Moves `value` onto the heap under a fresh brand and returns its owner and a
+    /// reference. The brand is sealed, so only a function generic over `'k`
+    /// can pass the reference on, which is what ties it to this state.
+    fn open(value: S) -> exists 'k. (State![S, 'k], Shared[S, 'k]) {
+        let exists 'k. (allocation, token, value) = Owned!::new(value).open();
+        let slot = HeapAllocator::alloc(sizeof[Option[Exclusive!['k]]]()).into_raw();
+        let slot = unsafe (slot as *Option[Exclusive!['k]]);
+        unsafe *slot = Option::Some.(token);
+        let gate = Gate.{ slot, queue: unsafe kable_waitq_new() };
+        pack 'k. (State!.{ allocation, gate }, Shared.{ value, gate })
+    }
+}
+
+forall S, 'k where Sized[S].
+impl State![S, 'k] {
+    /// Returns the state. Traps if a task still holds the lock, which the caller
+    /// avoids by ending every task first (`runner.drain`).
+    fn into_inner(self) -> S {
+        let { allocation, gate } = self;
+        let token = match take_token(gate) {
+            Some(token) => token,
+            None => trap(),
+        };
+        unsafe kable_waitq_free(gate.queue);
+        (unsafe HeapAllocator::adopt_raw(unsafe (gate.slot as *u8))).dispose();
+        allocation.close(token).into_value()
+    }
+}
+
+forall 'k.
+fn take_token(gate: Gate['k]) -> Option[Exclusive!['k]] {
+    let held = unsafe *gate.slot;
+    unsafe *gate.slot = Option::None;
+    held
+}
+
+/// Takes the token, parking until it is free. A wake is only a hint, so it retries.
+forall 'k.
+fn loop_for_token(&mut runner: Runner!, gate: Gate['k]) -> Exclusive!['k] {
+    match take_token(gate) {
+        Some(token) => token,
+        None => {
+            unsafe &mut runner.park_on(gate.queue);
+            loop_for_token(&mut runner, gate)
+        },
+    }
+}
+
+forall S, 'k where Sized[S].
+impl Shared[S, 'k] {
+    /// Takes the write capability, parking the task while another holds it.
+    /// A cancelled task still gets its turn, and its next wait is cancelled.
+    fn lock(self, &mut runner: Runner!) -> Exclusive!['k] {
+        let { value, gate } = self;
+        loop_for_token(&mut runner, gate)
+    }
+
+    /// Returns the capability and wakes the longest waiter.
+    fn unlock(self, token: Exclusive!['k]) {
+        let { value, gate } = self;
+        unsafe *gate.slot = Option::Some.(token);
+        unsafe kable_waitq_wake(gate.queue);
+    }
+
+    /// Runs `change` on the value through a token from `lock`. The task may wait
+    /// between calls while holding it; the others park.
+    forall Output.
+    fn update(self, &mut token: Exclusive!['k], change: closure(&mut _: S) -> Output) -> Output {
+        self.value.update(&mut token, change)
+    }
+
+    /// Runs `change` on the value under the lock. `change` cannot wait, so the
+    /// lock is held only briefly, and it cannot reach this state again: the
+    /// capability it would need is already lent.
+    forall Output.
+    fn with(self, &mut runner: Runner!, change: closure(&mut _: S) -> Output) -> Output {
+        let mut token = self.lock(&mut runner);
+        let output = self.value.update(&mut token, change);
+        self.unlock(token);
+        output
+    }
+}

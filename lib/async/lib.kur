@@ -1,5 +1,5 @@
 //! Structured waits, joins, and bounded file operations on libuv.
-use package::{and_then, host};
+use package::{and_then, host, lock};
 use package::stream_collect::CollectBytes;
 use package::file_request::{
     FileRequest!, collect_chunk_count, collect_descriptor, collect_read, kable_file_chunk, kable_file_new,
@@ -20,6 +20,7 @@ use task::sequence::{Chain, ReadClock, Sequence!, SequenceOutcome, DriveStage, S
 
 export host;
 export CollectBytes;
+export lock;
 
 extern "C" fn kable_now_millis() -> u64;
 
@@ -45,6 +46,10 @@ extern "C" fn kable_task_cancel(task: *u8) -> ();
 extern "C" fn kable_task_join(task: *u8) -> ();
 extern "C" fn kable_task_release(task: *u8) -> ();
 extern "C" fn kable_runner_wait(runner: *u8) -> ();
+extern "C" fn kable_waitq_new() -> *u8;
+extern "C" fn kable_waitq_free(queue: *u8) -> ();
+extern "C" fn kable_waitq_park(runner: *u8, queue: *u8) -> ();
+extern "C" fn kable_waitq_wake(queue: *u8) -> ();
 extern "C" fn kable_runner_drain(runner: *u8, grace_ms: u64) -> ();
 extern "C" fn kable_scope_result(scope: *u8, id: usize) -> i32;
 extern "C" fn kable_scope_free(scope: *u8) -> ();
@@ -657,6 +662,14 @@ impl Runner! {
         unsafe kable_runner_restore_deadline(loop, previous);
         self = Runner!.{ loop };
         output
+    }
+
+    /// Parks the calling task on a queue until woken. A wake is only a hint, so
+    /// recheck what you waited for. Caller: `queue` is live and from `kable_waitq_new`.
+    unsafe fn park_on(&mut self, queue: *u8) {
+        let mut { loop } = self;
+        unsafe kable_waitq_park(loop, queue);
+        self = Runner!.{ loop };
     }
 
     /// Drives every spawned task to its end. Tasks still running once the grace

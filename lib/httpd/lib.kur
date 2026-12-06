@@ -4,8 +4,7 @@
 //! everything it waits for it owns at every line.
 use std::fmt::Write;
 use async::Runner!;
-use std::heap::HeapAllocator;
-use std::mem::sizeof;
+use async::lock::Shared;
 use http::{Body!, Method, RequestHead, Response!, ResponseBody!, ResponseFraming, validate_request_head};
 use socket::{Listener!, Socket!, terminated};
 use std::array::Array!;
@@ -261,44 +260,10 @@ fn serve_until_terminated(&mut runner: Runner!, listener: Listener!,
     &mut runner.drain(Duration::from_secs(2));
 }
 
-/// State owned by the caller and shared by every connection's handler.
-/// A connection reaches it through `Shared`, and only inside `update`.
-forall S.
-struct State! { cell: *u8 }
-
-/// A copyable reference to a `State!`. `update` runs a closure that cannot wait,
-/// so no task ever holds the state across a point where another could run.
-/// The owner must outlive every task that holds one.
-forall S.
-struct Shared { cell: *u8 }
-
-forall S where Sized[S].
-impl State![S] {
-    fn new(value: S) -> State![S] {
-        let cell = HeapAllocator::alloc(sizeof[S]()).into_raw();
-        unsafe *(unsafe (cell as *S)) = value;
-        State!.{ cell }
-    }
-
-    fn shared(&self) -> Shared[S] { Shared.{ cell: self.cell } }
-
-    /// Returns the state once every task has ended.
-    fn into_inner(self) -> S {
-        let { cell } = self;
-        let value = unsafe *(unsafe (cell as *S));
-        (unsafe HeapAllocator::adopt_raw(cell)).dispose();
-        value
-    }
-}
-
-forall S where Sized[S].
-impl Shared[S] {
-    forall Env, Output.
-    fn update(self, change: closure[Env](&mut _: S) -> Output) -> Output {
-        let { cell } = self;
-        let mut value = unsafe *(unsafe (cell as *S));
-        let output = change(&mut value);
-        unsafe *(unsafe (cell as *S)) = value;
-        output
-    }
+/// `serve_until_terminated` for handlers that share state. The handler gets the
+/// shared reference with each request and reaches the state through `with`.
+forall S, 'k.
+fn serve_until_terminated_shared(&mut runner: Runner!, listener: Listener!, shared: Shared[S, 'k],
+    handler: fn(&mut _: Runner!, Shared[S, 'k], &mut _: Request!) -> Response!) {
+    serve_until_terminated(&mut runner, listener, |&mut lane, &mut request| handler(&mut lane, shared, &mut request));
 }

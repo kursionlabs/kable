@@ -1315,6 +1315,55 @@ def check_httpd_body(binary):
     print("Kable straight-line HTTP body checks passed")
 
 
+def check_shared_state(lock, directory):
+    """Exclusion under contention holds, and a nested update does not compile."""
+    result = subprocess.run([lock], check=True, timeout=10, capture_output=True)
+    assert result.stdout == b"count=50\n", result.stdout
+    package = directory / "nested-update"
+    package.mkdir()
+    (package / "kur.toml").write_text(f"""
+[package]
+name="nested_update"
+source_root="."
+kind="executable"
+entry="main"
+
+[dependencies.std]
+path="{(ROOT / '../kursal/lib/std').resolve()}"
+
+[dependencies.async]
+path="{ROOT / 'lib/async'}"
+""")
+    (package / "lib.kur").write_text("""
+use async::{Runner!, with_runner};
+use async::lock::{Shared, State!};
+
+forall 'k.
+fn nested(&mut runner: Runner!, shared: Shared[u32, 'k]) -> u32 {
+    shared.with(&mut runner, |&mut outer| {
+        outer = 10;
+        shared.with(&mut runner, |&mut inner| { inner = 99; 0 })
+    })
+}
+
+fn main() -> i32 {
+    with_runner(|&mut runner| {
+        let exists 'k. (state, shared) = State!::open(1u32);
+        nested(&mut runner, shared);
+        let end = state.into_inner();
+        0
+    })
+}
+""")
+    build_attempt = subprocess.run(
+        [str(ROOT / "../kursal/bin/kursal"), "build", str(package), "-o", str(directory / "nested-update-bin")],
+        cwd=ROOT, capture_output=True, timeout=60,
+    )
+    assert build_attempt.returncode != 0, "a nested update on shared state compiled"
+    assert b"runner is captured" in build_attempt.stderr + build_attempt.stdout, build_attempt.stderr
+    print("Kable shared state checks passed")
+
+
 def check_task_examples(cancel, stress):
     started = time.monotonic()
     result = subprocess.run([cancel], check=True, timeout=10, capture_output=True)
@@ -1654,6 +1703,7 @@ def main():
             check_hello_server(httpd_hello)
             check_httpd_body(httpd_hello)
             check_todo_pipeline(build("examples/httpd-todos", Path(directory) / "httpd-todos"))
+            check_shared_state(build("examples/task-lock", Path(directory) / "task-lock"), Path(directory))
             check_task_examples(build("examples/task-cancel", Path(directory) / "task-cancel"),
                                 build("examples/task-stress", Path(directory) / "task-stress"))
             run_checks([str(binary)], args.check_timeout)
