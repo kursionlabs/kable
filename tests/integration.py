@@ -1942,7 +1942,7 @@ def check_http_parser(directory):
     binary = directory / "http-parser"
     subprocess.run([
         "cc", str(ROOT / "tests/http_parser.c"),
-        str(ROOT / "lib/server/native/request.c"), "-lllhttp", "-o", str(binary),
+        str(ROOT / "lib/httpd/native/request.c"), "-lllhttp", "-o", str(binary),
     ], check=True)
     subprocess.run([str(binary)], check=True, timeout=5)
     print("Kable HTTP parser memory checks passed")

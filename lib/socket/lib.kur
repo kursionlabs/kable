@@ -2,13 +2,12 @@
 //! can read, write, and decide on `&mut runner` without handing the
 //! connection to a callback.
 use std::fmt::Write;
-use async::Runner!;
+use async::{OperationPlan!, Runner!};
 use std::buffer::Buffer!;
 use std::mem::alloca;
 use std::option::{Option, Result};
 use std::ptr::{is_null, null};
 use task::{Completion, Failure, PlanOutput, WriteItem, Pull, StreamOutcome};
-use tcp::OperationPlan!;
 
 extern "C" fn kable_socket_close(socket: *u8) -> ();
 extern "C" fn kable_socket_start_read(socket: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;

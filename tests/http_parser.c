@@ -1,4 +1,4 @@
-#include "../lib/server/native/request.h"
+#include "../lib/httpd/native/request.h"
 
 #include <assert.h>
 #include <string.h>

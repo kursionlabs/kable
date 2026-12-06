@@ -5,7 +5,8 @@ use package::Connection!;
 use package::native::{
     kable_tcp_close, kable_tcp_schedule, kable_tcp_finish_begin, kable_tcp_stream_begin, kable_tcp_stream_end,
 };
-use package::operation::{OperationPlan!, read_for_host, with_read_bytes};
+use async::OperationPlan!;
+use package::operation::{read_for_host, with_read_bytes};
 use std::buffer::Buffer!;
 use std::option::Result;
 use task::{Completion, WriteItem};

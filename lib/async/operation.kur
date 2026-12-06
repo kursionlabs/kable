@@ -1,0 +1,35 @@
+//! A plan around one native operation: start it, stop it, then finish with its result.
+use package::Scope!;
+use std::option::Option;
+use task::{Completion, PlanOutput};
+use task::driver::Plan;
+
+forall State, Output.
+exposed struct OperationPlan! {
+    state: State,
+    prepare: fn(&mut _: State) -> *u8,
+    start: unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32,
+    stop: unsafe fn(*u8) -> u8,
+    finish: fn(State, *u8, Completion[()]) -> Output,
+    context: *u8,
+    id: Option[usize],
+}
+
+forall State, Output.
+instance PlanOutput[OperationPlan![State, Output] -> Output] {}
+
+forall State, Output.
+instance Plan[OperationPlan![State, Output], Scope! -> Output] {
+    fn stage(&mut task: OperationPlan![State, Output], &mut scope: Scope!) -> Option[usize] {
+        let mut { state, prepare, start, stop, finish, context, id } = task;
+        let context = prepare(&mut state);
+        let id = unsafe &mut scope.add_operation(context, start, stop);
+        task = OperationPlan!.{ state, prepare, start, stop, finish, context, id };
+        id
+    }
+
+    fn collect(task: OperationPlan![State, Output], &mut scope: Scope!) -> Output {
+        let mut { state, prepare, start, stop, finish, context, id } = task;
+        finish(state, context, (&mut scope.result(id)).completion())
+    }
+}

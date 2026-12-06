@@ -1,5 +1,5 @@
-/* Owns one request parser for a task. The parser itself is the server package's. */
-#include "../../server/native/request.h"
+/* Owns one request parser for a task. The parser is request.c beside it. */
+#include "request.h"
 #include <stdlib.h>
 
 enum { MAX_STREAM = 1 << 30 };

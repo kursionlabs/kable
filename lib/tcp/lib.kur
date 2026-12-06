@@ -5,7 +5,8 @@ use package::host;
 use package::native::{
     kable_tcp_bind, kable_tcp_port, kable_tcp_run, kable_tcp_stop, kable_tcp_close, kable_tcp_schedule,
 };
-use package::operation::OperationPlan!;
+use async::OperationPlan!;
+use package::operation;
 use std::heap::HeapAllocator;
 use std::buffer::Buffer!;
 use std::mem::sizeof;
