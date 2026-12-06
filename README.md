@@ -142,11 +142,42 @@ serve_routes_with(&mut runner, listener, config, (), router);
 | `max_requests` | 100 | requests per connection; 1 turns keep-alive off |
 | `max_head` | 16384 | bytes for the request line and headers |
 | `max_body` | 1 GiB | the most body any request may declare |
+| `access_log` | off | one line per request on standard error |
+| `metrics` | none | where the server counts what it does |
 
 `Listener!::open_at(&mut runner, "0.0.0.0", port)` binds an address other than
 loopback. The `kable` program takes the same settings as options: `--host`,
-`--read-ms`, `--idle-ms`, `--write-ms`, `--max-connections`, `--max-requests` and
-`--max-head`, then the port.
+`--read-ms`, `--idle-ms`, `--write-ms`, `--max-connections`, `--max-requests`,
+`--max-head`, `--access-log` and `--metrics`, then the port.
+
+### Access log and metrics
+
+With `access_log` on, each request writes one line to standard error when its
+response has been sent: `METHOD TARGET STATUS BYTESB MSms`, for example
+`GET /health 200 142B 0ms`. `BYTES` counts everything written for the response,
+headers included, and the time runs from the request's first byte. A request that
+could not be parsed logs `OTHER - 400 ...`, and a request cancelled by shutdown logs
+nothing, because nothing is sent for it.
+
+`Metrics::open()` makes a set of counters that is copied freely, so a handler can
+take it as its context and show it:
+
+```kursal
+let metrics = Metrics::open();
+let config = Config::default().with_metrics(metrics);
+// in a handler:
+Response!::buffered(200, "text/plain; version=0.0.4", metrics.render())
+```
+
+`render()` gives lines of `name value` in the Prometheus text format:
+`kable_connections_accepted_total`, `_refused_total` (over the cap),
+`_idle_closed_total`, and the gauge `kable_connections_active`;
+`kable_requests_total`, `kable_requests_reused_connection_total` (keep-alive
+reuse) and `kable_requests_cancelled_total` (dropped at shutdown);
+`kable_responses_total{class="2xx"}` and the other classes; and
+`kable_response_bytes_total`. `kable --metrics` serves them at `GET /metrics`.
+Close the handle with `metrics.close()` after the server has stopped. `get` reads
+one counter from code that wants a number instead of text.
 
 ## A todo application
 

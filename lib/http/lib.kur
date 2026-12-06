@@ -226,6 +226,8 @@ fn reason(status: u16) -> Str['static] {
 }
 
 impl Response! {
+    fn status(&self) -> u16 { self.head.status }
+
     fn destroy(self) {
         let mut { head, body } = self;
         match body {

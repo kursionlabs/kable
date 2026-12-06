@@ -314,6 +314,87 @@ def check_keep_alive(binary, hello):
     print("Kable keep-alive checks passed")
 
 
+def check_observability(binary):
+    """The access log and the counters report what the server did."""
+    def metrics(port):
+        body = exchange(port, b"GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")[3]
+        values = {}
+        for line in body.decode().splitlines():
+            name, value = line.rsplit(" ", 1)
+            values[name] = int(value)
+        return values
+
+    process = subprocess.Popen([str(binary), "--access-log", "--metrics", "--max-connections", "4",
+                                "--idle-ms", "300", "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        port = listening_port(process, b"Listening on http://127.0.0.1:")
+        assert metrics(port)["kable_requests_total"] == 1  # the metrics request counts itself
+        # One connection, three requests; the raw bytes tell what a log line should say.
+        with connect(port) as client:
+            client.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n" + b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+                           + b"GET /nope HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            raw = b""
+            while True:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                raw += chunk
+        responses = raw.split(b"HTTP/1.1 ")[1:]
+        assert [r[:3] for r in responses] == [b"200", b"200", b"404"], raw
+        sizes = [len(b"HTTP/1.1 " + r) for r in responses]
+        # A malformed request and an echoed body.
+        assert exchange(port, b"GARBAGE\r\n\r\n")[1] == 400
+        assert exchange(port, b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd")[3] == b"abcd"
+        # Two idle connections wait out the idle time after one request each.
+        for _ in range(2):
+            with connect(port) as client:
+                client.sendall(HEALTH)
+                client.settimeout(2)
+                read_response_keep = client.makefile("rb")
+                read_headers(read_response_keep)
+                read_response_keep.read(3)
+                assert client.recv(1) == b""
+        # More connections than allowed are refused and counted.
+        idle = [connect(port) for _ in range(6)]
+        time.sleep(0.15)
+        for client in idle:
+            client.close()
+        time.sleep(0.2)
+        counts = metrics(port)
+        assert counts["kable_connections_refused_total"] >= 2, counts
+        assert counts["kable_connections_idle_closed_total"] >= 2, counts
+        assert counts["kable_requests_reused_connection_total"] == 2, counts
+        assert counts['kable_responses_total{class="2xx"}'] >= 6, counts
+        assert counts['kable_responses_total{class="4xx"}'] == 2, counts
+        assert counts["kable_connections_active"] >= 1, counts
+        assert counts["kable_response_bytes_total"] >= sum(sizes), counts
+        # A handler cancelled by shutdown is counted, and its answer is not sent.
+        with connect(port) as slow:
+            slow.sendall(DELAY)
+            time.sleep(0.1)
+            process.terminate()
+            assert slow.recv(1) == b""
+        assert process.wait(timeout=8) == 0
+        log = process.stderr.read().decode().splitlines()
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.stdout.close()
+        process.stderr.close()
+    import re
+    pattern = re.compile(r"^(GET|POST|OTHER) (\S+) (\d{3}) (\d+)B (\d+)ms$")
+    parsed = [pattern.match(line) for line in log]
+    assert all(parsed), log
+    entries = [(m.group(1), m.group(2), int(m.group(3)), int(m.group(4))) for m in parsed]
+    health = [e for e in entries if e[1] == "/health"]
+    assert [e[2] for e in health][:2] == [200, 200] and health[0][3] == sizes[0], (health, sizes)
+    assert ("GET", "/nope", 404, sizes[2]) in entries, entries
+    assert any(e[0] == "OTHER" and e[1] == "-" and e[2] == 400 for e in entries), entries
+    assert any(e[:3] == ("POST", "/echo", 200) for e in entries), entries
+    assert not any(e[1] == "/delay" for e in entries), "a cancelled request was logged"
+    print("Kable access log and metrics checks passed")
+
+
 def check_concurrency(port, process):
     with connect(port) as partial, socket.socket() as output, socket.socket() as blocked:
         partial.sendall(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\na")
@@ -1334,6 +1415,7 @@ def main():
                                 build("examples/task-stress", Path(directory) / "task-stress"))
             check_server_config(binary)
             check_keep_alive(binary, httpd_hello)
+            check_observability(binary)
             run_checks([str(binary)], args.check_timeout)
 
 

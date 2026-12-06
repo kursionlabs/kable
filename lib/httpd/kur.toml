@@ -1,7 +1,7 @@
 [package]
 name="httpd"
 source_root="."
-c_sources=["native/httpd.c", "native/request.c"]
+c_sources=["native/httpd.c", "native/request.c", "native/metrics.c"]
 link_flags=["-lllhttp"]
 
 [dependencies.std]

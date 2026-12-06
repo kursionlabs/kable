@@ -1,4 +1,5 @@
 //! How a server behaves: the time it gives each step, and the limits it enforces.
+use package::metrics::Metrics;
 
 /// Every value is a plain number, so a `Config` is copied freely into handlers.
 /// Start from `Config::default()` and change what differs:
@@ -22,6 +23,10 @@ exposed struct Config {
     max_head: u64,
     /// The most body bytes any request may declare, which a handler's own limit can only lower.
     max_body: u64,
+    /// Whether to write one line per request to standard error: `METHOD TARGET STATUS BYTESB MSms`.
+    access_log: bool,
+    /// Where the server counts what it does. `Metrics::none()` counts nothing.
+    metrics: Metrics,
 }
 
 impl Config {
@@ -29,6 +34,7 @@ impl Config {
         Config.{
             read_ms: 10000, idle_ms: 5000, write_ms: 5000, stream_ms: 5000, linger_ms: 1000,
             max_connections: 128, max_requests: 100, max_head: 16384, max_body: 1073741824,
+            access_log: false, metrics: Metrics::none(),
         }
     }
 
@@ -84,5 +90,17 @@ impl Config {
     fn with_max_body(self, value: u64) -> Config {
         let { max_body, ..rest } = self;
         Config.{ max_body: value, ..rest }
+    }
+
+    /// Turns the access log on or off.
+    fn with_access_log(self, value: bool) -> Config {
+        let { access_log, ..rest } = self;
+        Config.{ access_log: value, ..rest }
+    }
+
+    /// Counts the server's work in `metrics`.
+    fn with_metrics(self, value: Metrics) -> Config {
+        let { metrics, ..rest } = self;
+        Config.{ metrics: value, ..rest }
     }
 }

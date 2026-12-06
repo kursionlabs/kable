@@ -1,5 +1,5 @@
 use async::{Runner!, with_runner};
-use httpd::{Config, Request!, Response!};
+use httpd::{Config, Metrics, Request!, Response!};
 use httpd::router::{Router!, serve_routes_with};
 use socket::Listener!;
 use std::io::{eprint, stderr, stdout};
@@ -11,27 +11,31 @@ use std::parse::parse_all;
 use std::time::Duration;
 use task::sleep;
 
-fn home(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+fn home(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
     Response!::text(200, "Kable\n")
 }
 
-fn health(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+fn health(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
     Response!::text(200, "ok\n")
 }
 
-fn delay(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+fn delay(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
     &mut runner.run(sleep(Duration::from_secs(1)));
     Response!::text(200, "done\n")
 }
 
-fn echo(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+fn show_metrics(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
+    Response!::buffered(200, "text/plain; version=0.0.4", metrics.render())
+}
+
+fn echo(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
     match &mut request.body(&mut runner, 1024 * 1024) {
         Ok(bytes) => Response!::ok(bytes),
         Err(status) => Response!::rejected(status),
     }
 }
 
-struct Settings { config: Config, host: Str['static], port: u16 }
+struct Settings { config: Config, host: Str['static], port: u16, metrics: bool }
 
 fn number(args: Args, at: usize) -> Option[u64] {
     match args.bytes(at) {
@@ -46,6 +50,7 @@ fn parse_args(args: Args) -> Option[Settings] {
     let mut host = "127.0.0.1";
     let mut port = 8080u16;
     let mut at = 1usize;
+    let mut metrics = false;
     let mut valid = true;
     while valid && at < args.len() {
         let arg = args.bytes(at).unwrap();
@@ -70,6 +75,12 @@ fn parse_args(args: Args) -> Option[Settings] {
         } else if arg.is(&(), "--max-requests") {
             match number(args, at + 1) { Some(v) => { config = config.with_max_requests(v); }, None => { valid = false; } };
             at = at + 2;
+        } else if arg.is(&(), "--access-log") {
+            config = config.with_access_log(true);
+            at = at + 1;
+        } else if arg.is(&(), "--metrics") {
+            metrics = true;
+            at = at + 1;
         } else if arg.is(&(), "--max-head") {
             match number(args, at + 1) { Some(v) => { config = config.with_max_head(v); }, None => { valid = false; } };
             at = at + 2;
@@ -80,12 +91,13 @@ fn parse_args(args: Args) -> Option[Settings] {
             valid = false;
         }
     }
-    if valid { Option::Some.(Settings.{ config, host, port }) } else { Option::None }
+    if valid { Option::Some.(Settings.{ config, host, port, metrics }) } else { Option::None }
 }
 
 fn usage() -> i32 {
     eprint("usage: kable [--host ADDRESS] [--read-ms N] [--idle-ms N] [--write-ms N]\n");
-    eprint("             [--max-connections N] [--max-requests N] [--max-head BYTES] [PORT]\n");
+    eprint("             [--max-connections N] [--max-requests N] [--max-head BYTES]\n");
+    eprint("             [--access-log] [--metrics] [PORT]\n");
     2i32
 }
 
@@ -94,7 +106,7 @@ fn main(args: Args) -> i32 {
         Some(settings) => settings,
         None => return usage(),
     };
-    let { config, host, port } = settings;
+    let { config, host, port, metrics: counting } = settings;
     with_runner(|&mut runner| {
         let mut listener = match Listener!::open_at(&mut runner, host, port) {
             Ok(listener) => listener,
@@ -108,8 +120,11 @@ fn main(args: Args) -> i32 {
             listener.close();
             return 1i32;
         }
+        let metrics = if counting { Metrics::open() } else { Metrics::none() };
         let router = Router!::new().get("/", home).get("/health", health).get("/delay", delay).post("/echo", echo);
-        serve_routes_with(&mut runner, listener, config, (), router);
+        let router = if counting { router.get("/metrics", show_metrics) } else { router };
+        serve_routes_with(&mut runner, listener, config.with_metrics(metrics), metrics, router);
+        if counting { metrics.close(); }
         0i32
     })
 }

@@ -1,0 +1,84 @@
+//! Counters for a running server, read while it runs and shown as text.
+use std::fmt::Write;
+use std::buffer::Buffer!;
+use std::ptr::null;
+use std::str::Str;
+
+extern "C" fn kable_metrics_open() -> *u8;
+extern "C" fn kable_metrics_close(metrics: *u8) -> ();
+extern "C" fn kable_metrics_add(metrics: *u8, index: u32, delta: u64) -> ();
+extern "C" fn kable_metrics_sub(metrics: *u8, index: u32, delta: u64) -> ();
+extern "C" fn kable_metrics_get(metrics: *u8, index: u32) -> u64;
+
+const ACCEPTED: u32 = 0;
+const REFUSED: u32 = 1;
+const ACTIVE: u32 = 2;
+const REQUESTS: u32 = 3;
+const REUSED: u32 = 4;
+const STATUS_2XX: u32 = 5;
+const STATUS_3XX: u32 = 6;
+const STATUS_4XX: u32 = 7;
+const STATUS_5XX: u32 = 8;
+const IDLE_CLOSED: u32 = 9;
+const CANCELLED: u32 = 10;
+const BYTES_SENT: u32 = 11;
+
+/// A handle to a server's counters. It is copied into every connection, and
+/// `none()` is a handle that counts nothing. Close an opened one after the
+/// server has stopped.
+exposed struct Metrics { raw: *u8 }
+
+impl Metrics {
+    fn none() -> Metrics { Metrics.{ raw: null() } }
+
+    fn open() -> Metrics { Metrics.{ raw: unsafe kable_metrics_open() } }
+
+    fn close(self) {
+        let { raw } = self;
+        unsafe kable_metrics_close(raw);
+    }
+
+    fn add(self, index: u32, delta: u64) {
+        let { raw } = self;
+        unsafe kable_metrics_add(raw, index, delta);
+    }
+
+    fn sub(self, index: u32, delta: u64) {
+        let { raw } = self;
+        unsafe kable_metrics_sub(raw, index, delta);
+    }
+
+    fn get(self, index: u32) -> u64 {
+        let { raw } = self;
+        unsafe kable_metrics_get(raw, index)
+    }
+
+    /// Counts a response by the class of its status.
+    fn count_status(self, status: u16) {
+        if status >= 500 { self.add(STATUS_5XX, 1); }
+        else if status >= 400 { self.add(STATUS_4XX, 1); }
+        else if status >= 300 { self.add(STATUS_3XX, 1); }
+        else if status >= 200 { self.add(STATUS_2XX, 1); }
+    }
+
+    /// The counters as lines of `name value`, in the Prometheus text format.
+    fn render(self) -> Buffer! {
+        let out = Buffer!::new();
+        let out = line(out, "kable_connections_accepted_total", self.get(ACCEPTED));
+        let out = line(out, "kable_connections_refused_total", self.get(REFUSED));
+        let out = line(out, "kable_connections_active", self.get(ACTIVE));
+        let out = line(out, "kable_connections_idle_closed_total", self.get(IDLE_CLOSED));
+        let out = line(out, "kable_requests_total", self.get(REQUESTS));
+        let out = line(out, "kable_requests_reused_connection_total", self.get(REUSED));
+        let out = line(out, "kable_requests_cancelled_total", self.get(CANCELLED));
+        let out = line(out, "kable_responses_total{class=\"2xx\"}", self.get(STATUS_2XX));
+        let out = line(out, "kable_responses_total{class=\"3xx\"}", self.get(STATUS_3XX));
+        let out = line(out, "kable_responses_total{class=\"4xx\"}", self.get(STATUS_4XX));
+        let out = line(out, "kable_responses_total{class=\"5xx\"}", self.get(STATUS_5XX));
+        line(out, "kable_response_bytes_total", self.get(BYTES_SENT))
+    }
+}
+
+fn line(out: Buffer!, name: Str['static], value: u64) -> Buffer! {
+    out.put(name).put(" ").put(value).put("\n")
+}

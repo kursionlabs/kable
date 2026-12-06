@@ -5,11 +5,14 @@
 use std::fmt::Write;
 use async::Runner!;
 use http::{Body!, Method, RequestHead, Response!, ResponseBody!, ResponseFraming, select_file_range, validate_request_head};
-use package::{config, router, static_files, stream};
+use package::{config, metrics, router, static_files, stream};
+use package::metrics::{ACCEPTED, ACTIVE, BYTES_SENT, CANCELLED, IDLE_CLOSED, REFUSED, REQUESTS, REUSED};
 use package::config::Config;
+use package::metrics::Metrics;
 use socket::{Listener!, Socket!, terminated};
 use std::array::Array!;
 use std::buffer::Buffer!;
+use std::io::stderr;
 use std::cap::Tag!;
 use std::mem::alloca;
 use std::option::{Option, Result};
@@ -22,6 +25,7 @@ use task::{Completion, Pull, StreamOutcome, WriteItem};
 
 export Response!;
 export Config;
+export Metrics;
 export stream;
 export static_files;
 export router;
@@ -272,25 +276,47 @@ fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_
 }
 
 /// Sends the response and says whether the connection can carry another request:
-/// only if the whole response went out and `keep` was asked for.
+/// only if the whole response went out and `keep` was asked for. Also returns the bytes written.
 fn send(&mut runner: Runner!, socket: Socket!, response: Response!, head: bool, http10: bool,
-    keep: bool, config: Config) -> (Socket!, bool) {
+    keep: bool, config: Config) -> (Socket!, bool, u64) {
+    config.metrics.count_status(&response.status());
     let (response, body) = response.into_parts();
-    match body {
+    let (socket, kept, written) = match body {
         Buffered(bytes) => {
             let mut bytes = bytes;
             let length = &bytes.len() as u64;
             let headers = response.encode(ResponseFraming::Fixed.(length), http10, keep);
             let wire = if head { bytes.dispose(); headers } else { headers.put(bytes) };
+            let total = &wire.len() as u64;
             // The response finishes, within its write limit, even during shutdown.
             let (socket, outcome) = &mut runner.shielded(|&mut lane| {
                 &mut lane.run(socket.send_within(wire, Duration::from_millis(config.write_ms)))
             });
             let sent = match outcome { Ready => true, _ => false };
-            (socket, keep && sent)
+            (socket, keep && sent, if sent { total } else { 0 })
         },
         Streamed(body) => stream::send(&mut runner, socket, body, response, head, http10, config.stream_ms, keep),
+    };
+    config.metrics.add(BYTES_SENT, written);
+    (socket, kept, written)
+}
+
+fn method_name(method: Method) -> Str['static] {
+    match method {
+        Get => "GET",
+        Head => "HEAD",
+        Post => "POST",
+        Patch => "PATCH",
+        Other => "OTHER",
     }
+}
+
+/// Writes one access-log line to standard error and releases the target.
+fn log_request(method: Method, target: Buffer!, status: u16, bytes: u64, started: Instant) {
+    let line = Buffer!::new().put(method_name(method)).put(" ").put(target).put(" ")
+        .put(status as usize).put(" ").put(bytes).put("B ")
+        .put(started.elapsed().as_millis()).put("ms\n");
+    stderr().put(line).dispose();
 }
 
 /// Serves one request whose first bytes have been read, and says whether the
@@ -307,10 +333,6 @@ fn serve_one(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, sta
     let head = code == 2;
     let http10 = (unsafe *version) != 0;
     let status = if result == REQUEST_TRUNCATED { 400 } else { result };
-    if status != 0 && status != REQUEST_HEADERS {
-        // A refused request ends the connection: its body may still be on the wire.
-        return send(&mut runner, socket, Response!::rejected(status), head, http10, false, config);
-    }
     let method = match code {
         1 => Method::Get,
         2 => Method::Head,
@@ -318,6 +340,14 @@ fn serve_one(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, sta
         4 => Method::Patch,
         _ => Method::Other,
     };
+    if status != 0 && status != REQUEST_HEADERS {
+        // A refused request ends the connection: its body may still be on the wire.
+        let (socket, kept, written) = send(&mut runner, socket, Response!::rejected(status), head, http10, false, config);
+        if config.access_log { log_request(method, Buffer!::new().put("-"), status, written, started); }
+        return (socket, kept);
+    }
+    config.metrics.add(REQUESTS, 1);
+    if served > 0 { config.metrics.add(REUSED, 1); }
     let length = unsafe *target_len;
     let declared = unsafe kable_httpd_content_length(parser);
     let known = if declared == u64::MAX { Option::None } else { Option::Some.(declared) };
@@ -331,19 +361,21 @@ fn serve_one(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, sta
         inner, socket, parser, body_pending: status == REQUEST_HEADERS, json, length: known, received: 0, started, config,
     };
     let answer = handler(&mut runner, &mut request);
+    let logged = if config.access_log { &mut request.target() } else { Buffer!::new() };
     let socket = request.finish();
     if &mut runner.cancelled() {
         // Shutdown reached a handler that was still waiting: its answer is not sent.
-        let (head, body) = answer.into_parts();
-        match body {
-            Buffered(bytes) => bytes.dispose(),
-            Streamed(body) => body.destroy(),
-        };
+        config.metrics.add(CANCELLED, 1);
+        logged.dispose();
+        answer.destroy();
         return (socket, false);
     }
     // Another request can follow only if this one was read to its end and its sender allows it.
     let keep = served + 1 < config.max_requests && (unsafe kable_httpd_keep_alive(parser)) != 0;
-    send(&mut runner, socket, answer, head, http10, keep, config)
+    let code = &answer.status();
+    let (socket, kept, written) = send(&mut runner, socket, answer, head, http10, keep, config);
+    if config.access_log { log_request(method, logged, code, written, started); } else { logged.dispose(); }
+    (socket, kept)
 }
 
 /// Serves requests on the connection until one ends it, then closes it.
@@ -371,6 +403,7 @@ fn serve_connection(&mut runner: Runner!, socket: Socket!, config: Config,
             started = Instant::now();
             // A peer that leaves, or stays silent for the idle time, ends the connection quietly.
             idle_end = fed == REQUEST_CLOSED || fed == 408;
+            if fed == 408 { config.metrics.add(IDLE_CLOSED, 1); }
         }
         if idle_end {
             open = false;
@@ -407,12 +440,17 @@ fn accept_loop(&mut runner: Runner!, listener: Listener!, config: Config, live: 
         let (next, accepted) = &mut runner.run(listener.accept());
         listener = next;
         match accepted {
-            Ready(socket) => if (unsafe *live) >= config.max_connections { socket.close(); }
-                else {
+            Ready(socket) => if (unsafe *live) >= config.max_connections {
+                    config.metrics.add(REFUSED, 1);
+                    socket.close();
+                } else {
                     unsafe *live = (unsafe *live) + 1;
+                    config.metrics.add(ACCEPTED, 1);
+                    config.metrics.add(ACTIVE, 1);
                     &mut runner.spawn_detached(|&mut lane| {
                         serve_connection(&mut lane, socket, config, handler);
                         unsafe *live = (unsafe *live) - 1;
+                        config.metrics.sub(ACTIVE, 1);
                     });
                 },
             _ => { serving = false; },
