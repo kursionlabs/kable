@@ -26,6 +26,7 @@ extern "C" fn kable_httpd_request_new(validate: unsafe fn(u8, u8, u32, u8, u8, u
 extern "C" fn kable_httpd_request_free(request: *u8) -> ();
 extern "C" fn kable_httpd_set_body_limit(request: *u8, limit: usize) -> ();
 extern "C" fn kable_httpd_take_body(request: *u8, length: *usize) -> *u8;
+extern "C" fn kable_httpd_free_bytes(data: *u8) -> ();
 extern "C" fn kable_httpd_content_length(request: *u8) -> u64;
 extern "C" fn kable_range_header(request: *u8, length: *usize) -> *u8;
 extern "C" fn kable_request_feed(request: *u8, bytes: *u8, length: usize) -> u16;
@@ -40,6 +41,8 @@ const REQUEST_TRUNCATED: u16 = 2;
 const REQUEST_CLOSED: u16 = 3;
 const REQUEST_HEADERS: u16 = 4;
 
+/// The most body bytes held at once while streaming: one read plus what came with the head.
+const STREAM_BUFFER: usize = 65536;
 const READ_TIMEOUT: u64 = 10000;
 const WRITE_TIMEOUT: u64 = 5000;
 const LINGER_TIMEOUT: u64 = 1000;
@@ -55,6 +58,7 @@ struct Request! {
     body_pending: bool,
     json: bool,
     length: Option[u64],
+    received: u64,
 }
 
 impl Request! {
@@ -74,21 +78,89 @@ impl Request! {
     /// 413 over the limit, 408 when the peer stalls, 400 when it hangs up early.
     /// Waits with the runner, so other connections carry on.
     fn body(&mut self, &mut runner: Runner!, limit: usize) -> Result[Buffer!, u16] {
-        let mut { inner, socket, parser, body_pending, json, length } = self;
+        let mut { inner, socket, parser, body_pending, json, length, received } = self;
         if !body_pending {
-            self = Request!.{ inner, socket, parser, body_pending, json, length };
+            self = Request!.{ inner, socket, parser, body_pending, json, length, received };
             return Result::Ok.(Buffer!::new());
         }
+        match length {
+            Some(declared) => if declared > limit as u64 {
+                self = Request!.{ inner, socket, parser, body_pending, json, length, received };
+                return Result::Err.(413);
+            },
+            None => (),
+        };
         unsafe kable_httpd_set_body_limit(parser, limit);
         let first = unsafe kable_request_resume(parser);
         let (socket, result) = advance(&mut runner, socket, parser, first, false);
-        self = Request!.{ inner, socket, parser, body_pending: false, json, length };
+        self = Request!.{ inner, socket, parser, body_pending: false, json, length, received };
         if result != 0 { return Result::Err.(if result == REQUEST_TRUNCATED || result == REQUEST_CLOSED { 400 } else { result }); }
         let size = unsafe alloca[usize]();
         let data = unsafe kable_httpd_take_body(parser, size);
         let count = unsafe *size;
-        Result::Ok.(if count == 0 { Buffer!::new() }
-            else { unsafe Buffer!::with_capacity(count).write_raw(data, count) })
+        let bytes = if count == 0 { Buffer!::new() }
+            else { unsafe Buffer!::with_capacity(count).write_raw(data, count) };
+        unsafe kable_httpd_free_bytes(data);
+        Result::Ok.(bytes)
+    }
+
+    /// Reads the next piece of the body, so a handler can pass it on without holding
+    /// it all: `Some` bytes while the body goes on, `None` once it has ended. The
+    /// error is the status to send: 413 past `limit` bytes in all, 408 when the peer
+    /// stalls, 400 when it hangs up early. Do not mix with `body`.
+    fn chunk(&mut self, &mut runner: Runner!, limit: u64) -> Result[Option[Buffer!], u16] {
+        let mut { inner, socket, parser, body_pending, json, length, received } = self;
+        if !body_pending {
+            self = Request!.{ inner, socket, parser, body_pending, json, length, received };
+            return Result::Ok.(Option::None);
+        }
+        let mut socket = socket;
+        let mut failure = match length {
+            Some(declared) => if declared > limit { 413 } else { 0 },
+            None => 0,
+        };
+        let mut taken = Buffer!::new();
+        let mut has_piece = false;
+        let mut ended = false;
+        let mut looking = failure == 0;
+        unsafe kable_httpd_set_body_limit(parser, STREAM_BUFFER);
+        let mut result = unsafe kable_request_resume(parser);
+        while looking {
+            let size = unsafe alloca[usize]();
+            let data = unsafe kable_httpd_take_body(parser, size);
+            let count = unsafe *size;
+            if result == REQUEST_MORE || result == 0 {
+                if count > 0 {
+                    received = received + count as u64;
+                    if received > limit {
+                        failure = 413;
+                    } else {
+                        taken = unsafe taken.write_raw(data, count);
+                        has_piece = true;
+                    }
+                    unsafe kable_httpd_free_bytes(data);
+                    if result == 0 { ended = true; }
+                    looking = false;
+                } else if result == 0 {
+                    ended = true;
+                    looking = false;
+                } else {
+                    let (next, fed) = step(&mut runner, socket, parser);
+                    socket = next;
+                    result = fed;
+                }
+            } else {
+                unsafe kable_httpd_free_bytes(data);
+                failure = if result == REQUEST_TRUNCATED || result == REQUEST_CLOSED { 400 } else { result };
+                looking = false;
+            }
+        }
+        self = Request!.{
+            inner, socket, parser, body_pending: body_pending && !ended && failure == 0, json, length, received,
+        };
+        if failure != 0 { taken.dispose(); Result::Err.(failure) }
+        else if has_piece { Result::Ok.(Option::Some.(taken)) }
+        else { taken.dispose(); Result::Ok.(Option::None) }
     }
 
     /// Decodes a JSON body. The head is checked before any body is read, so the
@@ -134,7 +206,7 @@ impl Request! {
 
     /// Ends the request and returns its connection for the response.
     fn finish(self) -> Socket! {
-        let { inner, socket, parser, body_pending, json, length } = self;
+        let { inner, socket, parser, body_pending, json, length, received } = self;
         inner.destroy();
         unsafe kable_httpd_request_free(parser);
         socket
@@ -157,6 +229,23 @@ unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connec
     status
 }
 
+/// Reads once and feeds the parser. The result is `REQUEST_MORE` while the request goes on.
+fn step(&mut runner: Runner!, socket: Socket!, parser: *u8) -> (Socket!, u16) {
+    let (socket, outcome) = &mut runner.run(socket.next_within(Duration::from_millis(READ_TIMEOUT)));
+    let result = match outcome {
+        Item(bytes) => {
+            let mut bytes = bytes;
+            let fed = unsafe kable_request_feed(parser, unsafe &bytes.as_ptr(), &bytes.len());
+            bytes.dispose();
+            fed
+        },
+        Eof => unsafe kable_request_eof(parser),
+        TimedOut => 408,
+        _ => REQUEST_CLOSED,
+    };
+    (socket, result)
+}
+
 /// Reads and feeds the parser until it needs the handler (the head is done and a
 /// body follows, when `stop_at_head`), has a whole request, rejects it, or the peer is gone.
 fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_at_head: bool) -> (Socket!, u16) {
@@ -166,19 +255,9 @@ fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_
         if result == REQUEST_HEADERS {
             result = unsafe kable_request_resume(parser);
         } else {
-            let (next, outcome) = &mut runner.run(socket.next_within(Duration::from_millis(READ_TIMEOUT)));
+            let (next, fed) = step(&mut runner, socket, parser);
             socket = next;
-            result = match outcome {
-                Item(bytes) => {
-                    let mut bytes = bytes;
-                    let fed = unsafe kable_request_feed(parser, unsafe &bytes.as_ptr(), &bytes.len());
-                    bytes.dispose();
-                    fed
-                },
-                Eof => unsafe kable_request_eof(parser),
-                TimedOut => 408,
-                _ => REQUEST_CLOSED,
-            };
+            result = fed;
         }
     }
     (socket, result)
@@ -238,7 +317,7 @@ fn serve_connection(&mut runner: Runner!, socket: Socket!,
             Body!::detached(known, json)
         );
         let mut request = Request!.{
-            inner, socket, parser, body_pending: status == REQUEST_HEADERS, json, length: known,
+            inner, socket, parser, body_pending: status == REQUEST_HEADERS, json, length: known, received: 0,
         };
         let answer = handler(&mut runner, &mut request);
         let socket = request.finish();

@@ -1307,6 +1307,45 @@ def check_httpd_body(binary):
                 with connect(port) as client:
                     client.sendall(request)
                     assert client.recv(12)[9:12] == status, (request, status)
+            # Bodies stream: five MiB passes through a handler that never holds it all.
+            size = 5 * 1024 * 1024
+            upload = bytes((i * 7) % 251 for i in range(65536)) * (size // 65536)
+            with connect(port) as client:
+                client.settimeout(10)
+                client.sendall(b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % size)
+                for at in range(0, size, 50000):
+                    client.sendall(upload[at:at + 50000])
+                body = read_response(client)
+            assert body[1] == 200 and body[3] == b"bytes=%d sum=%d\n" % (size, sum(upload)), body[:2] + (body[3][:60],)
+            # The same through chunked framing, with pieces split across reads.
+            pieces = [upload[i:i + 30000] for i in range(0, 300000, 30000)]
+            framed = b"".join(b"%x\r\n" % len(piece) + piece + b"\r\n" for piece in pieces) + b"0\r\n\r\n"
+            with connect(port) as client:
+                client.settimeout(10)
+                client.sendall(b"POST /upload HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+                for at in range(0, len(framed), 7000):
+                    client.sendall(framed[at:at + 7000])
+                    time.sleep(0.001)
+                body = read_response(client)
+            expected = b"".join(pieces)
+            assert body[1] == 200 and body[3] == b"bytes=%d sum=%d\n" % (len(expected), sum(expected)), body[3][:60]
+            # The handler's limit holds: 413 from the head when declared, and mid-body when chunked.
+            assert exchange(port, b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000\r\n\r\n")[1] == 413
+            with connect(port) as client:
+                client.settimeout(10)
+                client.sendall(b"POST /upload HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+                chunk = b"y" * 1048576
+                try:
+                    for _ in range(20):
+                        client.sendall(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                assert read_response(client)[1] == 413
+            # A client that hangs up mid-body gets 400 and frees its task.
+            with connect(port) as client:
+                client.sendall(b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\nabc")
+                client.shutdown(socket.SHUT_WR)
+                assert read_response(client)[1] == 400
             # A refused request whose body is already on the wire still gets its answer:
             # the server drains the input instead of resetting the connection.
             for _ in range(5):

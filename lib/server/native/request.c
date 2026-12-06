@@ -7,8 +7,7 @@
 
 enum {
     MAX_HEAD = 16 * 1024,
-    MAX_BODY = 1024 * 1024,
-    MAX_WIRE = MAX_BODY + 4 * MAX_HEAD
+    MAX_BODY = 1024 * 1024
 };
 
 static int append(KableRequestBytes *bytes, const char *src, size_t len, size_t limit) {
@@ -123,7 +122,7 @@ static int on_headers(llhttp_t *parser) {
     uint64_t length = parser->flags & F_CONTENT_LENGTH ? parser->content_length : 0;
     request->rejection = request->validate_head(llhttp_get_http_major(parser), llhttp_get_http_minor(parser),
         request->hosts, llhttp_get_upgrade(parser) || llhttp_get_method(parser) == HTTP_CONNECT,
-        request->expect, length, MAX_BODY, request->head.data, request->head.len, request->target_len);
+        request->expect, length, request->max_body, request->head.data, request->head.len, request->target_len);
     if (request->rejection) return -1;
     request->content_length = parser->flags & F_CONTENT_LENGTH ? length : UINT64_MAX;
     request->headers_done = 1;
@@ -136,8 +135,8 @@ static int on_headers(llhttp_t *parser) {
 
 static int on_body(llhttp_t *parser, const char *at, size_t len) {
     KableRequest *request = parser->data;
-    size_t limit = request->body_limit < MAX_BODY ? request->body_limit : MAX_BODY;
-    if (len > MAX_BODY - request->body_bytes || request->body.len > limit) {
+    size_t limit = request->body_limit < request->max_body ? request->body_limit : request->max_body;
+    if (len > request->max_body - request->body_bytes || request->body.len > limit) {
         request->rejection = 413;
         return HPE_USER;
     }
@@ -168,7 +167,7 @@ static const llhttp_settings_t settings = {
 };
 
 void kable_request_init(KableRequest *request, KableValidateHead validate_head) {
-    *request = (KableRequest){ .validate_head = validate_head, .body_limit = MAX_BODY, .content_length = UINT64_MAX };
+    *request = (KableRequest){ .validate_head = validate_head, .body_limit = MAX_BODY, .max_body = MAX_BODY, .content_length = UINT64_MAX };
     llhttp_init(&request->parser, HTTP_REQUEST, &settings);
     request->parser.data = request;
 }
@@ -216,7 +215,7 @@ uint8_t kable_request_view(KableRequest *request, uint8_t *http10,
 uint16_t kable_request_feed(KableRequest *request, const uint8_t *bytes, size_t remaining) {
     const char *data = (const char *)bytes;
     while (remaining) {
-        size_t limit = request->headers_done ? MAX_WIRE : MAX_HEAD;
+        size_t limit = request->headers_done ? request->max_body + 4 * MAX_HEAD : MAX_HEAD;
         size_t budget = limit - request->wire_bytes;
         size_t count = remaining < budget ? remaining : budget;
         llhttp_errno_t result = llhttp_execute(&request->parser, data, count);
@@ -224,7 +223,7 @@ uint16_t kable_request_feed(KableRequest *request, const uint8_t *bytes, size_t 
             if (request->headers_paused) {
                 size_t consumed = (size_t)(llhttp_get_error_pos(&request->parser) - data);
                 request->wire_bytes += consumed;
-                int status = append(&request->pending, data + consumed, remaining - consumed, MAX_WIRE);
+                int status = append(&request->pending, data + consumed, remaining - consumed, request->max_body + 4 * MAX_HEAD);
                 return status == 0 ? REQUEST_HEADERS : status == ENOBUFS ? 413 : 500;
             }
             return REQUEST_COMPLETE;
@@ -237,7 +236,7 @@ uint16_t kable_request_feed(KableRequest *request, const uint8_t *bytes, size_t 
         if (!request->headers_done && request->wire_bytes == MAX_HEAD) {
             return 431;
         }
-        if (request->wire_bytes == MAX_WIRE) {
+        if (request->wire_bytes == request->max_body + 4 * MAX_HEAD) {
             return 413;
         }
         remaining -= count;
