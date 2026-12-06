@@ -62,6 +62,10 @@ typedef struct Task {
     void (*entry)(uint8_t *, uint8_t *);
     uint8_t *argument;
     int finished;
+    int cancelled;
+    int detached;
+    uint8_t *scope;
+    struct Task *joiner;
     struct Task *next;
 } Task;
 
@@ -421,6 +425,13 @@ static void require_idle_handle(uv_handle_t *handle, void *context) {
     if ((uv_is_active(handle) && uv_has_ref(handle)) || uv_is_closing(handle)) abort();
 }
 
+static void enqueue_task(Task *task) {
+    Runner *runner = task->runner;
+    task->next = NULL;
+    if (runner->ready_tail) runner->ready_tail->next = task; else runner->ready_head = task;
+    runner->ready_tail = task;
+}
+
 static void park_task(struct Task *task) { swapcontext(&task->context, task->caller); }
 
 static void resume_task(Task *task) {
@@ -434,8 +445,9 @@ static void resume_task(Task *task) {
     runner->current = outer;
     if (task->finished) {
         munmap(task->stack, TASK_STACK);
-        free(task);
         runner->live--;
+        if (task->joiner) enqueue_task(task->joiner);
+        if (task->detached) free(task);
     }
 }
 
@@ -482,7 +494,13 @@ static uint8_t runner_run(Runner *runner, Scope *scope, size_t root, uint64_t en
     uv_loop_t *loop = &runner->loop;
     if (runner->current) {
         Task *task = runner->current;
-        if (kable_scope_start((uint8_t *)scope, root, loop, end_ms, timed, wake_task, task)) park_task(task);
+        if (kable_scope_start((uint8_t *)scope, root, loop, end_ms, timed, wake_task, task)) {
+            task->scope = (uint8_t *)scope;
+            /* A cancelled task cancels whatever it starts next. */
+            if (task->cancelled) kable_scope_cancel(task->scope);
+            park_task(task);
+            task->scope = NULL;
+        }
         return scope->deadline_expired;
     }
     kable_scope_start((uint8_t *)scope, root, loop, end_ms, timed, NULL, NULL);
@@ -556,7 +574,7 @@ void kable_scope_free(uint8_t *raw) {
 
 /* Runs entry(runner, argument) as a task. It starts when the spawner parks or ends,
    or when wait is called, so spawning never reenters the caller. */
-void kable_runner_spawn(uint8_t *raw, void (*entry)(uint8_t *, uint8_t *), uint8_t *argument) {
+uint8_t *kable_runner_spawn(uint8_t *raw, void (*entry)(uint8_t *, uint8_t *), uint8_t *argument, uint8_t detached) {
     Runner *runner = (Runner *)raw;
     int32_t error;
     if (!kable_runner_loop(raw, &error)) abort();
@@ -573,9 +591,10 @@ void kable_runner_spawn(uint8_t *raw, void (*entry)(uint8_t *, uint8_t *), uint8
     task->context.uc_stack.ss_size = TASK_STACK;
     task->context.uc_link = NULL;
     makecontext(&task->context, task_main, 0);
+    task->detached = detached;
     runner->live++;
-    if (runner->ready_tail) runner->ready_tail->next = task; else runner->ready_head = task;
-    runner->ready_tail = task;
+    enqueue_task(task);
+    return (uint8_t *)task;
 }
 
 /* Drives every task to the end. Tasks that wait on nothing the loop can deliver are a bug. */
@@ -589,3 +608,33 @@ void kable_runner_wait(uint8_t *raw) {
         if (runner->live && !uv_loop_alive(&runner->loop)) abort();
     }
 }
+
+/* Asks a task to stop. Whatever plan it is parked on is cancelled, and every
+   plan it starts afterwards is cancelled at once. It still runs to its end. */
+void kable_task_cancel(uint8_t *raw) {
+    Task *task = (Task *)raw;
+    if (task->finished) return;
+    task->cancelled = 1;
+    if (task->scope) kable_scope_cancel(task->scope);
+}
+
+/* Waits for a task to end. From another task this parks; from outside it drives the loop. */
+void kable_task_join(uint8_t *raw) {
+    Task *task = (Task *)raw;
+    Runner *runner = task->runner;
+    if (task->finished) return;
+    if (runner->current) {
+        task->joiner = runner->current;
+        park_task(runner->current);
+        return;
+    }
+    start_ready(runner);
+    while (!task->finished) {
+        /* Return as soon as this task ends, even if others still have timers. */
+        uv_run(&runner->loop, UV_RUN_ONCE);
+        start_ready(runner);
+        if (!task->finished && !uv_loop_alive(&runner->loop) && !runner->ready_head) abort();
+    }
+}
+
+void kable_task_release(uint8_t *raw) { free(raw); }

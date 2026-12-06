@@ -38,7 +38,10 @@ extern "C" fn kable_runner_new() -> *u8;
 extern "C" fn kable_runner_run(loop: *u8, scope: *u8, root: usize, end_ms: u64, timed: u8) -> u8;
 extern "C" fn kable_runner_free(loop: *u8) -> ();
 extern "C" fn kable_runner_loop(runner: *u8, error: *i32) -> *u8;
-extern "C" fn kable_runner_spawn(runner: *u8, entry: unsafe fn(*u8, *u8) -> (), argument: *u8) -> ();
+extern "C" fn kable_runner_spawn(runner: *u8, entry: unsafe fn(*u8, *u8) -> (), argument: *u8, detached: u8) -> *u8;
+extern "C" fn kable_task_cancel(task: *u8) -> ();
+extern "C" fn kable_task_join(task: *u8) -> ();
+extern "C" fn kable_task_release(task: *u8) -> ();
 extern "C" fn kable_runner_wait(runner: *u8) -> ();
 extern "C" fn kable_scope_result(scope: *u8, id: usize) -> i32;
 extern "C" fn kable_scope_free(scope: *u8) -> ();
@@ -549,18 +552,49 @@ fn run_with_deadline(task: Task, duration: Duration) -> Output {
     run_standalone(task, Option::Some.(deadline))
 }
 
-forall Env.
-struct TaskPayload { f: closure[Env](&mut _: Runner!) -> () }
+forall Env, Output.
+struct TaskPayload { f: closure[Env](&mut _: Runner!) -> Output, out: *u8 }
+
+forall Output.
+struct JobResult { value: Option[Output] }
+
+/// A spawned task. Join it to take its result; cancel it to ask it to stop.
+forall Output.
+struct Job! { task: *u8, out: *u8 }
+
+forall Output.
+impl Job![Output] {
+    /// Asks the task to stop. Its parked plan is cancelled, and each plan it
+    /// starts later is cancelled at once, so it unwinds through its own
+    /// handling of `Cancelled`. It still has to be joined.
+    fn cancel(&mut self) {
+        let mut { task, out } = self;
+        unsafe kable_task_cancel(task);
+        self = Job!.{ task, out };
+    }
+
+    /// Waits for the task to end and returns what it returned.
+    fn join(self, &mut runner: Runner!) -> Output {
+        let mut { task, out } = self;
+        unsafe kable_task_join(task);
+        unsafe kable_task_release(task);
+        let result = unsafe *(unsafe (out as *JobResult[Output]));
+        (unsafe HeapAllocator::adopt_raw(out)).dispose();
+        let { value } = result;
+        value.unwrap()
+    }
+}
 
 /// Runs on the task's own stack. Takes the payload, then ends the lane
 /// without releasing the loop, which the spawner's runner still owns.
-forall Env.
+forall Env, Output.
 unsafe fn task_entry(runner: *u8, raw: *u8) -> () {
-    let { f } = unsafe *(unsafe (raw as *TaskPayload[Env]));
+    let { f, out } = unsafe *(unsafe (raw as *TaskPayload[Env, Output]));
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
     let mut lane = Runner!.{ loop: runner };
-    f(&mut lane);
+    let value = f(&mut lane);
     let { loop } = lane;
+    unsafe *(unsafe (out as *JobResult[Output])) = JobResult.{ value: Option::Some.(value) };
 }
 
 /// Owns the libuv loop lent by with_runner.
@@ -580,14 +614,30 @@ impl Runner! {
     /// Starts straight-line code as a task on this loop. Inside the task,
     /// `run` parks it instead of blocking the thread, so other tasks proceed
     /// while it waits. The task gets its own `&mut Runner!` for the same loop.
-    /// It begins when the spawner next waits or ends, and wait drives it.
-    forall Env.
-    fn spawn(&mut self, body: closure[Env](&mut _: Runner!) -> ()) {
+    /// It begins when the spawner next waits or ends. The handle owns the
+    /// result, so it must be joined.
+    forall Env, Output.
+    fn spawn(&mut self, body: closure[Env](&mut _: Runner!) -> Output) -> Job![Output] {
         let mut { loop } = self;
-        let boxed = HeapAllocator::alloc(sizeof[TaskPayload[Env]]());
-        let raw = boxed.into_raw();
-        unsafe *(unsafe (raw as *TaskPayload[Env])) = TaskPayload.{ f: body };
-        unsafe kable_runner_spawn(loop, task_entry[Env], raw);
+        let out = HeapAllocator::alloc(sizeof[JobResult[Output]]()).into_raw();
+        unsafe *(unsafe (out as *JobResult[Output])) = JobResult.{ value: Option::None };
+        let raw = HeapAllocator::alloc(sizeof[TaskPayload[Env, Output]]()).into_raw();
+        unsafe *(unsafe (raw as *TaskPayload[Env, Output])) = TaskPayload.{ f: body, out };
+        let task = unsafe kable_runner_spawn(loop, task_entry[Env, Output], raw, 0u8);
+        self = Runner!.{ loop };
+        Job!.{ task, out }
+    }
+
+    /// Starts a task nobody joins. It returns nothing, so no result can be stranded.
+    forall Env.
+    fn spawn_detached(&mut self, body: closure[Env](&mut _: Runner!) -> ()) {
+        let mut { loop } = self;
+        let out = HeapAllocator::alloc(sizeof[JobResult[()]]()).into_raw();
+        unsafe *(unsafe (out as *JobResult[()])) = JobResult.{ value: Option::None };
+        let raw = HeapAllocator::alloc(sizeof[TaskPayload[Env, ()]]()).into_raw();
+        unsafe *(unsafe (raw as *TaskPayload[Env, ()])) = TaskPayload.{ f: body, out };
+        let task = unsafe kable_runner_spawn(loop, task_entry[Env, ()], raw, 1u8);
+        // The detached task writes its unit result into a box nobody reads.
         self = Runner!.{ loop };
     }
 
