@@ -1,0 +1,48 @@
+use std::fmt::Write;
+use std::io::{stderr, stdout};
+use std::time::Duration;
+use async::{Runner!, with_runner};
+use httpd::{Request!, Response!, serve};
+use socket::{Listener!, terminated};
+use task::sleep;
+
+fn hello(&mut runner: Runner!, request: Request!) -> Response! {
+    let mut request = request;
+    let delayed = &mut request.path_is("/delay");
+    if &mut request.path_is("/echo") {
+        return Response!::bytes(request.into_body(), "application/octet-stream");
+    }
+    request.destroy();
+    if delayed {
+        &mut runner.run(sleep(Duration::from_secs(1)));
+        Response!::text(200, "done\n")
+    } else {
+        Response!::text(200, "Hello from Kable!\n")
+    }
+}
+
+fn main() -> i32 {
+    with_runner(|&mut runner| {
+        let mut listener = match Listener!::open(&mut runner, 0) {
+            Ok(listener) => listener,
+            Err(code) => {
+                f"httpd-hello: cannot listen (libuv error {code})\n".write(stderr()).dispose();
+                return 1;
+            },
+        };
+        let port = &mut listener.port();
+        f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose();
+        let accepting = &mut runner.spawn(|&mut lane| serve(&mut lane, listener, hello));
+        // A signal cancels the accept loop; requests already in flight finish.
+        let watcher = &mut runner.spawn(|&mut lane| {
+            &mut lane.run(terminated());
+            let mut accepting = accepting;
+            &mut accepting.cancel();
+            accepting
+        });
+        let accepting = watcher.collect(&mut runner);
+        accepting.collect(&mut runner);
+        &mut runner.wait();
+        0
+    })
+}

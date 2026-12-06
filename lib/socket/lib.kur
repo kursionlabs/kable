@@ -23,6 +23,10 @@ extern "C" fn kable_listener_port(listener: *u8) -> u16;
 extern "C" fn kable_accept_new(listener: *u8) -> *u8;
 extern "C" fn kable_accept_start(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
 extern "C" fn kable_accept_stop(request: *u8) -> u8;
+extern "C" fn kable_termination_new() -> *u8;
+extern "C" fn kable_termination_start(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_termination_stop(request: *u8) -> u8;
+extern "C" fn kable_termination_free(request: *u8) -> ();
 extern "C" fn kable_accept_collect(request: *u8, socket: *(*u8)) -> i32;
 
 /// A connected socket registered on the runner that accepted it.
@@ -162,5 +166,21 @@ instance WriteItem[Socket! -> Buffer!, OperationPlan![(Socket!, Buffer!), (Socke
             state: (socket, bytes), prepare: prepare_write, start: kable_socket_start_write,
             stop: kable_socket_stop_write, finish: finish_write, context: null(), id: Option::None,
         }
+    }
+}
+
+fn prepare_termination(&mut state: ()) -> *u8 { unsafe kable_termination_new() }
+
+fn finish_termination(state: (), request: *u8, completion: Completion[()]) -> Completion[()] {
+    unsafe kable_termination_free(request);
+    completion
+}
+
+/// Plans a wait that is ready once the process gets SIGINT or SIGTERM.
+/// The signals are handled only while the wait is running.
+fn terminated() -> OperationPlan![(), Completion[()]] {
+    OperationPlan!.{
+        state: (), prepare: prepare_termination, start: kable_termination_start,
+        stop: kable_termination_stop, finish: finish_termination, context: null(), id: Option::None,
     }
 }

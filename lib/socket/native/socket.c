@@ -282,3 +282,68 @@ int32_t kable_accept_collect(uint8_t *raw, uint8_t **socket) {
     free(accept);
     return status;
 }
+
+/* ---- termination ---- */
+
+#include <signal.h>
+
+typedef struct {
+    uv_signal_t interrupt;
+    uv_signal_t terminate;
+    void (*ready)(uint8_t *);
+    uint8_t *context;
+    int closing;
+    int open_handles;
+} Termination;
+
+uint8_t *kable_termination_new(void) { return calloc(1, sizeof(Termination)); }
+
+static void termination_closed(uv_handle_t *handle) {
+    Termination *wait = handle->data;
+    if (--wait->open_handles == 0) wait->ready(wait->context);
+}
+
+/* Retires once both handles have closed, so the callback still runs. */
+static void close_termination(Termination *wait) {
+    if (wait->closing) return;
+    wait->closing = 1;
+    uv_close((uv_handle_t *)&wait->interrupt, termination_closed);
+    uv_close((uv_handle_t *)&wait->terminate, termination_closed);
+}
+
+static void termination_signal(uv_signal_t *signal, int signum) {
+    (void)signum;
+    close_termination(signal->data);
+}
+
+int32_t kable_termination_start(uint8_t *raw, uint8_t *loop, void (*ready)(uint8_t *), uint8_t *context) {
+    Termination *wait = (Termination *)raw;
+    if (!wait) return UV_ENOMEM;
+    wait->ready = ready;
+    wait->context = context;
+    int status = uv_signal_init((uv_loop_t *)loop, &wait->interrupt);
+    if (status < 0) return status;
+    wait->interrupt.data = wait;
+    wait->open_handles = 1;
+    status = uv_signal_init((uv_loop_t *)loop, &wait->terminate);
+    if (status == 0) {
+        wait->terminate.data = wait;
+        wait->open_handles = 2;
+        status = uv_signal_start(&wait->interrupt, termination_signal, SIGINT);
+        if (status == 0) status = uv_signal_start(&wait->terminate, termination_signal, SIGTERM);
+    }
+    if (status < 0) {
+        /* Nothing will call ready for a failed start; close what opened and report. */
+        uv_close((uv_handle_t *)&wait->interrupt, NULL);
+        if (wait->open_handles == 2) uv_close((uv_handle_t *)&wait->terminate, NULL);
+        wait->closing = 1;
+    }
+    return status;
+}
+
+uint8_t kable_termination_stop(uint8_t *raw) {
+    close_termination((Termination *)raw);
+    return 1;
+}
+
+void kable_termination_free(uint8_t *raw) { free(raw); }

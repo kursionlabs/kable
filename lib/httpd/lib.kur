@@ -1,0 +1,201 @@
+//! An HTTP server whose handlers are straight-line code. Each connection is a
+//! task on the runner, so a handler waits with `runner.run(...)` and the other
+//! connections carry on. A handler takes the request and returns the response;
+//! everything it waits for it owns at every line.
+use std::fmt::Write;
+use async::Runner!;
+use http::{Body!, Method, RequestHead, Response!, ResponseBody!, ResponseFraming, validate_request_head};
+use socket::{Listener!, Socket!};
+use std::array::Array!;
+use std::buffer::Buffer!;
+use std::cap::Tag!;
+use std::mem::alloca;
+use std::option::Option;
+use std::ptr::is_null;
+use std::str::Str;
+use std::time::Duration;
+use task::{Completion, Pull, StreamOutcome, WriteItem};
+
+export Response!;
+
+extern "C" fn kable_httpd_request_new(validate: unsafe fn(u8, u8, u32, u8, u8, u64, u64, *u8, usize, usize) -> u16) -> *u8;
+extern "C" fn kable_httpd_request_free(request: *u8) -> ();
+extern "C" fn kable_httpd_body(request: *u8, length: *usize) -> *u8;
+extern "C" fn kable_request_feed(request: *u8, bytes: *u8, length: usize) -> u16;
+extern "C" fn kable_request_resume(request: *u8) -> u16;
+extern "C" fn kable_request_eof(request: *u8) -> u16;
+extern "C" fn kable_request_is_json(request: *u8) -> u8;
+extern "C" fn kable_request_view(request: *u8, http10: *u8, target: *(*u8), target_len: *usize) -> u8;
+
+// The parser returns zero for a complete request and HTTP codes for rejections.
+const REQUEST_MORE: u16 = 1;
+const REQUEST_TRUNCATED: u16 = 2;
+const REQUEST_CLOSED: u16 = 3;
+const REQUEST_HEADERS: u16 = 4;
+
+const READ_TIMEOUT: u64 = 10000;
+const WRITE_TIMEOUT: u64 = 5000;
+
+/// A request whose body has been read in full.
+struct Request! { inner: http::Request!, body: Buffer! }
+
+impl Request! {
+    fn method(&self) -> Method { self.inner.method }
+
+    /// Checks the request path before the query string.
+    fn path_is(&mut self, path: Str['static]) -> bool { &mut self.inner.path_is(path) }
+
+    fn match_route(&mut self, pattern: Str['static]) -> bool { &mut self.inner.match_route(pattern) }
+
+    forall T, Env where Copy[Env].
+    fn path_param(&mut self, name: Str['static], parse: closure[Env](&_: Array![u8]) -> Option[T]) -> Option[T] {
+        &mut self.inner.path_param(name, parse)
+    }
+
+    /// Consumes the request and returns its body.
+    fn into_body(self) -> Buffer! {
+        let { inner, body } = self;
+        inner.destroy();
+        body
+    }
+
+    fn destroy(self) { self.into_body().dispose(); }
+}
+
+unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connect: u8,
+    expect: u8, content_length: u64, body_limit: u64, bytes: *u8, len: usize, target_len: usize) -> u16 {
+    let exists 'k. (brand, access) = Tag!::fresh();
+    // The parser lends these bytes until the callback returns.
+    let mut bytes = if len == 0 { Str::empty(&access) }
+        else { unsafe Str::from_raw_parts_branded(bytes, len, brand) };
+    let head = RequestHead.{
+        major, minor, host_count, content_length,
+        target: bytes.take(target_len), host: bytes.skip(target_len),
+        upgrade_or_connect: upgrade_or_connect != 0, expect: expect != 0,
+    };
+    let status = validate_request_head(&access, head, body_limit).unwrap_or(0);
+    access.dispose();
+    status
+}
+
+/// Reads until the parser has a whole request, a rejection, or the peer is gone.
+fn read_request(&mut runner: Runner!, socket: Socket!, parser: *u8) -> (Socket!, u16) {
+    let mut socket = socket;
+    let mut result = REQUEST_MORE;
+    while result == REQUEST_MORE || result == REQUEST_HEADERS {
+        if result == REQUEST_HEADERS {
+            result = unsafe kable_request_resume(parser);
+        } else {
+            let (next, outcome) = &mut runner.run(socket.next_within(Duration::from_millis(READ_TIMEOUT)));
+            socket = next;
+            result = match outcome {
+                Item(bytes) => {
+                    let mut bytes = bytes;
+                    let fed = unsafe kable_request_feed(parser, unsafe &bytes.as_ptr(), &bytes.len());
+                    bytes.dispose();
+                    fed
+                },
+                Eof => unsafe kable_request_eof(parser),
+                TimedOut => 408,
+                _ => REQUEST_CLOSED,
+            };
+        }
+    }
+    (socket, result)
+}
+
+fn send(&mut runner: Runner!, socket: Socket!, response: Response!, head: bool, http10: bool) -> Socket! {
+    let (response, body) = response.into_parts();
+    let (response, bytes) = match body {
+        Buffered(bytes) => (response, bytes),
+        // This server only sends whole bodies.
+        Streamed(stream) => {
+            stream.destroy();
+            let (fallback, replacement) = Response!::rejected(500).into_parts();
+            match replacement {
+                Buffered(bytes) => (fallback, bytes),
+                Streamed(other) => { other.destroy(); (fallback, Buffer!::new()) },
+            }
+        },
+    };
+    let mut bytes = bytes;
+    let length = &bytes.len() as u64;
+    let headers = response.encode(ResponseFraming::Fixed.(length), http10);
+    let wire = if head { bytes.dispose(); headers } else { headers.put(bytes) };
+    let (socket, status) = &mut runner.run(socket.send_within(wire, Duration::from_millis(WRITE_TIMEOUT)));
+    socket
+}
+
+/// Serves one request on the connection, then closes it.
+fn serve_connection(&mut runner: Runner!, socket: Socket!, handler: fn(&mut _: Runner!, Request!) -> Response!) {
+    let parser = unsafe kable_httpd_request_new(validate_head);
+    let (socket, result) = read_request(&mut runner, socket, parser);
+    if result == REQUEST_CLOSED || is_null(parser) {
+        unsafe kable_httpd_request_free(parser);
+        socket.close();
+        return;
+    }
+    let version = unsafe alloca[u8]();
+    let target = unsafe alloca[*u8]();
+    let target_len = unsafe alloca[usize]();
+    let code = unsafe kable_request_view(parser, version, target, target_len);
+    let head = code == 2;
+    let http10 = (unsafe *version) != 0;
+    let status = if result == REQUEST_TRUNCATED { 400 } else { result };
+    let rejected = if status != 0 { Option::Some.(status) } else { Option::None };
+    let sent = match rejected {
+        None => {
+            let method = match code {
+                1 => Method::Get,
+                2 => Method::Head,
+                3 => Method::Post,
+                4 => Method::Patch,
+                _ => Method::Other,
+            };
+            let length = unsafe *target_len;
+            let body_length = alloca_length(parser);
+            let inner = http::Request!::new(
+                method,
+                unsafe Buffer!::with_capacity(length).write_raw(unsafe *target, length),
+                Body!::detached(Option::Some.(body_length as u64), (unsafe kable_request_is_json(parser)) != 0)
+            );
+            let request = Request!.{ inner, body: collected_body(parser) };
+            unsafe kable_httpd_request_free(parser);
+            let answer = handler(&mut runner, request);
+            send(&mut runner, socket, answer, head, http10)
+        },
+        Some(code) => {
+            unsafe kable_httpd_request_free(parser);
+            send(&mut runner, socket, Response!::rejected(code), head, http10)
+        },
+    };
+    sent.close();
+}
+
+fn alloca_length(parser: *u8) -> usize {
+    let length = unsafe alloca[usize]();
+    unsafe kable_httpd_body(parser, length);
+    unsafe *length
+}
+
+fn collected_body(parser: *u8) -> Buffer! {
+    let length = unsafe alloca[usize]();
+    let data = unsafe kable_httpd_body(parser, length);
+    let count = unsafe *length;
+    if count == 0 { Buffer!::new() } else { unsafe Buffer!::with_capacity(count).write_raw(data, count) }
+}
+
+/// Accepts connections until the listener fails, serving each as its own task.
+fn serve(&mut runner: Runner!, listener: Listener!, handler: fn(&mut _: Runner!, Request!) -> Response!) {
+    let mut listener = listener;
+    let mut serving = true;
+    while serving {
+        let (next, accepted) = &mut runner.run(listener.accept());
+        listener = next;
+        match accepted {
+            Ready(socket) => &mut runner.spawn_detached(|&mut lane| serve_connection(&mut lane, socket, handler)),
+            _ => { serving = false; },
+        }
+    }
+    listener.close();
+}

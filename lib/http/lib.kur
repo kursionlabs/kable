@@ -65,6 +65,9 @@ trait CollectBody {
 }
 
 impl Body! {
+    /// A body with no live request behind it, for servers that collect it first.
+    fn detached(length: Option[u64], json: bool) -> Body! { Body!.{ key: 0, length, json } }
+
     /// Collects the remaining decoded bytes under this request's deadline.
     forall Plan where CollectBody[Body! -> Plan].
     fn collect(self, limit: usize) -> Plan {

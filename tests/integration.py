@@ -1278,6 +1278,43 @@ def check_socket_session(command):
     print("Kable straight-line session checks passed")
 
 
+def check_httpd_body(binary):
+    """The straight-line server collects a request body and rejects bad requests."""
+    with subprocess.Popen([str(binary)], stdout=subprocess.PIPE) as process:
+        try:
+            port = listening_port(process, b"Listening on http://127.0.0.1:")
+            payload = bytes(range(256)) * 200
+            with connect(port) as client:
+                client.sendall(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n" % len(payload)
+                               + payload[:1000])
+                time.sleep(0.05)
+                client.sendall(payload[1000:])
+                data = b""
+                while True:
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                assert data.startswith(b"HTTP/1.1 200 OK"), data[:80]
+                assert data.endswith(payload), len(data)
+            for request, status in (
+                (b"GET / HTTP/1.1\r\n\r\n", b"400"),
+                (b"GARBAGE\r\n\r\n", b"400"),
+                (b"GET / HTTP/2.0\r\nHost: x\r\n\r\n", b"505"),
+                (b"GET / HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n\r\n", b"417"),
+                (b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n", b"413"),
+            ):
+                with connect(port) as client:
+                    client.sendall(request)
+                    assert client.recv(12)[9:12] == status, (request, status)
+            process.terminate()
+            assert process.wait(timeout=5) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+    print("Kable straight-line HTTP body checks passed")
+
+
 def check_task_examples(cancel, stress):
     started = time.monotonic()
     result = subprocess.run([cancel], check=True, timeout=10, capture_output=True)
@@ -1613,6 +1650,9 @@ def main():
             check_tcp_write([str(tcp_write)])
             check_tcp_session([str(tcp_session)])
             check_socket_session([build("examples/socket-session", Path(directory) / "socket-session")])
+            httpd_hello = build("examples/httpd-hello", Path(directory) / "httpd-hello")
+            check_hello_server(httpd_hello)
+            check_httpd_body(httpd_hello)
             check_task_examples(build("examples/task-cancel", Path(directory) / "task-cancel"),
                                 build("examples/task-stress", Path(directory) / "task-stress"))
             run_checks([str(binary)], args.check_timeout)

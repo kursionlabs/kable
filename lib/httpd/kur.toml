@@ -1,0 +1,20 @@
+[package]
+name="httpd"
+source_root="."
+c_sources=["native/httpd.c", "../server/native/request.c"]
+link_flags=["-lllhttp"]
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.http]
+path="../http"
+
+[dependencies.async]
+path="../async"
+
+[dependencies.socket]
+path="../socket"
+
+[dependencies.task]
+path="../task"
