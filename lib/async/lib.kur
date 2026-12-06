@@ -53,6 +53,7 @@ extern "C" fn kable_waitq_new() -> *u8;
 extern "C" fn kable_waitq_free(queue: *u8) -> ();
 extern "C" fn kable_waitq_park(runner: *u8, queue: *u8) -> u8;
 extern "C" fn kable_waitq_wake(queue: *u8) -> u8;
+extern "C" fn kable_runner_cancelled(runner: *u8) -> u8;
 extern "C" fn kable_runner_tasks(runner: *u8) -> u64;
 extern "C" fn kable_runner_drain(runner: *u8, grace_ms: u64) -> ();
 extern "C" fn kable_scope_result(scope: *u8, id: usize) -> i32;
@@ -704,6 +705,15 @@ impl Runner! {
         unsafe kable_runner_shield(loop, -1);
         self = Runner!.{ loop };
         output
+    }
+
+    /// Whether the calling task has been asked to stop. Cancellation reaches it
+    /// through its waits, so code that must not act on a cancelled result checks this.
+    fn cancelled(&mut self) -> bool {
+        let mut { loop } = self;
+        let asked = unsafe kable_runner_cancelled(loop);
+        self = Runner!.{ loop };
+        asked != 0
     }
 
     /// How many spawned tasks have not ended.

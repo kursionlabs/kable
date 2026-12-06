@@ -14,7 +14,7 @@ use std::mem::alloca;
 use std::option::{Option, Result};
 use std::ptr::is_null;
 use std::str::Str;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use task::{Completion, Pull, StreamOutcome, WriteItem};
 
 export Response!;
@@ -59,6 +59,7 @@ struct Request! {
     json: bool,
     length: Option[u64],
     received: u64,
+    started: Instant,
 }
 
 impl Request! {
@@ -78,22 +79,22 @@ impl Request! {
     /// 413 over the limit, 408 when the peer stalls, 400 when it hangs up early.
     /// Waits with the runner, so other connections carry on.
     fn body(&mut self, &mut runner: Runner!, limit: usize) -> Result[Buffer!, u16] {
-        let mut { inner, socket, parser, body_pending, json, length, received } = self;
+        let mut { inner, socket, parser, body_pending, json, length, received, started } = self;
         if !body_pending {
-            self = Request!.{ inner, socket, parser, body_pending, json, length, received };
+            self = Request!.{ inner, socket, parser, body_pending, json, length, received, started };
             return Result::Ok.(Buffer!::new());
         }
         match length {
             Some(declared) => if declared > limit as u64 {
-                self = Request!.{ inner, socket, parser, body_pending, json, length, received };
+                self = Request!.{ inner, socket, parser, body_pending, json, length, received, started };
                 return Result::Err.(413);
             },
             None => (),
         };
         unsafe kable_httpd_set_body_limit(parser, limit);
         let first = unsafe kable_request_resume(parser);
-        let (socket, result) = advance(&mut runner, socket, parser, first, false);
-        self = Request!.{ inner, socket, parser, body_pending: false, json, length, received };
+        let (socket, result) = advance(&mut runner, socket, parser, first, false, started);
+        self = Request!.{ inner, socket, parser, body_pending: false, json, length, received, started };
         if result != 0 { return Result::Err.(if result == REQUEST_TRUNCATED || result == REQUEST_CLOSED { 400 } else { result }); }
         let size = unsafe alloca[usize]();
         let data = unsafe kable_httpd_take_body(parser, size);
@@ -109,9 +110,9 @@ impl Request! {
     /// error is the status to send: 413 past `limit` bytes in all, 408 when the peer
     /// stalls, 400 when it hangs up early. Do not mix with `body`.
     fn chunk(&mut self, &mut runner: Runner!, limit: u64) -> Result[Option[Buffer!], u16] {
-        let mut { inner, socket, parser, body_pending, json, length, received } = self;
+        let mut { inner, socket, parser, body_pending, json, length, received, started } = self;
         if !body_pending {
-            self = Request!.{ inner, socket, parser, body_pending, json, length, received };
+            self = Request!.{ inner, socket, parser, body_pending, json, length, received, started };
             return Result::Ok.(Option::None);
         }
         let mut socket = socket;
@@ -145,7 +146,8 @@ impl Request! {
                     ended = true;
                     looking = false;
                 } else {
-                    let (next, fed) = step(&mut runner, socket, parser);
+                    // Streaming judges progress, not total time: each read gets the full wait.
+                    let (next, fed) = step(&mut runner, socket, parser, Duration::from_millis(READ_TIMEOUT));
                     socket = next;
                     result = fed;
                 }
@@ -156,7 +158,7 @@ impl Request! {
             }
         }
         self = Request!.{
-            inner, socket, parser, body_pending: body_pending && !ended && failure == 0, json, length, received,
+            inner, socket, parser, body_pending: body_pending && !ended && failure == 0, json, length, received, started,
         };
         if failure != 0 { taken.dispose(); Result::Err.(failure) }
         else if has_piece { Result::Ok.(Option::Some.(taken)) }
@@ -206,7 +208,7 @@ impl Request! {
 
     /// Ends the request and returns its connection for the response.
     fn finish(self) -> Socket! {
-        let { inner, socket, parser, body_pending, json, length, received } = self;
+        let { inner, socket, parser, body_pending, json, length, received, started } = self;
         inner.destroy();
         unsafe kable_httpd_request_free(parser);
         socket
@@ -229,9 +231,9 @@ unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connec
     status
 }
 
-/// Reads once and feeds the parser. The result is `REQUEST_MORE` while the request goes on.
-fn step(&mut runner: Runner!, socket: Socket!, parser: *u8) -> (Socket!, u16) {
-    let (socket, outcome) = &mut runner.run(socket.next_within(Duration::from_millis(READ_TIMEOUT)));
+/// Reads once, waiting up to `patience`, and feeds the parser. The result is `REQUEST_MORE` while the request goes on.
+fn step(&mut runner: Runner!, socket: Socket!, parser: *u8, patience: Duration) -> (Socket!, u16) {
+    let (socket, outcome) = &mut runner.run(socket.next_within(patience));
     let result = match outcome {
         Item(bytes) => {
             let mut bytes = bytes;
@@ -248,14 +250,16 @@ fn step(&mut runner: Runner!, socket: Socket!, parser: *u8) -> (Socket!, u16) {
 
 /// Reads and feeds the parser until it needs the handler (the head is done and a
 /// body follows, when `stop_at_head`), has a whole request, rejects it, or the peer is gone.
-fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_at_head: bool) -> (Socket!, u16) {
+fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_at_head: bool, started: Instant) -> (Socket!, u16) {
     let mut socket = socket;
     let mut result = first;
     while result == REQUEST_MORE || (result == REQUEST_HEADERS && !stop_at_head) {
         if result == REQUEST_HEADERS {
             result = unsafe kable_request_resume(parser);
         } else {
-            let (next, fed) = step(&mut runner, socket, parser);
+            // One budget covers the head and a buffered body together, so a trickle cannot hold the connection.
+            let patience = Duration::from_millis(READ_TIMEOUT).sub(started.elapsed());
+            let (next, fed) = step(&mut runner, socket, parser, patience);
             socket = next;
             result = fed;
         }
@@ -285,8 +289,9 @@ fn send(&mut runner: Runner!, socket: Socket!, response: Response!, head: bool, 
 forall Env where Copy[Env].
 fn serve_connection(&mut runner: Runner!, socket: Socket!,
     handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
+    let started = Instant::now();
     let parser = unsafe kable_httpd_request_new(validate_head);
-    let (socket, result) = advance(&mut runner, socket, parser, REQUEST_MORE, true);
+    let (socket, result) = advance(&mut runner, socket, parser, REQUEST_MORE, true, started);
     if result == REQUEST_CLOSED || is_null(parser) {
         unsafe kable_httpd_request_free(parser);
         socket.close();
@@ -317,11 +322,21 @@ fn serve_connection(&mut runner: Runner!, socket: Socket!,
             Body!::detached(known, json)
         );
         let mut request = Request!.{
-            inner, socket, parser, body_pending: status == REQUEST_HEADERS, json, length: known, received: 0,
+            inner, socket, parser, body_pending: status == REQUEST_HEADERS, json, length: known, received: 0, started,
         };
         let answer = handler(&mut runner, &mut request);
         let socket = request.finish();
-        send(&mut runner, socket, answer, head, http10)
+        if &mut runner.cancelled() {
+            // Shutdown reached a handler that was still waiting: its answer is not sent.
+            let (head, body) = answer.into_parts();
+            match body {
+                Buffered(bytes) => bytes.dispose(),
+                Streamed(body) => body.destroy(),
+            };
+            socket
+        } else {
+            send(&mut runner, socket, answer, head, http10)
+        }
     } else {
         unsafe kable_httpd_request_free(parser);
         send(&mut runner, socket, Response!::rejected(status), head, http10)

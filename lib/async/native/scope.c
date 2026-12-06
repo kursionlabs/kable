@@ -680,6 +680,12 @@ void kable_runner_restore_deadline(uint8_t *raw, uint64_t previous) {
     *(runner->current ? &runner->current->deadline : &runner->deadline) = previous;
 }
 
+/* Whether the calling task has been asked to stop. */
+uint8_t kable_runner_cancelled(uint8_t *raw) {
+    Runner *runner = (Runner *)raw;
+    return runner->current && runner->current->cancelled;
+}
+
 /* How many spawned tasks have not ended. */
 uint64_t kable_runner_tasks(uint8_t *raw) { return ((Runner *)raw)->live; }
 

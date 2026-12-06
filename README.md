@@ -1,7 +1,10 @@
 # Kable
 
-Kable is a small HTTP server written in Kursal. It uses libuv for TCP and
-connection lifetimes and llhttp for incremental HTTP request parsing.
+Kable is a small HTTP server written in Kursal. Request handlers are
+straight-line code: each connection is a task on a single-threaded runner, and
+a handler waits with `runner.run(...)` while the other connections carry on.
+It uses libuv for sockets and the event loop and llhttp for incremental HTTP
+request parsing.
 
 ## Build and run
 
@@ -30,65 +33,126 @@ curl http://127.0.0.1:8080/delay
 
 `GET` and `HEAD` are available at `/`, `/health`, and `/delay`.
 `/delay` waits one second on the event loop while other requests can proceed.
-`POST /echo` collects the request body and returns it as `application/octet-stream`.
-Kable accepts HTTP/1.0 and
-HTTP/1.1 origin-form requests, including content-length and chunked bodies,
-and serves one request per connection. An `Expect` header receives a 417.
-The limits are 128 active connections, 16 KiB for the request line and
-headers, 1 MiB for the decoded body, and 1088 KiB for the full request on the
-wire.
+`POST /echo` reads the request body and returns it as `application/octet-stream`.
+Kable accepts HTTP/1.0 and HTTP/1.1 origin-form requests, including
+content-length and chunked bodies, and serves one request per connection.
+An `Expect` header receives a 417. The limits are 128 live tasks (connections
+past that are closed unread), 16 KiB for the request line and headers, and
+1 MiB for a body read with `body`. A handler that streams its body with
+`chunk` sets its own limit, up to 1 GiB.
+
+## The pieces
+
+Kable is a few small libraries, each usable on its own.
+
+- `async` owns the event loop. `with_runner` gives a handler a `Runner!`.
+  `runner.spawn(task)` starts a task and returns a linear `Job!` that must be
+  collected (`job.collect(&mut runner)`) or cancelled (`job.cancel()`).
+  `runner.within(budget, ...)` bounds everything a task waits for, and
+  `runner.shielded(...)` lets a response finish during shutdown.
+- `socket` has `Listener!` and `Socket!`. `listener.accept()`,
+  `socket.next_within(duration)`, `socket.send_within(bytes, duration)` and
+  `socket.linger()` are plans, and `runner.run(plan)` waits for one.
+- `async::lock` shares state between tasks. `State!::open(value)` returns the
+  owner and a copyable `Shared` reference. A task takes the write capability
+  with `lock`, which parks the task while another holds it and serves waiters
+  in order, and returns it with `unlock`. `update` needs the capability, so
+  two accesses cannot overlap, and a nested update is a compile error.
+- `httpd` is the server. A handler takes the `Request!` and returns a
+  `Response!`. `serve_until_terminated` stops accepting on SIGINT or SIGTERM,
+  cancels connections that are still reading or waiting, and lets a response
+  that is already being written finish. A cancelled handler's answer is not sent.
+- `httpd::router` maps method and path to handlers, answers 404 and 405 with
+  `Allow`, serves HEAD from GET, and passes every handler one copyable context.
+
+```kursal
+fn hello(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+    Response!::text(200, "Hello from Kable!\n")
+}
+
+fn delay(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+    &mut runner.run(sleep(Duration::from_secs(1)));
+    Response!::text(200, "done\n")
+}
+
+let router = Router!::new().get("/", hello).get("/delay", delay).post("/echo", echo);
+serve_routes(&mut runner, listener, (), router);
+```
+
+## Connection lifetimes
+
+Each connection is a task. Reading the head and a buffered body shares one
+ten-second budget, so a client that trickles bytes cannot hold a connection.
+A streaming body (`chunk`) gives each read ten seconds, because it judges
+progress and not total time. A response gets five seconds to write, and a
+streamed one restarts that timer with every completed write.
+
+After the response, the server ends its write side and discards what the
+peer still sends, for at most one second or 64 KiB, before it closes. Without
+that, a request refused with its body in flight (a 413, say) would be answered
+with a connection reset the client could not read past.
+
+A handler reads its body one of two ways, and should not mix them:
+
+- `request.body(&mut runner, limit)` reads the whole body up to `limit` bytes.
+  A declared length over the limit is refused with 413 before anything is read.
+- `request.chunk(&mut runner, limit)` returns the next piece, `Some(bytes)` while
+  the body goes on and `None` at the end, so an upload need not fit in memory.
+  The error in either case is the status to send: 413 over the limit, 408 when
+  the peer stalls, 400 when it hangs up early.
+
+`request.json(&mut runner, decode)` checks the media type, reads at most 4096
+bytes and hands the buffer to the decoder. It is the first thing the todo
+handlers do, so a wrong media type is refused with 415 before any body is read.
+
+On SIGINT or SIGTERM the server stops accepting, cancels the tasks that are
+reading or waiting, and gives a response that is being written its write limit.
 
 ## A todo application
 
-The [todo API](examples/todos/lib.kur) serves `GET /todos`, `POST /todos`, `GET /todos/:id`, and `PATCH /todos/:id`
-from an in-memory store shared by the listener. A create handler returns a request-scoped
-pipeline when the headers arrive:
+The [todo API](examples/httpd-todos/lib.kur) serves `GET /todos`, `POST /todos`,
+`GET /todos/:id` and `PATCH /todos/:id` from an in-memory store that every
+connection shares through `State!` and `Shared`. A handler reads like the
+steps it takes:
 
 ```kursal
-fn create(request: Request!) -> AppAction![Todos!] {
-    request.json(decode_as[NewTodo!])
-        .update(insert)
-        .reply_with(created)
+forall 'k.
+fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+    match &mut request.json(&mut runner, decode_as[NewTodo!]) {
+        Ok(todo) => {
+            let id = todos.with(&mut runner, |&mut todos| insert(&mut todos, todo));
+            Response!::buffered(201, "application/json", Object!::new().field("id", id).encode())
+        },
+        Err(status) => Response!::rejected(status),
+    }
 }
 ```
 
-`json` checks the media type, collects at most 4096 bytes, and gives the owned
-buffer to the application's decoder. The decoder returns an optional typed value.
-For a route with different limits, use
-`request.json_with_options(decode_as[NewTodo!], JsonOptions.{ max_bytes: 8192, read_size: 1024 })`.
-`max_bytes` bounds the whole payload. `read_size` caps each subsequent socket read
-after headers and defaults to the transport's buffer size. The decoder receives the
-assembled body once, including bytes already read with the headers.
+`todos.with` holds the lock for one call that cannot wait. A handler that must
+wait while it holds the store takes the capability itself with `todos.lock`,
+reads and writes with `todos.update(&mut token, ...)`, and returns it with
+`todos.unlock(token)`. A task that is waiting for the lock is cancelled with the
+rest on shutdown, and it still takes its turn, so the lock never stays held.
 
-Only a successful decode enables `update`. It lends the current store for one
-synchronous call, then `reply_with` renders its output. Independent requests can
-finish in any order. A reset before handoff skips the update. A reset after an
-update can lose the response to that update.
-
-Register an item route with `.get("/todos/:id", show)`. In the handler,
-`&mut request.path_param("id", |&bytes| parse_usize(&bytes))` lends the captured bytes
-to `http::path::parse_usize` and returns an optional integer. Each named segment matches one nonempty path segment.
-Matching excludes the query string and preserves percent escapes. If multiple
-routes match the same method and path, the first registered handler runs.
+Route parameters come from `&mut request.path_param("id", |&bytes| parse_usize(&bytes))`,
+which lends the captured bytes to the parser and returns an optional integer.
+A named segment matches one nonempty path segment. Matching excludes the query
+string and keeps percent escapes. Routes are tried in the order they were added.
 
 New todos start with `done` set to `false`. PATCH takes a JSON object with a
-boolean `done` field and returns the updated todo. The handler parses the ID at
-the headers and carries it through the body read with `.update_with(id, set_done)`.
-A GET during a partial upload sees the previous value.
+boolean `done` field and returns the updated todo.
 
-The Todo app uses Kable's synchronous Kursal JSON codec in [lib/json](lib/json/lib.kur).
+The app uses Kable's synchronous Kursal JSON codec in [lib/json](lib/json/lib.kur).
 `decode` consumes a buffer and returns an owned value or an error with a byte offset.
 The `Deserialize[NewTodo!]` instance takes the `title` field as decoded UTF-8
 text and checks that it is nonempty. `decode_as[NewTodo!]` combines parsing and
 that schema check into the decoder callback. For responses, `Serialize[Todo!]`
-defines how one todo becomes a JSON value. Object fields and array items accept
-serializable values directly, and `.encode()` writes compact JSON. The decoder accepts up to 128
-nested arrays and objects and rejects duplicate keys, including escaped equivalents.
-
-Build and start the example, then use the printed loopback address.
+defines how one todo becomes a JSON value, and `.encode()` writes compact JSON.
+The decoder accepts up to 128 nested arrays and objects and rejects duplicate
+keys, including escaped equivalents.
 
 ```sh
-../kursal/bin/kursal build examples/todos -o bin/todos
+../kursal/bin/kursal build examples/httpd-todos -o bin/todos
 bin/todos
 # In another terminal, set URL to the printed address.
 curl -i -H 'Content-Type: application/json' -d '{"title":"Try Kable"}' "$URL/todos"
@@ -100,187 +164,35 @@ curl "$URL/todos"
 ## Serve a directory
 
 ```sh
-../kursal/bin/kursal build examples/static-files -o bin/static-files
-bin/static-files examples/http-file 8080
+../kursal/bin/kursal build examples/httpd-static -o bin/static-files
+bin/static-files path/to/directory 8080
 ```
 
-From another terminal, run `curl http://127.0.0.1:8080/example.txt`. Pass the
-directory you want to serve as the first argument. The port defaults to 8080.
+Pass the directory to serve as the first argument. The port defaults to 8080.
 The server listens on loopback, accepts `GET` and `HEAD`, and serves
 `index.html` for paths ending in a slash.
 
-Opening the file and checking its length use the worker pool with a two-second
-deadline. `GET` sends `Content-Length` and reads one 64 KiB chunk after
-each socket write completes. `file.chunks(offset, length)` creates an
-owned `FileChunks!` stream. Its `.next()` plans one read and returns
-the stream with a chunk, EOF, cancellation, or an error after the read
-joins. Only a nonempty chunk advances the cursor. The server uses the same
-response writer as `reply(response_stream::stream(status, content_type, length, source))`,
-where `length` is an `Option[u64]`.
-It sends the headers, then pulls and sends one body chunk at a time. The
-writer releases the source after the final write joins or when a read or
-write is interrupted. Early EOF or a chunk that exceeds the declared length
-ends the response with fewer bytes than its declared length. `HEAD`
-uses the declared length and discards the source without pulling it.
-Each completed nonempty write restarts the five-second idle timer, so a
-transfer can continue while writes make progress.
+A response streams the file: the headers go out with the exact `Content-Length`,
+then the body is pulled and written 64 KiB at a time, each write after the last
+one finishes. `HEAD` uses the declared length and sends no body. Every completed
+write restarts the five-second idle timer, so a transfer can continue while writes
+make progress. A short file or an over-long chunk ends the response early.
 
-`GET` accepts a single byte range such as `Range: bytes=0-31`,
-`bytes=32-`, or `bytes=-32`. A satisfiable range returns `206 Partial
-Content` with `Content-Range`, and an unsatisfiable range returns `416`
-with the file size in `Content-Range`. The server ignores multipart ranges
-and requests with `If-Range`. `HEAD` reports the full file length.
+`GET` accepts a single byte range such as `Range: bytes=0-31`, `bytes=32-`,
+or `bytes=-32`. A satisfiable range returns `206 Partial Content` with
+`Content-Range`, and an unsatisfiable one returns `416` with the file size in
+`Content-Range`. The server ignores multipart ranges and requests with
+`If-Range`. `HEAD` reports the full file length.
 
 The server sets the content type for common web files. Path resolution uses
 Linux’s `openat2` to stay below the document root and reject symlinks.
 This executable requires Linux 5.6 or later. [Linux `openat2` manual](https://man7.org/linux/man-pages/man2/openat2.2.html)
 
-## A small async server
-
-`Server!::bind` accepts handlers returning a `Response!` or an `Action!`. The hello server
-uses `reply(response)` to send one response immediately and `after(response, duration)` to delay another.
-Both functions accept buffered and streamed `Response!` values. A buffered
-reply sends its headers and body in one write.
-
-```kursal
-use http::{Request!, Response!};
-use server::{Action!, after, reply};
-use std::time::Duration;
-
-fn hello(request: Request!) -> Action! {
-    let mut request = request;
-    let delayed = &mut request.path_is("/delay");
-    request.destroy();
-
-    if delayed {
-        after(Response!::text(200, "done\n"), Duration::from_secs(1))
-    } else {
-        reply(Response!::text(200, "Hello from Kable!\n"))
-    }
-}
-```
-
-```sh
-../kursal/bin/kursal build examples/hello-server -o bin/hello-server
-bin/hello-server
-```
-
-Request `/delay` in one terminal, then request `/` from another while the
-timer is still pending. The hello reply can arrive first. The timer belongs
-to the delayed request and is cancelled when that request ends.
-
-## Connection lifetimes
-
-The linear `Server!` in `lib/server/` owns the handler and its TCP listener
-scope. The same transport runs HTTP and the TCP echo example. Each HTTP
-connection attaches its own parser and request buffers to the transport.
-Each request read runs in a TCP scope under the same ten-second deadline.
-After the read joins, TCP lends the fragment to the HTTP parser. The parser
-keeps its state across fragments and accepts the same input from memory.
-After queuing a response, the connection has five seconds to write it,
-half-close, and drain peer input.
-
-Handlers run after the headers are validated. `Request!` owns a `Body!` that
-implements `task::Pull` and yields decoded byte chunks. After routing,
-`request.into_body()` releases the target and returns the owned stream. Use
-`request.into_body().collect(limit)` to collect directly in the request parser, as in `/echo`, or
-`body.destroy()` to discard it. Body pulls and collection use the original
-request deadline. A reply can finish the request before the peer sends the
-rest of the body.
-
-For mapped bodies and other byte streams, import `async::CollectBytes` to call `source.collect(limit)` on an owned
-byte stream. The plan produces a buffer at EOF, including an empty buffer
-for empty input. It reports `Failure::LimitExceeded` if the yielded bytes
-exceed the limit. After a transform, the limit applies to the transformed
-bytes. The HTTP handler translates that failure to 413. The HTTP parser
-also enforces its own input cap and request deadline.
-
-The [collect-file example](examples/collect-file/lib.kur) uses the same
-operation on file chunks. It accepts a path, byte limit, and optional
-collection deadline in milliseconds.
-
-```sh
-../kursal/bin/kursal build examples/collect-file -o bin/collect-file
-bin/collect-file examples/http-file/example.txt 65536
-```
-
-`&body.content_length()` exposes the original declared length as an option.
-The HTTP stream test fixture passes the body and that option straight to
-`reply(response_stream::stream(...))`. A known length sets `Content-Length`.
-An unknown length uses chunked encoding for HTTP/1.1 and ends at connection
-close for HTTP/1.0. The connection alternates one pull with one joined write.
-The client reads as it uploads. For a chunked response, the terminal chunk
-is sent only after a clean EOF from the body stream.
-
-On SIGINT or SIGTERM the server stops accepting, cancels connections still
-reading or waiting on a timer, and lets connections with queued responses
-finish within their existing deadlines. Shutdown releases any response held
-by a cancelled timer. The loop drains pending callbacks and closes all handles
-before `Server!.run()` releases the Kursal handler.
-
-Handlers run on the event loop and should return promptly. Import
-`task::PlanOutput` and build a deferred reply with `plan.respond(...)`.
-A transport error, the request deadline, or shutdown cancels unfinished
-plans. A client can half-close its sending side and still receive the response.
-
-### A file response with a deadline
-
-```sh
-../kursal/bin/kursal build examples/http-file -o bin/http-file
-(cd examples/http-file && ../../bin/http-file)
-```
-
-Request `/file-with-timeout` on the printed address to read the bundled
-`example.txt` with a 64 KiB limit and a one-second deadline.
-
-```kursal
-use async::read_file;
-use std::time::Duration;
-use task::PlanOutput;
-
-read_file(&(), "example.txt", FILE_LIMIT)
-    .within(Duration::from_secs(1))
-    .respond(|outcome| file_response(outcome))
-```
-
-The terminal `respond` hands the plan to the request. Its callback consumes the
-joined output and can return a response or another action. When the request
-ends before the callback can run, the host releases the output through
-`Discard`. Use `respond_with` to supply a cleanup function. A local timeout
-on an active request delivers `TimedOut` to the callback after join. Here
-`file_response` turns that outcome into HTTP 504.
-
-### Two independent file reads
-
-`/file-join` starts reads of `example.txt` and `footer.txt` together using
-`zip(first, second)`. Both reads have a
-64 KiB limit and share the one-second deadline.
-The response appends the footer after the first file’s bytes regardless of
-which read finishes first.
-A timeout returns 504 after both workers retire, and the plan releases
-any partial results. [Parallel file handler](examples/http-file/file_join.kur)
-
-### Dependent file reads
-
-`/file-sequence` reads `example.txt`, then chooses the footer from its contents.
-`plan.and_then(next)` calls `next` with the successful result and uses the
-plan it returns to finish the computation. Both stages share the enclosing
-deadline. A failure skips `next`, and cancellation releases any joined value
-that cannot be handed over. `/file-sequence-with-timeout` puts a one-second
-deadline around both reads. The CLI uses the same plan with `run` and `join`.
-[Dependent file computation](examples/http-file/file_sequence.kur)
-
-```sh
-(cd examples/http-file && ../../bin/http-file --read-page)
-(cd examples/http-file && ../../bin/http-file --join-pages)
-```
-
-### Close without a reply
-
-Return `Action!::Close` from a handler or a reply callback to close the
-connection without sending an HTTP response. In the file example, `/close`
-closes immediately and `/close-after-read` closes after the read joins and
-the callback releases its outcome.
+Other examples show the task model on its own. [socket-session](examples/socket-session/lib.kur)
+keeps a line-based session in one function with a retry after an idle read.
+[task-cancel](examples/task-cancel/lib.kur) cancels tasks that are parked in
+reads, timers and locks, and [task-lock](examples/task-lock/lib.kur) shows 50
+tasks taking turns on one counter and the lock handing itself to the longest waiter.
 
 ## Delayed and suspended computations
 
@@ -579,98 +491,37 @@ a parent deadline in milliseconds for each write. A zero budget expires before
 the write starts. If a copy fails or times out, the destination contains the
 bytes written so far.
 
-## Scoped TCP reads and writes
-
-`lib/tcp/` runs a loopback listener with one in-flight operation per
-connection. `Listener!::bind_connections(port, read_next)` calls
-`read_next(connection)` once per accepted connection. Import `task::PlanOutput`
-to use `.defer_tcp(...)` on a plan and `task::WriteItem` to use `.send(...)`. The
-echo handler uses them to run both
-`connection.next_within(Duration::from_secs(1))` and
-`connection.send_within(bytes, Duration::from_secs(1))` on the listener loop.
-`next_within` reports `StreamOutcome::TimedOut` so the session can retry an
-idle read.
-`send` releases the buffer after the write joins and hands back the connection
-and completion. The echo resumes reading after a send succeeds within its deadline.
-
-Use `.send(bytes)` to give the write the connection's lifetime. The
-continuation can hand the connection back to `read_next` after the write joins.
-
-```kursal
-connection.send(bytes).defer_tcp(|result| {
-    let (connection, status) = result;
-    match status {
-        Completion::Ready => read_next(connection),
-        _ => connection.close(),
-    }
-})
-```
-
-Use `connection.write(bytes)` when the continuation needs ownership of the
-buffer back along with the connection and completion. Cancelling an in-flight
-write closes the socket and waits for the write callback. Delivery progress
-is unspecified on failure or cancellation. On SIGINT or SIGTERM the listener
-stops accepting and waits for pending scopes to join.
-
-```sh
-../kursal/bin/kursal build examples/tcp-echo -o bin/tcp-echo
-bin/tcp-echo
-```
-
-Connect to the printed address with a TCP client such as `nc 127.0.0.1 PORT`.
-The example echoes binary data and gives each read and write one second.
-Other connections can continue while either operation is pending.
-
-### Connection-local state
-
-The session example gives each connection a `Session!` that owns its
-pending bytes and tracks whether it has retried an idle read. The read
-continuation uses `Resume` to feed each chunk into the session. A chunk
-resets the retry flag. When the session returns complete lines, the write
-continuation holds the trailing bytes in a fresh session until the write
-joins. The read uses `.defer_tcp_owned_with(state, resume, discard)` to log
-a discarded read. The write uses `.defer_tcp_owned(state, resume)` to clean up
-its state and outcome through `Discard`. An active continuation receives the
-state and the `(connection, outcome)` pair, including after a local timeout.
-On shutdown, socket closure, or submission rejection, the listener closes
-the socket and the continuation's cleanup runs after collection.
-
-```sh
-../kursal/bin/kursal build examples/tcp-session -o bin/tcp-session
-bin/tcp-session
-```
-
 ## Code and checks
 
 - `kable/` — command-line program and built-in routes
-- `lib/thunk/` — delayed calls and explicit suspension
+- `lib/async/` — the runner, tasks, jobs, the lock, and bounded file reads
+- `lib/socket/` — listeners and sockets as plans on the runner's loop
+- `lib/httpd/` — the HTTP server, the router, streamed bodies and responses, and static files
+- `lib/http/` — owned request and response types, path matching, and response encoding
+- `lib/json/` — the JSON codec
 - `lib/task/` — portable task plans and scope policy
-- `lib/async/` — libuv driver and bounded file reads
+- `lib/thunk/` — delayed calls and explicit suspension
 - `lib/virtual_clock/` — deterministic timer driver
-- `lib/http/` — owned request and response types and response encoding
-- `lib/server/` — server lifecycle and the native libuv and llhttp adapter
-- `lib/tcp/` — scoped TCP reads, deadlines, and writes
-- `examples/hello-server/` — immediate and delayed replies in one handler
-- `examples/static-files/` — streams files from a document root
-- `examples/http-file/` — bounded file replies, parallel reads, and an owned continuation
+- `examples/httpd-hello/` — routes, a request body echo, and a streaming upload
+- `examples/httpd-todos/` — a JSON API over shared state
+- `examples/httpd-static/` — streams files from a document root
+- `examples/socket-session/` — a line session with a retry after an idle read
+- `examples/task-cancel/`, `task-stress/`, `task-lock/` — cancellation, many tasks, and exclusion
 - `examples/async-read/` — two bounded reads under a shared deadline
 - `examples/timer-race/` — timer races, joins, and nested cancellation with linear payloads
 - `examples/task-chain/` — explicit sequential adapters and owned state on both engines
 - `examples/thunk-message/` — a message parser that resumes one line at a time
-- `examples/tcp-echo/` — TCP echo with an idle read deadline
-- `examples/tcp-session/` — owned connection state across a read retry
 
 ```sh
 python3 tests/integration.py --check-timeout
 ```
 
 The integration suite builds Kable and the examples with the adjacent Kursal
-compiler. It checks timer races, file reads, HTTP framing and request limits,
-and TCP state across read deadlines and shutdown. The hosted file check holds
-a worker inside a read so it can verify that `/health` stays responsive,
-sequential plans join in order, and shutdown waits for the active stage.
-It also checks cancellation after a TCP reset and delivery after a half-close.
-Omit `--check-timeout` to skip the longer request and streaming deadline checks.
+compiler. It checks timer races and file reads, HTTP framing and request limits,
+bodies streamed past a megabyte, a refused request answered instead of reset,
+the connection cap, the route table, shared state under 50 competing tasks,
+cancellation and shutdown with connections in every state, and static files
+with ranges. Omit `--check-timeout` to skip the longer request deadline checks.
 
 ## License
 

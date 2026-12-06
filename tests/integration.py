@@ -796,11 +796,6 @@ def wait_for_held_read(started, expected=b"A"):
     return token
 
 
-def start_held_read(client, request, started):
-    client.sendall(request)
-    wait_for_held_read(started)
-
-
 def wait_for_listener_shutdown(port):
     deadline = time.monotonic() + 5
     while True:
@@ -823,258 +818,6 @@ def build_file_gate(directory):
     return library
 
 
-def check_http_file(command, directory, check_request_timeout=False):
-    library = build_file_gate(directory)
-    payload = b"Kable\x00hosted file read\n"
-    document = directory / "example.txt"
-    document.write_bytes(payload)
-    request = b"GET /file HTTP/1.1\r\nHost: localhost\r\n\r\n"
-    timed = b"GET /file-with-timeout HTTP/1.1\r\nHost: localhost\r\n\r\n"
-
-    with gated_file_server(command, directory, library) as (process, port, started, permit):
-        with connect(port) as client:
-            start_held_read(client, request, started)
-            assert_response(exchange(port, HEALTH), 200, b"ok\n")
-            assert not select.select([client], [], [], 0)[0], "file reply arrived before the read"
-            assert os.write(permit, b"R") == 1
-            assert_response(read_response(client), 200, payload)
-        head = b"HEAD /file HTTP/1.1\r\nHost: localhost\r\n\r\n"
-        assert_response(exchange(port, head), 200, payload, head=True)
-        timed_with_query = timed.replace(b"/file-with-timeout ", b"/file-with-timeout?download=1 ")
-        assert_response(exchange(port, timed_with_query), 200, payload)
-        assert_response(exchange(port, timed.replace(b"GET ", b"POST ", 1)),
-                        405, b"Method Not Allowed\n")
-        document.unlink()
-        assert_response(exchange(port, timed), 500, b"Internal Server Error\n")
-        document.write_bytes(payload)
-        process.terminate()
-        assert process.wait(timeout=5) == 0, process.stderr.read()
-
-    with gated_file_server(command, directory, library) as (process, port, started, permit):
-        with connect(port) as client:
-            start_held_read(client, timed, started)
-            assert not select.select([client], [], [], 1.25)[0], "timeout replied before the worker joined"
-            assert_response(exchange(port, HEALTH), 200, b"ok\n")
-            assert os.write(permit, b"R") == 1
-            assert_response(read_response(client), 504, b"Gateway Timeout\n")
-        process.terminate()
-        assert process.wait(timeout=5) == 0, process.stderr.read()
-
-    for pending, cancellation_logs in ((request, 1), (timed, 0)):
-        with gated_file_server(command, directory, library) as (process, port, started, permit):
-            with connect(port) as client:
-                start_held_read(client, pending, started)
-                process.terminate()
-                wait_for_listener_shutdown(port)
-                assert process.poll() is None, "shutdown returned before the worker joined"
-                assert not select.select([client], [], [], 0)[0], "request finished before the worker"
-                assert os.write(permit, b"R") == 1
-                assert client.recv(1) == b"", "shutdown sent a cancelled file response"
-                assert process.wait(timeout=5) == 0, process.stderr.read()
-                assert process.stderr.read().count(b"File request cancelled.") == cancellation_logs
-
-    if check_request_timeout:
-        with gated_file_server(command, directory, library) as (process, port, started, permit):
-            with connect(port) as client:
-                start_held_read(client, request, started)
-                assert not select.select([client], [], [], 10.25)[0], "deadline returned before the worker joined"
-                assert_response(exchange(port, HEALTH), 200, b"ok\n")
-                assert os.write(permit, b"R") == 1
-                assert client.recv(1) == b"", "deadline sent a cancelled file response"
-                read_log_until(process.stderr, b"File request cancelled.")
-            process.terminate()
-            assert process.wait(timeout=5) == 0, process.stderr.read()
-    check_http_close(command, directory, library)
-    check_http_join(command, directory, library, payload)
-    check_http_sequence(command, directory, library, payload, check_request_timeout)
-    check_http_reset(command, directory, library)
-    print("Kable HTTP file checks passed")
-
-
-def check_http_close(command, directory, library):
-    with gated_file_server(command, directory, library) as (process, port, started, permit):
-        with connect(port) as client:
-            client.sendall(b"GET /close HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            assert client.recv(1) == b"", "immediate close sent an HTTP response"
-        with connect(port) as client:
-            request = b"GET /close-after-read HTTP/1.1\r\nHost: localhost\r\n\r\n"
-            start_held_read(client, request, started)
-            assert not select.select([client], [], [], 0.05)[0], "deferred close ran before the read joined"
-            assert_response(exchange(port, HEALTH), 200, b"ok\n")
-            assert os.write(permit, b"R") == 1
-            assert client.recv(1) == b"", "deferred close sent an HTTP response"
-        process.terminate()
-        assert process.wait(timeout=5) == 0, process.stderr.read()
-
-
-def check_http_join(command, directory, library, payload):
-    suffix = b"\x00joined footer\n"
-    files = (directory / "example.txt", directory / "footer.txt")
-    files[1].write_bytes(suffix)
-    request = b"GET /file-join HTTP/1.1\r\nHost: localhost\r\n\r\n"
-
-    def start_both_reads(client, started):
-        client.sendall(request)
-        workers = {wait_for_held_read(started, None) for _ in range(2)}
-        assert workers == {b"A", b"B"}, workers
-
-    with gated_file_server(command, directory, library, gates=3) as (process, port, started, permit):
-        with connect(port) as client:
-            start_both_reads(client, started)
-            assert_response(exchange(port, HEALTH), 200, b"ok\n")
-            assert os.write(permit, b"R") == 1
-            assert not select.select([client], [], [], 0.05)[0], "join replied after only one read"
-            assert os.write(permit, b"R") == 1
-            assert_response(read_response(client), 200, payload + suffix)
-        for path in files:
-            data = path.read_bytes()
-            path.unlink()
-            assert_response(exchange(port, request), 500, b"Internal Server Error\n")
-            path.write_bytes(data)
-        process.terminate()
-        assert process.wait(timeout=5) == 0, process.stderr.read()
-
-    with gated_file_server(command, directory, library, gates=3) as (process, port, started, permit):
-        with connect(port) as client:
-            start_both_reads(client, started)
-            assert os.write(permit, b"R") == 1
-            assert not select.select([client], [], [], 1.25)[0], "deadline replied before both reads joined"
-            assert_response(exchange(port, HEALTH), 200, b"ok\n")
-            assert os.write(permit, b"R") == 1
-            assert_response(read_response(client), 504, b"Gateway Timeout\n")
-        process.terminate()
-        assert process.wait(timeout=5) == 0, process.stderr.read()
-
-
-def check_http_sequence(command, directory, library, payload, check_request_timeout):
-    suffix = b"\x00second read\n"
-    document = directory / "example.txt"
-    footer = directory / "footer.txt"
-    footer.write_bytes(suffix)
-    detailed = b"\x00detailed footer\n"
-    detailed_payload = b"footer: detailed\n" + payload
-    (directory / "footer-detailed.txt").write_bytes(detailed)
-    request = b"GET /file-sequence HTTP/1.1\r\nHost: localhost\r\n\r\n"
-    first_cancelled = b"Sequence cancelled before the second read."
-    second_cancelled = f"Sequence cancelled with {len(payload)} bytes from the first read.".encode()
-
-    for flag, copies in (("--read-page", 1), ("--join-pages", 2)):
-        result = subprocess.run([*command, flag], cwd=directory, capture_output=True, timeout=5, check=True)
-        assert result.stdout == (payload + suffix) * copies, result
-
-    with gated_file_server(command, directory, library, gates=7) as (process, port, started, permit):
-        document.unlink()
-        with connect(port) as client:
-            client.sendall(request)
-            ready, _, _ = select.select([client, started], [], [], 5)
-            assert ready == [client], "failed first read started a footer"
-            assert_response(read_response(client), 500, b"Internal Server Error\n")
-            assert not select.select([started], [], [], 0)[0], "failed first read started a footer"
-        document.write_bytes(payload)
-
-        with connect(port) as client:
-            start_held_read(client, request, started)
-            client.shutdown(socket.SHUT_WR)
-            assert not select.select([started], [], [], 0.05)[0], "second read started before the first joined"
-            assert os.write(permit, b"R") == 1
-            wait_for_held_read(started, b"B")
-            assert_response(exchange(port, HEALTH), 200, b"ok\n")
-            assert os.write(permit, b"R") == 1
-            assert_response(read_response(client), 200, payload + suffix)
-        head = b"HEAD /file-sequence HTTP/1.1\r\nHost: localhost\r\n\r\n"
-        assert_response(exchange(port, head), 200, payload + suffix, head=True)
-        legacy_head = head.replace(b"HTTP/1.1", b"HTTP/1.0")
-        assert_response(exchange(port, legacy_head), 200, payload + suffix, head=True, version=b"HTTP/1.0")
-        document.write_bytes(detailed_payload)
-        with connect(port) as client:
-            client.sendall(request)
-            wait_for_held_read(started, b"C")
-            assert os.write(permit, b"R") == 1
-            assert_response(read_response(client), 200, detailed_payload + detailed)
-        document.write_bytes(payload)
-        footer.unlink()
-        assert_response(exchange(port, request), 500, b"Internal Server Error\n")
-        footer.write_bytes(suffix)
-        process.terminate()
-        assert process.wait(timeout=5) == 0, process.stderr.read()
-
-    for second, expected in ((False, first_cancelled), (True, second_cancelled)):
-        document.write_bytes(payload if second else detailed_payload)
-        with gated_file_server(command, directory, library, gates=7) as (process, port, started, permit):
-            with connect(port) as client:
-                start_held_read(client, request, started)
-                if second:
-                    assert os.write(permit, b"R") == 1
-                    wait_for_held_read(started, b"B")
-                process.terminate()
-                wait_for_listener_shutdown(port)
-                assert process.poll() is None, "shutdown returned before the active stage joined"
-                assert not select.select([client], [], [], 0)[0], "request finished before the active stage"
-                assert os.write(permit, b"R") == 1
-                assert client.recv(1) == b"", "shutdown sent a cancelled sequence response"
-                assert process.wait(timeout=5) == 0, process.stderr.read()
-                assert process.stderr.read().count(expected) == 1
-                assert not select.select([started], [], [], 0)[0], "shutdown started another stage"
-
-    timed = request.replace(b"/file-sequence ", b"/file-sequence-with-timeout ")
-    with gated_file_server(command, directory, library, gates=3) as (process, port, started, permit):
-        with connect(port) as client:
-            start_held_read(client, timed, started)
-            assert not select.select([client], [], [], 0.65)[0]
-            assert os.write(permit, b"R") == 1
-            wait_for_held_read(started, b"B")
-            assert not select.select([client], [], [], 0.55)[0], "deadline replied before the footer read retired"
-            assert os.write(permit, b"R") == 1
-            assert_response(read_response(client), 504, b"Gateway Timeout\n")
-            read_log_until(process.stderr, second_cancelled)
-        process.terminate()
-        assert process.wait(timeout=5) == 0, process.stderr.read()
-
-    if check_request_timeout:
-        with gated_file_server(command, directory, library, gates=3) as (process, port, started, permit):
-            with connect(port) as client:
-                start_held_read(client, request, started)
-                assert not select.select([client], [], [], 5.25)[0]
-                assert os.write(permit, b"R") == 1
-                wait_for_held_read(started, b"B")
-                assert not select.select([client], [], [], 5.25)[0], "deadline returned before the second read joined"
-                assert os.write(permit, b"R") == 1
-                assert client.recv(1) == b"", "the second read reset the request deadline"
-                read_log_until(process.stderr, second_cancelled)
-            process.terminate()
-            assert process.wait(timeout=5) == 0, process.stderr.read()
-
-
-def check_http_reset(command, directory, library):
-    observed, notify = os.pipe()
-    try:
-        with gated_file_server(command, directory, library, gates=3,
-                               reset_notify=notify) as (process, port, started, permit):
-            request = b"GET /file-sequence HTTP/1.1\r\nHost: localhost\r\n\r\n"
-            with connect(port) as client:
-                start_held_read(client, request, started)
-                client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-            assert select.select([observed], [], [], 5)[0], "listener did not observe the TCP reset"
-            assert os.read(observed, 1) == b"R"
-            assert_response(exchange(port, HEALTH), 200, b"ok\n")
-            cancelled = b"Sequence cancelled before the second read."
-            logs = bytearray()
-            if select.select([process.stderr], [], [], 0)[0]:
-                logs.extend(os.read(process.stderr.fileno(), 65536))
-            assert cancelled not in logs, "cancellation cleanup ran before the worker returned"
-            assert os.write(permit, b"R") == 1
-            logs.extend(read_log_until(process.stderr, cancelled))
-            assert not select.select([started], [], [], 0)[0], "reset started another stage"
-            assert_response(exchange(port, HEALTH), 200, b"ok\n")
-            process.terminate()
-            assert process.wait(timeout=5) == 0, process.stderr.read()
-            logs.extend(process.stderr.read())
-            assert logs.count(cancelled) == 1, logs
-    finally:
-        os.close(observed)
-        os.close(notify)
-
-
 def check_dependent_handoff(directory):
     fixture = directory / "dependent-handoff"
     fixture.mkdir()
@@ -1094,47 +837,12 @@ def assert_received(client, data):
     assert received == data
 
 
-def assert_echo(client, data):
-    client.sendall(data)
-    assert_received(client, data)
-
-
 def listening_port(process, prefix):
     ready, _, _ = select.select([process.stdout], [], [], 15)
     assert ready, "server did not announce its port"
     address = process.stdout.readline()
     assert address.startswith(prefix), address
     return int(address.rsplit(b":", 1)[1])
-
-
-def check_tcp_echo(command):
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-        try:
-            port = listening_port(process, b"Listening on 127.0.0.1:")
-
-            with connect(port) as stalled, connect(port) as active:
-                assert not select.select([stalled], [], [], 0.05)[0], "idle read closed immediately"
-                assert_echo(active, bytes(range(256)) * 257)
-                assert not select.select([stalled], [], [], 0)[0], "stalled read blocked the echo"
-                assert_echo(active, b"another read on the same connection")
-                active.shutdown(socket.SHUT_WR)
-                assert active.recv(1) == b""
-                assert stalled.recv(1) == b"", "idle deadline did not close the echo connection"
-
-            with connect(port) as first, connect(port) as second:
-                assert_echo(first, b"first")
-                assert_echo(second, b"second")
-                assert not select.select([first, second], [], [], 0.05)[0]
-                process.terminate()
-                assert first.recv(1) == second.recv(1) == b""
-                assert process.wait(timeout=5) == 0
-                output = process.stderr.read()
-                assert output.count(b"Read deadline expired.") == 1, output
-                assert output.count(b"Cancelled connection on shutdown.") == 2, output
-        finally:
-            if process.poll() is None:
-                process.kill()
-    print("Kable TCP echo checks passed")
 
 
 def read_log_until(stream, message):
@@ -1145,90 +853,6 @@ def read_log_until(stream, message):
         assert line, logs
         logs.extend(line)
     return logs
-
-
-def check_tcp_write(command):
-    @contextmanager
-    def pending_write(port):
-        with socket.socket() as client:
-            client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-            client.settimeout(5)
-            client.connect(("127.0.0.1", port))
-            client.shutdown(socket.SHUT_WR)
-            assert client.recv(1) == b"\0", "scoped write did not start after read EOF"
-            yield client
-
-    cases = (
-        ("write", [], b"write timeout: cancelled\n", b"write completed: failed\n", b"write shutdown: cancelled\n"),
-        ("send", ["--send"], b"send timed out\n", b"send failed\n", b"send cancelled\n"),
-    )
-    for mode, args, timed_out, failed, cancelled in cases:
-        with subprocess.Popen([*command, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              bufsize=0) as process:
-            try:
-                port = listening_port(process, b"Listening on 127.0.0.1:")
-                with pending_write(port):
-                    read_log_until(process.stderr, timed_out)
-                with pending_write(port) as client:
-                    client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-                read_log_until(process.stderr, failed)
-                with pending_write(port):
-                    process.terminate()
-                    read_log_until(process.stderr, cancelled)
-                    assert process.wait(timeout=5) == 0, process.stderr.read()
-            finally:
-                if process.poll() is None:
-                    process.kill()
-        print(f"Kable scoped TCP {mode} checks passed")
-
-
-def check_tcp_session(command):
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          bufsize=0) as process:
-        try:
-            port = listening_port(process, b"Listening on 127.0.0.1:")
-            with connect(port) as batched:
-                batched.sendall(b"one\ntwo\nleft")
-                assert_received(batched, b"one\ntwo\n")
-                batched.sendall(b"over\nunfinished")
-                assert_received(batched, b"leftover\n")
-                batched.shutdown(socket.SHUT_WR)
-                assert batched.recv(1) == b""
-                read_log_until(process.stderr, b"Closed session with 10 buffered bytes.")
-
-            with connect(port) as overlong:
-                overlong.sendall(b"x" * 16385)
-                assert overlong.recv(1) == b""
-                read_log_until(process.stderr, b"Closed session with 16385 buffered bytes.")
-
-            with connect(port) as idle:
-                idle.sendall(b"retry limit")
-                assert idle.recv(1) == b""
-                logs = read_log_until(process.stderr, b"Closed session with 11 buffered bytes.")
-                assert logs.count(b"Retrying idle read.") == 1, logs
-
-            with connect(port) as first, connect(port) as second:
-                first.sendall(b"first fragment ")
-                assert not select.select([first], [], [], 0.05)[0]
-                assert_echo(second, b"independent\n")
-                second.shutdown(socket.SHUT_WR)
-                assert second.recv(1) == b""
-
-                logs = read_log_until(process.stderr, b"Retrying idle read.")
-                first.sendall(b"continued\nleft")
-                assert_received(first, b"first fragment continued\n")
-                logs.extend(read_log_until(process.stderr, b"Retrying idle read."))
-                process.terminate()
-                assert first.recv(1) == b""
-                assert process.wait(timeout=5) == 0
-                logs.extend(process.stderr.read())
-                assert logs.count(b"Discarded a read for a closing session.") == 1, logs
-                assert logs.count(b"Closed session with 0 buffered bytes.") == 1, logs
-                assert logs.count(b"Closed session with 4 buffered bytes.") == 1, logs
-        finally:
-            if process.poll() is None:
-                process.kill()
-    print("Kable stateful TCP checks passed")
 
 
 def check_socket_session(command):
@@ -1472,279 +1096,25 @@ def run_checks(command, check_request_timeout):
     print("Kable loopback checks passed")
 
 
-def check_http_relay(port, path, transform):
-    def headers(length):
-        return (b"POST " + path + b" HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
-                + str(length).encode() + b"\r\n\r\n")
-
-    with connect(port) as client:
-        client.sendall(headers(6) + b"ab")
-        with client.makefile("rb") as stream:
-            version, status, head = read_headers(stream)
-            assert (version, status, head[b"content-length"]) == (b"HTTP/1.1", 200, b"6")
-            assert stream.read(2) == transform(b"ab"), "relay waited for the full upload"
-            client.sendall(b"cdef")
-            assert stream.read() == transform(b"cdef")
-
-    version, status, head, body = exchange(port, headers(5), b"ab", eof=True)
-    assert (version, status, head[b"content-length"], body) == (b"HTTP/1.1", 200, b"5", transform(b"ab"))
-
-    with connect(port) as client:
-        client.sendall(headers(5) + b"ab")
-        with client.makefile("rb") as stream:
-            read_headers(stream)
-            assert stream.read(2) == transform(b"ab")
-        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-
-    payload = bytes(range(256)) * 4096
-    expected = transform(payload)
-    with ThreadPoolExecutor(max_workers=1) as worker, socket.socket() as client:
-        client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16_384)
-        client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-        client.settimeout(10)
-        client.connect(("127.0.0.1", port))
-        upload = worker.submit(client.sendall, headers(len(payload)) + payload)
-        with client.makefile("rb") as stream:
-            version, status, head = read_headers(stream)
-            assert (version, status, int(head[b"content-length"])) == (b"HTTP/1.1", 200, len(payload))
-            assert stream.read(1) == expected[:1]
-            request = b"GET /memory HTTP/1.1\r\nHost: localhost\r\n\r\n"
-            assert_response(exchange(port, request), 200, b"abcdef")
-            assert not upload.done(), "stalled response did not hold back the upload"
-            assert stream.read() == expected[1:]
-        upload.result(timeout=5)
-
-
-def check_chunked_relay(port, path, transform, check_timeout):
-    request = b"POST " + path + b" HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
-    chunk = b"abc"
-    wire = b"3\r\n" + chunk + b"\r\n"
-
-    def assert_headers(version, status, headers):
-        assert (version, status, headers[b"transfer-encoding"]) == (b"HTTP/1.1", 200, b"chunked")
-        assert b"content-length" not in headers
-
-    def assert_chunks(stream, expected):
-        received = bytearray()
-        while len(received) < len(expected):
-            size_line = stream.readline()
-            assert size_line.endswith(b"\r\n")
-            size = int(size_line[:-2], 16)
-            assert 0 < size <= len(expected) - len(received)
-            received.extend(stream.read(size))
-            assert stream.read(2) == b"\r\n"
-        assert received == transform(expected)
-
-    with connect(port) as client, client.makefile("rb") as stream:
-        client.sendall(request + wire)
-        assert_headers(*read_headers(stream))
-        assert_chunks(stream, chunk)
-        next_chunk = b"0123456789abcdef\x00!"
-        client.sendall(b"12\r\n" + next_chunk + b"\r\n0\r\n\r\n")
-        assert_chunks(stream, next_chunk)
-        assert stream.read() == b"0\r\n\r\n"
-
-    version, status, headers, body = exchange(port, request, b"0\r\n\r\n")
-    assert_headers(version, status, headers)
-    assert body == b"0\r\n\r\n"
-
-    with connect(port) as client, client.makefile("rb") as stream:
-        client.sendall(request + wire)
-        assert_headers(*read_headers(stream))
-        assert_chunks(stream, chunk)
-        client.shutdown(socket.SHUT_WR)
-        assert stream.read() == b"", "truncated input emitted a terminal chunk"
-
-    with connect(port) as client, client.makefile("rb") as stream:
-        client.sendall(request + wire)
-        assert_headers(*read_headers(stream))
-        assert_chunks(stream, chunk)
-        client.sendall(b"invalid\r\n")
-        assert stream.read() == b"", "malformed input emitted a terminal chunk"
-
-    if check_timeout:
-        with connect(port) as client, client.makefile("rb") as stream:
-            client.sendall(request + wire)
-            assert_headers(*read_headers(stream))
-            assert_chunks(stream, chunk)
-            assert select.select([client], [], [], 7)[0], "stalled relay did not close"
-            assert stream.read() == b"", "timed-out input emitted a terminal chunk"
-
-
-def check_mapped_collection(port, stderr, check_timeout):
-    headers = b"POST /collect HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
-    raw = headers.replace(b"/collect", b"/collect-raw")
-    assert_response(exchange(port, raw, b"6\r\nabcdef\r\n0\r\n\r\n"), 200, b"abcdef")
-    assert_response(exchange(port, raw, b"7\r\nabcdefg\r\n0\r\n\r\n"), 413, b"Content Too Large\n")
-
-    observed = headers.replace(b"/collect", b"/collect-observed")
-    assert_response(exchange(port, headers, b"0\r\n\r\n"), 200, b"")
-
-    with connect(port) as client:
-        client.sendall(observed)
-        for byte in (b"a", b"b", b"c"):
-            client.sendall(b"1\r\n" + byte + b"\r\n")
-            read_log_until(stderr, b"Transformed body chunk.")
-        assert not select.select([client], [], [], 0.05)[0], "reaching the limit finished collection before EOF"
-        client.sendall(b"0\r\n\r\n")
-        assert_response(read_response(client), 200, b"A!B!C!")
-        read_log_until(stderr, b"Finished collecting body.")
-
-    assert_response(exchange(port, headers, b"6\r\nabcdef\r\n0\r\n\r\n"), 413, b"Content Too Large\n")
-
-    # These decoded bytes fit, but their transformed representation exceeds the limit.
-    with connect(port) as client:
-        client.sendall(observed)
-        for byte in (b"a", b"b", b"c", b"d"):
-            client.sendall(b"1\r\n" + byte + b"\r\n")
-            read_log_until(stderr, b"Transformed body chunk.")
-        assert_response(read_response(client), 413, b"Content Too Large\n")
-        read_log_until(stderr, b"Finished collecting body.")
-    assert_response(exchange(port, headers, b"2\r\nab\r\n", eof=True), 400, b"Bad Request\n")
-
-    with connect(port) as client:
-        client.sendall(headers.replace(b"/collect", b"/collect-timed") + b"1\r\na\r\n")
-        assert select.select([client], [], [], 3)[0], "local collection deadline did not fire"
-        assert_response(read_response(client), 504, b"Gateway Timeout\n")
-
-    shrink = headers.replace(b"/collect", b"/collect-shrink")
-    assert_response(exchange(port, shrink, b"1\r\nx\r\n0\r\n\r\n"), 200, b"")
-    assert_response(exchange(port, shrink, b"100000\r\n", b"x" * (1024 * 1024), b"\r\n1\r\ny\r\n0\r\n\r\n"),
-                    413, b"Content Too Large\n")
-
-    if check_timeout:
-        with connect(port) as client, connect(port) as pull:
-            pull.sendall(b"POST /pull-plan HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\n")
-            client.sendall(observed + b"1\r\na\r\n")
-            read_log_until(stderr, b"Transformed body chunk.")
-            assert not select.select([client], [], [], 5)[0], "collection expired too early"
-            client.sendall(b"1\r\nb\r\n")
-            read_log_until(stderr, b"Transformed body chunk.")
-            assert select.select([client], [], [], 7)[0], "a transformed chunk reset the request deadline"
-            assert_response(read_response(client), 408, b"Request Timeout\n")
-            read_log_until(stderr, b"Finished collecting body.")
-            assert select.select([pull], [], [], 2)[0], "the dependent pull lost its request deadline"
-            assert_response(read_response(pull), 408, b"Request Timeout\n")
-
-
-def check_http_streams(binary, directory, check_timeout=False):
-    library = build_stream_write_order(directory)
-    env = os.environ | {"LD_PRELOAD": str(library), "KABLE_TEST_RELAY_BACKPRESSURE": "1"}
-    with subprocess.Popen([binary], stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=env) as process:
-        try:
-            port = listening_port(process, b"Listening on http://127.0.0.1:")
-
-            def request(path, method=b"GET"):
-                return exchange(port, method + b" " + path + b" HTTP/1.1\r\nHost: localhost\r\n\r\n")
-
-            headers = assert_response(request(b"/memory"), 200, b"abcdef")
-            assert headers[b"content-type"] == b"application/octet-stream"
-            assert_response(request(b"/collect-memory"), 200, b"abcdef")
-            assert_response(request(b"/head", b"HEAD"), 200, b"abcdef", head=True)
-            assert read_log_until(process.stderr, b"Discarded response source.") == b"Discarded response source.\n"
-            assert_response(request(b"/empty"), 200, b"")
-            assert_response(request(b"/delayed"), 200, b"abcdef")
-            for path, length, body in ((b"/short", 7, b"abcdef"), (b"/over", 5, b"abc")):
-                version, status, headers, sent = request(path)
-                assert (version, status, int(headers[b"content-length"]), sent) == (
-                    b"HTTP/1.1", 200, length, body
-                )
-
-            version, status, headers, sent = request(b"/unknown")
-            assert (version, status, headers[b"transfer-encoding"], sent) == (
-                b"HTTP/1.1", 200, b"chunked", b"3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n"
-            )
-            assert b"content-length" not in headers
-            version, status, headers, sent = request(b"/unknown-head", b"HEAD")
-            assert (version, status, headers[b"transfer-encoding"], sent) == (b"HTTP/1.1", 200, b"chunked", b"")
-            assert read_log_until(process.stderr, b"Discarded response source.") == b"Discarded response source.\n"
-            version, status, headers, sent = exchange(port, b"GET /unknown HTTP/1.0\r\n\r\n")
-            assert (version, status, sent) == (b"HTTP/1.0", 200, b"abcdef")
-            assert b"content-length" not in headers and b"transfer-encoding" not in headers
-
-            check_http_relay(port, b"/relay", bytes)
-            check_chunked_relay(port, b"/relay", bytes, False)
-            check_http_relay(port, b"/upper", bytes.upper)
-            check_chunked_relay(port, b"/upper", bytes.upper, check_timeout)
-            check_mapped_collection(port, process.stderr, check_timeout)
-
-            with connect(port) as client:
-                client.sendall(b"POST /pull-plan HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\n")
-                assert not select.select([client], [], [], 0.05)[0]
-                client.sendall(b"abc")
-                assert_response(read_response(client), 200, b"abc")
-
-            headers = b"POST /pull HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
-            with connect(port) as client:
-                client.sendall(headers + b"2\r")
-                assert not select.select([client, process.stderr], [], [], 0.05)[0]
-                client.sendall(b"\na\x00\r\n")
-                read_log_until(process.stderr, b"Received body chunk.")
-                client.sendall(b"1\r\nb\r\n0\r\n")
-                read_log_until(process.stderr, b"Received body chunk.")
-                assert not select.select([client], [], [], 0.05)[0]
-                client.sendall(b"\r\n")
-                assert_response(read_response(client), 200, b"2:a\x00b")
-
-            with connect(port) as client:
-                client.sendall(headers + b"1\r\na\r\n")
-                read_log_until(process.stderr, b"Received body chunk.")
-                client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-            read_log_until(process.stderr, b"Discarded pending body pull.")
-            assert_response(request(b"/memory"), 200, b"abcdef")
-
-            with connect(port) as client, connect(port) as delayed, connect(port) as collected:
-                client.sendall(headers + b"1\r\na\r\n")
-                read_log_until(process.stderr, b"Received body chunk.")
-                collected.sendall(headers.replace(b"/pull", b"/collect-observed") + b"1\r\na\r\n")
-                read_log_until(process.stderr, b"Transformed body chunk.")
-                delayed.sendall(b"GET /cancel-delayed HTTP/1.1\r\nHost: localhost\r\n\r\n")
-                read_log_until(process.stderr, b"Scheduled delayed response.")
-                process.terminate()
-                assert client.recv(1) == b"", "shutdown resumed a pending body pull"
-                assert delayed.recv(1) == b"", "shutdown started a delayed response"
-                assert collected.recv(1) == b"", "shutdown resumed a pending body collection"
-                assert process.wait(timeout=5) == 0
-                logs = process.stderr.read().splitlines()
-                assert sorted(logs) == [b"Discarded pending body pull.", b"Discarded response source."], logs
-        finally:
-            if process.poll() is None:
-                process.kill()
-    print("Kable HTTP stream checks passed")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-timeout", action="store_true", help="also run the longer deadline checks")
     example_checks = parser.add_mutually_exclusive_group()
-    example_checks.add_argument("--tcp-echo", action="store_true", help="run echo checks against the given command")
-    example_checks.add_argument("--tcp-session", action="store_true", help="run stateful TCP checks against the given command")
     example_checks.add_argument("--async-read", action="store_true", help="run file checks against the given command")
-    example_checks.add_argument("--http-file", action="store_true", help="run hosted file checks against the given command")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="use a prebuilt server with an optional runner")
     args = parser.parse_args()
-    if args.async_read or args.http_file:
+    if args.async_read:
         if not args.command:
             parser.error("file checks require an example command")
         command = [str(Path(arg).resolve()) if Path(arg).is_file() else arg for arg in args.command]
         with tempfile.TemporaryDirectory() as directory:
-            if args.http_file:
-                check_http_file(command, Path(directory), args.check_timeout)
-            else:
-                check_async_read(command, Path(directory))
-    elif args.tcp_echo or args.tcp_session:
-        if not args.command:
-            parser.error("TCP checks require a server command")
-        check = check_tcp_echo if args.tcp_echo else check_tcp_session
-        check(args.command)
+            check_async_read(command, Path(directory))
     elif args.command:
         run_checks(args.command, args.check_timeout)
     else:
         with tempfile.TemporaryDirectory() as directory:
             check_http_parser(Path(directory))
             binary = build("kable", Path(directory) / "kable")
-            hello = build("examples/hello-server", Path(directory) / "hello-server")
-            static_files = build("examples/static-files", Path(directory) / "static-files")
             thunk = build("tests/thunk", Path(directory) / "thunk")
             subprocess.run([thunk], check=True, timeout=5)
             check_thunk_message(build("examples/thunk-message", Path(directory) / "thunk-message"))
@@ -1755,31 +1125,17 @@ def main():
             check_file_collection(collect_file, Path(directory))
             file_copy = build("examples/file-copy", Path(directory) / "file-copy")
             file_position = build("tests/file-position", Path(directory) / "file-position")
-            http_file = build("examples/http-file", Path(directory) / "http-file")
-            tcp_echo = build("examples/tcp-echo", Path(directory) / "tcp-echo")
-            check_tcp_api_boundary(Path(directory))
-            tcp_write = build("tests/tcp-write", Path(directory) / "tcp-write")
-            tcp_session = build("examples/tcp-session", Path(directory) / "tcp-session")
             subprocess.run([build("tests/http-path", Path(directory) / "http-path")], check=True, timeout=5)
             check_json_codec(build("tests/json", Path(directory) / "json-codec"))
-            check_todo_pipeline(build("examples/todos", Path(directory) / "todos"))
-            check_hello_server(hello)
-            check_buffered_write(hello, Path(directory))
-            check_http_streams(build("tests/http-streams", Path(directory) / "http-streams"),
-                               Path(directory), args.check_timeout)
-            check_static_files([str(static_files)], Path(directory), args.check_timeout)
             check_async_read([str(async_read)], Path(directory))
             check_file_copy([str(file_copy)], Path(directory))
             subprocess.run([file_position], cwd=directory, check=True, timeout=10)
             assert (Path(directory) / "mixed-writes").read_bytes() == b"aXcd"
             check_timed_file_read([str(file_position)], Path(directory))
-            check_http_file([str(http_file)], Path(directory), args.check_timeout)
-            check_tcp_echo([str(tcp_echo)])
-            check_tcp_write([str(tcp_write)])
-            check_tcp_session([str(tcp_session)])
             check_socket_session([build("examples/socket-session", Path(directory) / "socket-session")])
             httpd_hello = build("examples/httpd-hello", Path(directory) / "httpd-hello")
             check_hello_server(httpd_hello)
+            check_buffered_write(httpd_hello, Path(directory))
             check_httpd_body(httpd_hello)
             check_todo_pipeline(build("examples/httpd-todos", Path(directory) / "httpd-todos"))
             check_shared_state(build("examples/task-lock", Path(directory) / "task-lock"), Path(directory))
@@ -1799,78 +1155,6 @@ def build(package, binary):
         check=True,
     )
     return binary
-
-
-def check_tcp_api_boundary(directory):
-    package = directory / "tcp-api-source"
-    package.mkdir()
-    (package / "kur.toml").write_text(f"""
-[package]
-name="tcp_api_test"
-source_root="."
-kind="executable"
-entry="main"
-
-[dependencies.tcp]
-path="{ROOT / 'lib/tcp'}"
-
-[dependencies.std]
-path="{(ROOT / '../kursal/lib/std').resolve()}"
-
-[dependencies.task]
-path="{ROOT / 'lib/task'}"
-""")
-    (package / "lib.kur").write_text("""
-use std::buffer::Buffer!;
-use task::{Discard, PlanOutput, Pull, StreamOutcome};
-use tcp::{Action!, Connection!, OperationPlan!};
-
-fn receive(connection: Connection!) -> Action! {
-    let read: OperationPlan![Connection!, (Connection!, StreamOutcome[Buffer!])] = connection.next();
-    read.defer_tcp(|result| {
-        let (connection, outcome) = result;
-        outcome.discard();
-        connection.close()
-    })
-}
-
-fn main() -> i32 {
-    let handler = receive;
-    0
-}
-""")
-    build(str(package), directory / "tcp-api")
-
-    probes = [
-        ("""
-use tcp::Connection!;
-
-fn from_raw(raw: *u8) -> Connection! { Connection!.{ raw } }
-
-fn main() -> i32 {
-    let constructor = from_raw;
-    0
-}
-""", "the shape of tcp::Connection! is not exposed here"),
-    ]
-    for path, member in (("tcp::prepare_read", "prepare_read"), ("tcp::operation::prepare_read", "operation")):
-        probes.append((f"""
-use {path};
-
-fn main() -> i32 {{
-    let prepare = prepare_read;
-    0
-}}
-""", f"unknown or private member {member} of tcp"))
-
-    for source, diagnostic in probes:
-        (package / "lib.kur").write_text(source)
-        result = subprocess.run(
-            [str(ROOT / "../kursal/bin/kursal"), "build", str(package), "-o", str(directory / "tcp-api")],
-            cwd=ROOT, capture_output=True, text=True,
-        )
-        assert result.returncode != 0 and diagnostic in result.stderr, result
-    print("Kable TCP API visibility checks passed")
 
 
 def build_virtual(package, directory):

@@ -1,57 +1,33 @@
-use http::{Method, Request!, Response!};
-use server::{Action!, Server!, after, reply};
+use async::{Runner!, with_runner};
+use httpd::{Request!, Response!};
+use httpd::router::{Router!, serve_routes};
+use socket::Listener!;
 use std::io::{eprint, stderr, stdout};
+use std::fmt::Write;
 use std::option::{Option, Result};
 use std::process::Args;
 use std::str::Str;
 use std::parse::parse_all;
 use std::time::Duration;
-use task::{Completion, Failure, PlanOutput};
+use task::sleep;
 
-fn handle(request: Request!) -> Action! {
-    let mut request = request;
-    let method = request.method;
-    if &mut request.path_is("/echo") {
-        match method {
-            Post => return request.into_body().collect(1024 * 1024).respond(|outcome| {
-                let status = match outcome {
-                    Completion::Ready(bytes) => return reply(Response!::ok(bytes)),
-                    TimedOut | Cancelled => 408,
-                    Failed(failure) => match failure {
-                        LimitExceeded => 413,
-                        Failure::Operation(code) => {
-                            if code < 0 { return Action!::Close; }
-                            if code == 400 { 400 } else { 500 }
-                        },
-                        _ => 500,
-                    },
-                };
-                reply(Response!::rejected(status))
-            }),
-            _ => {
-                request.destroy();
-                return reply(Response!::method_not_allowed("POST"));
-            },
-        }
-    }
+fn home(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+    Response!::text(200, "Kable\n")
+}
 
-    let home = &mut request.path_is("/");
-    let health = &mut request.path_is("/health");
-    let delay = &mut request.path_is("/delay");
-    request.destroy();
-    if home || health || delay {
-        match method {
-            Get | Head => {
-                if delay {
-                    return after(Response!::text(200, "done\n"), Duration::from_secs(1));
-                }
-                let message = if home { "Kable\n" } else { "ok\n" };
-                reply(Response!::text(200, message))
-            },
-            _ => reply(Response!::method_not_allowed("GET, HEAD")),
-        }
-    } else {
-        reply(Response!::text(404, "Not Found\n"))
+fn health(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+    Response!::text(200, "ok\n")
+}
+
+fn delay(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+    &mut runner.run(sleep(Duration::from_secs(1)));
+    Response!::text(200, "done\n")
+}
+
+fn echo(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+    match &mut request.body(&mut runner, 1024 * 1024) {
+        Ok(bytes) => Response!::ok(bytes),
+        Err(status) => Response!::rejected(status),
     }
 }
 
@@ -73,23 +49,21 @@ fn main(args: Args) -> i32 {
             None => return usage(),
         },
     };
-    let mut server = match Server!::bind(port, handle) {
-        Ok(server) => server,
-        Err(code) => {
-            f"kable: cannot listen (libuv error {code})\n".write(stderr()).dispose();
+    with_runner(|&mut runner| {
+        let mut listener = match Listener!::open(&mut runner, port) {
+            Ok(listener) => listener,
+            Err(code) => {
+                f"kable: cannot listen (libuv error {code})\n".write(stderr()).dispose();
+                return 1i32;
+            },
+        };
+        let port = &mut listener.port();
+        if f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
+            listener.close();
             return 1i32;
-        },
-    };
-    let port = &mut server.port();
-    if f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().is_err() {
-        server.stop();
-        return 1i32;
-    }
-    match server.run() {
-        Ok(unit) => 0i32,
-        Err(code) => {
-            f"kable: server stopped (libuv error {code})\n".write(stderr()).dispose();
-            1i32
-        },
-    }
+        }
+        let router = Router!::new().get("/", home).get("/health", health).get("/delay", delay).post("/echo", echo);
+        serve_routes(&mut runner, listener, (), router);
+        0i32
+    })
 }
