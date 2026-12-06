@@ -18,13 +18,17 @@ use std::owned::{Allocation!, Owned!};
 
 extern "C" fn kable_waitq_new() -> *u8;
 extern "C" fn kable_waitq_free(queue: *u8) -> ();
-extern "C" fn kable_waitq_wake(queue: *u8) -> ();
+extern "C" fn kable_waitq_wake(queue: *u8) -> u8;
 
-/// Where the token waits while nobody holds the lock, and the tasks waiting for it.
-/// Copyable raw handles: only `lock` and `unlock` touch them, each in one step
-/// that cannot be interrupted by another task.
+/// The token while nobody holds the lock. `reserved` means `unlock` has already
+/// promised it to the longest waiter, so a newcomer must queue behind it.
 forall 'k.
-struct Gate { slot: *Option[Exclusive!['k]], queue: *u8 }
+struct Cell! { token: Option[Exclusive!['k]], reserved: bool }
+
+/// Where the token waits, and the tasks waiting for it. Copyable raw handles:
+/// only `lock` and `unlock` touch them, each in one step that no other task can interrupt.
+forall 'k.
+struct Gate { cell: *Cell!['k], queue: *u8 }
 
 /// The owner of shared state. It can end only once every task is done with it.
 forall S, 'k.
@@ -41,10 +45,10 @@ impl State![S] {
     /// can pass the reference on, which is what ties it to this state.
     fn open(value: S) -> exists 'k. (State![S, 'k], Shared[S, 'k]) {
         let exists 'k. (allocation, token, value) = Owned!::new(value).open();
-        let slot = HeapAllocator::alloc(sizeof[Option[Exclusive!['k]]]()).into_raw();
-        let slot = unsafe (slot as *Option[Exclusive!['k]]);
-        unsafe *slot = Option::Some.(token);
-        let gate = Gate.{ slot, queue: unsafe kable_waitq_new() };
+        let cell = HeapAllocator::alloc(sizeof[Cell!['k]]()).into_raw();
+        let cell = unsafe (cell as *Cell!['k]);
+        unsafe *cell = Cell!.{ token: Option::Some.(token), reserved: false };
+        let gate = Gate.{ cell, queue: unsafe kable_waitq_new() };
         pack 'k. (State!.{ allocation, gate }, Shared.{ value, gate })
     }
 }
@@ -55,31 +59,50 @@ impl State![S, 'k] {
     /// avoids by ending every task first (`runner.drain`).
     fn into_inner(self) -> S {
         let { allocation, gate } = self;
-        let token = match take_token(gate) {
+        let token = match take_free(gate) {
             Some(token) => token,
             None => trap(),
         };
         unsafe kable_waitq_free(gate.queue);
-        (unsafe HeapAllocator::adopt_raw(unsafe (gate.slot as *u8))).dispose();
+        (unsafe HeapAllocator::adopt_raw(unsafe (gate.cell as *u8))).dispose();
         allocation.close(token).into_value()
     }
 }
 
+/// Takes the token if it is free and not promised to a waiter.
 forall 'k.
-fn take_token(gate: Gate['k]) -> Option[Exclusive!['k]] {
-    let held = unsafe *gate.slot;
-    unsafe *gate.slot = Option::None;
-    held
+fn take_free(gate: Gate['k]) -> Option[Exclusive!['k]] {
+    let { token, reserved } = unsafe *gate.cell;
+    if reserved {
+        unsafe *gate.cell = Cell!.{ token, reserved };
+        return Option::None;
+    }
+    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false };
+    token
 }
 
-/// Takes the token, parking until it is free. A wake is only a hint, so it retries.
+/// Takes the token `unlock` promised to this task.
 forall 'k.
-fn loop_for_token(&mut runner: Runner!, gate: Gate['k]) -> Exclusive!['k] {
-    match take_token(gate) {
+fn take_reserved(gate: Gate['k]) -> Exclusive!['k] {
+    let { token, reserved } = unsafe *gate.cell;
+    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false };
+    token.unwrap()
+}
+
+/// Takes the token, parking in line for it if it is taken or promised. The waiter
+/// `unlock` wakes is handed the token, so it never competes for it again. The
+/// retry runs only where nothing can park, outside any task. The self-call is a
+/// tail call, which Kursal emits as a jump.
+forall 'k.
+fn wait_for_token(&mut runner: Runner!, gate: Gate['k]) -> Exclusive!['k] {
+    match take_free(gate) {
         Some(token) => token,
         None => {
-            unsafe &mut runner.park_on(gate.queue);
-            loop_for_token(&mut runner, gate)
+            if unsafe &mut runner.park_on(gate.queue) {
+                take_reserved(gate)
+            } else {
+                wait_for_token(&mut runner, gate)
+            }
         },
     }
 }
@@ -87,17 +110,18 @@ fn loop_for_token(&mut runner: Runner!, gate: Gate['k]) -> Exclusive!['k] {
 forall S, 'k where Sized[S].
 impl Shared[S, 'k] {
     /// Takes the write capability, parking the task while another holds it.
-    /// A cancelled task still gets its turn, and its next wait is cancelled.
+    /// Tasks are served in the order they asked. A cancelled task still gets its
+    /// turn, and its next wait is cancelled.
     fn lock(self, &mut runner: Runner!) -> Exclusive!['k] {
         let { value, gate } = self;
-        loop_for_token(&mut runner, gate)
+        wait_for_token(&mut runner, gate)
     }
 
-    /// Returns the capability and wakes the longest waiter.
+    /// Returns the capability, handing it to the longest waiter if there is one.
     fn unlock(self, token: Exclusive!['k]) {
         let { value, gate } = self;
-        unsafe *gate.slot = Option::Some.(token);
-        unsafe kable_waitq_wake(gate.queue);
+        let handed = unsafe kable_waitq_wake(gate.queue) != 0;
+        unsafe *gate.cell = Cell!.{ token: Option::Some.(token), reserved: handed };
     }
 
     /// Runs `change` on the value through a token from `lock`. The task may wait

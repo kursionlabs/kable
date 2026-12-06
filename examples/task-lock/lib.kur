@@ -27,12 +27,49 @@ fn fan_out(&mut runner: Runner!, counter: Shared[u32, 'k], tasks: u32) {
     &mut runner.wait();
 }
 
+struct Tally { hog: u32, saw: u32 }
+
+/// Holds the lock across a wait, lets go, and asks again at once. Letting go and
+/// asking again never waits, so only a handoff can put someone else in between.
+forall 'k.
+fn hog(&mut runner: Runner!, tally: Shared[Tally, 'k], rounds: u32) {
+    let mut round = 0u32;
+    while round < rounds {
+        let mut token = tally.lock(&mut runner);
+        &mut runner.run(sleep(Duration::from_millis(1)));
+        tally.update(&mut token, |&mut t| { t.hog = t.hog + 1; });
+        tally.unlock(token);
+        round = round + 1;
+    }
+}
+
+/// Arrives while the hog is running and records how many rounds it had finished
+/// by the time this task got the lock.
+forall 'k.
+fn latecomer(&mut runner: Runner!, tally: Shared[Tally, 'k]) {
+    &mut runner.run(sleep(Duration::from_millis(3)));
+    tally.with(&mut runner, |&mut t| { t.saw = t.hog; });
+}
+
+forall 'k.
+fn contend(&mut runner: Runner!, tally: Shared[Tally, 'k]) {
+    &mut runner.spawn_detached(|&mut lane| hog(&mut lane, tally, 30));
+    &mut runner.spawn_detached(|&mut lane| latecomer(&mut lane, tally));
+    &mut runner.wait();
+}
+
 fn main() -> i32 {
     with_runner(|&mut runner| {
         let exists 'k. (state, counter) = State!::open(0u32);
         fan_out(&mut runner, counter, 50);
         let total = state.into_inner();
         f"count={total}\n".write(stdout()).dispose();
-        if total == 50 { 0i32 } else { 1i32 }
+        let exists 'f. (fair, tally) = State!::open(Tally.{ hog: 0, saw: 0 });
+        contend(&mut runner, tally);
+        let outcome = fair.into_inner();
+        f"waited={outcome.saw} of {outcome.hog}\n".write(stdout()).dispose();
+        // A fair lock serves the latecomer after the round in progress; a barging one
+        // lets the hog take every round first.
+        if total == 50 && outcome.saw < 10 { 0i32 } else { 1i32 }
     })
 }

@@ -1318,7 +1318,12 @@ def check_httpd_body(binary):
 def check_shared_state(lock, directory):
     """Exclusion under contention holds, and a nested update does not compile."""
     result = subprocess.run([lock], check=True, timeout=10, capture_output=True)
-    assert result.stdout == b"count=50\n", result.stdout
+    lines = result.stdout.splitlines()
+    assert lines[0] == b"count=50", result.stdout
+    # The lock hands off in order: a latecomer is served after the round in
+    # progress, not after the hog's thirty.
+    assert lines[1].startswith(b"waited=") and lines[1].endswith(b" of 30"), result.stdout
+    assert int(lines[1][len(b"waited="):-len(b" of 30")]) < 10, result.stdout
     package = directory / "nested-update"
     package.mkdir()
     (package / "kur.toml").write_text(f"""

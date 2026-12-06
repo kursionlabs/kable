@@ -729,10 +729,11 @@ uint8_t *kable_waitq_new(void) { return calloc(1, sizeof(WaitQueue)); }
 
 void kable_waitq_free(uint8_t *raw) { free(raw); }
 
-/* Parks the calling task until a wake. A wake is a hint, so the caller rechecks
-   what it waited for. Outside any task there is nothing to park, so this lets the
-   loop make one step of progress and returns. */
-void kable_waitq_park(uint8_t *raw_runner, uint8_t *raw) {
+/* Parks the calling task until a wake and returns 1: the waker made it ready on
+   purpose, so what it waited for was handed to it. Outside any task there is
+   nothing to park, so this lets the loop make one step of progress and returns 0,
+   and the caller must look again. */
+uint8_t kable_waitq_park(uint8_t *raw_runner, uint8_t *raw) {
     Runner *runner = (Runner *)raw_runner;
     WaitQueue *queue = (WaitQueue *)raw;
     Task *task = runner->current;
@@ -741,20 +742,23 @@ void kable_waitq_park(uint8_t *raw_runner, uint8_t *raw) {
         if (!uv_loop_alive(&runner->loop) && !runner->ready_head) abort();
         uv_run(&runner->loop, UV_RUN_ONCE);
         start_ready(runner);
-        return;
+        return 0;
     }
     task->next = NULL;
     if (queue->tail) queue->tail->next = task; else queue->head = task;
     queue->tail = task;
     park_task(task);
+    return 1;
 }
 
-/* Makes the longest waiter ready. It runs once the waker parks or ends. */
-void kable_waitq_wake(uint8_t *raw) {
+/* Makes the longest waiter ready and returns 1, or returns 0 if none waits.
+   The waiter runs once the waker parks or ends. */
+uint8_t kable_waitq_wake(uint8_t *raw) {
     WaitQueue *queue = (WaitQueue *)raw;
     Task *task = queue->head;
-    if (!task) return;
+    if (!task) return 0;
     queue->head = task->next;
     if (!queue->head) queue->tail = NULL;
     enqueue_task(task);
+    return 1;
 }

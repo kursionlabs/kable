@@ -48,8 +48,8 @@ extern "C" fn kable_task_release(task: *u8) -> ();
 extern "C" fn kable_runner_wait(runner: *u8) -> ();
 extern "C" fn kable_waitq_new() -> *u8;
 extern "C" fn kable_waitq_free(queue: *u8) -> ();
-extern "C" fn kable_waitq_park(runner: *u8, queue: *u8) -> ();
-extern "C" fn kable_waitq_wake(queue: *u8) -> ();
+extern "C" fn kable_waitq_park(runner: *u8, queue: *u8) -> u8;
+extern "C" fn kable_waitq_wake(queue: *u8) -> u8;
 extern "C" fn kable_runner_drain(runner: *u8, grace_ms: u64) -> ();
 extern "C" fn kable_scope_result(scope: *u8, id: usize) -> i32;
 extern "C" fn kable_scope_free(scope: *u8) -> ();
@@ -664,12 +664,15 @@ impl Runner! {
         output
     }
 
-    /// Parks the calling task on a queue until woken. A wake is only a hint, so
-    /// recheck what you waited for. Caller: `queue` is live and from `kable_waitq_new`.
-    unsafe fn park_on(&mut self, queue: *u8) {
+    /// Parks the calling task on a queue until a waker makes it ready on purpose,
+    /// and returns true. Outside any task nothing parks: the loop takes one step
+    /// and this returns false, so the caller must look again.
+    /// Caller: `queue` is live and from `kable_waitq_new`.
+    unsafe fn park_on(&mut self, queue: *u8) -> bool {
         let mut { loop } = self;
-        unsafe kable_waitq_park(loop, queue);
+        let queued = unsafe kable_waitq_park(loop, queue);
         self = Runner!.{ loop };
+        queued != 0
     }
 
     /// Drives every spawned task to its end. Tasks still running once the grace
