@@ -1231,6 +1231,65 @@ def check_tcp_session(command):
     print("Kable stateful TCP checks passed")
 
 
+def check_socket_session(command):
+    """The tcp-session behaviour, served as straight-line tasks on one thread."""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          bufsize=0) as process:
+        try:
+            port = listening_port(process, b"Listening on 127.0.0.1:")
+            with connect(port) as batched:
+                batched.sendall(b"one\ntwo\nleft")
+                assert_received(batched, b"one\ntwo\n")
+                batched.sendall(b"over\nunfinished")
+                assert_received(batched, b"leftover\n")
+                batched.shutdown(socket.SHUT_WR)
+                assert batched.recv(1) == b""
+                read_log_until(process.stderr, b"Closed session with 10 buffered bytes.")
+
+            with connect(port) as overlong:
+                overlong.sendall(b"x" * 16385)
+                assert overlong.recv(1) == b""
+                read_log_until(process.stderr, b"Closed session with 16385 buffered bytes.")
+
+            with connect(port) as idle:
+                idle.sendall(b"retry limit")
+                assert idle.recv(1) == b""
+                logs = read_log_until(process.stderr, b"Closed session with 11 buffered bytes.")
+                assert logs.count(b"Retrying idle read.") == 1, logs
+
+            # One session waiting mid-line must not hold up the others.
+            with connect(port) as first:
+                first.sendall(b"first fragment ")
+                assert not select.select([first], [], [], 0.05)[0]
+                many = [connect(port) for _ in range(50)]
+                try:
+                    for index, client in enumerate(many):
+                        client.sendall(b"client %d\n" % index)
+                    for index, client in enumerate(many):
+                        assert_received(client, b"client %d\n" % index)
+                finally:
+                    for client in many:
+                        client.close()
+                first.sendall(b"continued\n")
+                assert_received(first, b"first fragment continued\n")
+        finally:
+            if process.poll() is None:
+                process.kill()
+    print("Kable straight-line session checks passed")
+
+
+def check_task_examples(cancel, stress):
+    started = time.monotonic()
+    result = subprocess.run([cancel], check=True, timeout=10, capture_output=True)
+    # A 30 second sleep is cancelled, so the whole run is short.
+    assert time.monotonic() - started < 5
+    assert result.stdout == b"quick=0 slow=1\nnested=10 stubborn=2\n", result.stdout
+    # Every task stays alive on its own stack until the one below it ends.
+    result = subprocess.run([stress, "20000"], check=True, timeout=60, capture_output=True)
+    assert result.stdout == b"tasks=20001\n", result.stdout
+    print("Kable task cancel and stress checks passed")
+
+
 def run_checks(command, check_request_timeout):
     with subprocess.Popen([*command, "0"], stdout=subprocess.PIPE) as process:
         try:
@@ -1553,6 +1612,9 @@ def main():
             check_tcp_echo([str(tcp_echo)])
             check_tcp_write([str(tcp_write)])
             check_tcp_session([str(tcp_session)])
+            check_socket_session([build("examples/socket-session", Path(directory) / "socket-session")])
+            check_task_examples(build("examples/task-cancel", Path(directory) / "task-cancel"),
+                                build("examples/task-stress", Path(directory) / "task-stress"))
             run_checks([str(binary)], args.check_timeout)
 
 

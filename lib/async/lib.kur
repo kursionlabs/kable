@@ -558,7 +558,7 @@ struct TaskPayload { f: closure[Env](&mut _: Runner!) -> Output, out: *u8 }
 forall Output.
 struct JobResult { value: Option[Output] }
 
-/// A spawned task. Join it to take its result; cancel it to ask it to stop.
+/// A spawned task. Collect it to take its result; cancel it to ask it to stop.
 forall Output.
 struct Job! { task: *u8, out: *u8 }
 
@@ -566,7 +566,7 @@ forall Output.
 impl Job![Output] {
     /// Asks the task to stop. Its parked plan is cancelled, and each plan it
     /// starts later is cancelled at once, so it unwinds through its own
-    /// handling of `Cancelled`. It still has to be joined.
+    /// handling of `Cancelled`. It still has to be collected.
     fn cancel(&mut self) {
         let mut { task, out } = self;
         unsafe kable_task_cancel(task);
@@ -574,7 +574,7 @@ impl Job![Output] {
     }
 
     /// Waits for the task to end and returns what it returned.
-    fn join(self, &mut runner: Runner!) -> Output {
+    fn collect(self, &mut runner: Runner!) -> Output {
         let mut { task, out } = self;
         unsafe kable_task_join(task);
         unsafe kable_task_release(task);
@@ -615,7 +615,7 @@ impl Runner! {
     /// `run` parks it instead of blocking the thread, so other tasks proceed
     /// while it waits. The task gets its own `&mut Runner!` for the same loop.
     /// It begins when the spawner next waits or ends. The handle owns the
-    /// result, so it must be joined.
+    /// result, so it must be collected.
     forall Env, Output.
     fn spawn(&mut self, body: closure[Env](&mut _: Runner!) -> Output) -> Job![Output] {
         let mut { loop } = self;

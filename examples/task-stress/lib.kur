@@ -1,0 +1,35 @@
+//! Keeps many tasks alive at once: each spawns the next and collects it.
+use std::fmt::Write;
+use std::io::stdout;
+use std::parse::parse_all;
+use std::process::Args;
+use std::time::Duration;
+use async::{Runner!, with_runner};
+use task::sleep;
+
+/// Counts the tasks beneath this one, parking in every collect on the way down.
+fn chain(&mut runner: Runner!, depth: u32) -> u32 {
+    if depth == 0 {
+        &mut runner.run(sleep(Duration::from_millis(10)));
+        return 1;
+    }
+    let child = &mut runner.spawn(|&mut lane| chain(&mut lane, depth - 1));
+    child.collect(&mut runner) + 1
+}
+
+fn main(args: Args) -> i32 {
+    let mut depth = 1000u32;
+    match args.bytes(1) {
+        Some(value) => match parse_all(&(), value).ok() {
+            Some(n) => { depth = n; },
+            None => { return 2; },
+        },
+        None => (),
+    };
+    with_runner(|&mut runner| {
+        let root = &mut runner.spawn(|&mut lane| chain(&mut lane, depth));
+        let count = root.collect(&mut runner);
+        f"tasks={count}\n".write(stdout()).dispose();
+        if count == depth + 1 { 0i32 } else { 1i32 }
+    })
+}

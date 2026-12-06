@@ -87,7 +87,7 @@ fn main() -> i32 {
         let port = &mut listener.port();
         f"Listening on 127.0.0.1:{port}\n".write(stdout()).dispose();
         let accepting = &mut runner.spawn(|&mut lane| accept_all(&mut lane, listener));
-        accepting.join(&mut runner);
+        accepting.collect(&mut runner);
         &mut runner.wait();
         0i32
     })

@@ -1,0 +1,15 @@
+[package]
+name="task_stress"
+source_root="."
+kind="executable"
+entry="main"
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.task]
+path="../../lib/task"
+
+[dependencies.async]
+path="../../lib/async"
+

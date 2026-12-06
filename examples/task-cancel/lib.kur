@@ -16,22 +16,22 @@ fn main() -> i32 {
     with_runner(|&mut runner| {
         let quick = &mut runner.spawn(|&mut lane| nap(&mut lane, 20));
         let mut slow = &mut runner.spawn(|&mut lane| nap(&mut lane, 30000));
-        let first = quick.join(&mut runner);
+        let first = quick.collect(&mut runner);
         // The slow task is parked on a 30 second sleep; cancel ends it now.
         &mut slow.cancel();
-        let second = slow.join(&mut runner);
+        let second = slow.collect(&mut runner);
         f"quick={first} slow={second}\n".write(stdout()).dispose();
 
         // A task that joins another from inside, and a cancelled task that
         // is cancelled again by each later wait it starts.
         let outer = &mut runner.spawn(|&mut lane| {
             let inner = &mut lane.spawn(|&mut deeper| nap(&mut deeper, 10));
-            inner.join(&mut lane) + 10
+            inner.collect(&mut lane) + 10
         });
         let mut stubborn = &mut runner.spawn(|&mut lane| nap(&mut lane, 30000) + nap(&mut lane, 30000));
         &mut stubborn.cancel();
-        let total = stubborn.join(&mut runner);
-        let nested = outer.join(&mut runner);
+        let total = stubborn.collect(&mut runner);
+        let nested = outer.collect(&mut runner);
         f"nested={nested} stubborn={total}\n".write(stdout()).dispose();
         if first == 0 && second == 1 && nested == 10 && total == 2 { 0i32 } else { 1i32 }
     })
