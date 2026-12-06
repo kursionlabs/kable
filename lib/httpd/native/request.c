@@ -182,8 +182,10 @@ void kable_release_request(KableRequest *request) {
     kable_release_request_head(request);
     free(request->body.data);
     free(request->pending.data);
+    free(request->leftover.data);
     request->body = (KableRequestBytes){0};
     request->pending = (KableRequestBytes){0};
+    request->leftover = (KableRequestBytes){0};
 }
 
 /* Borrows the bounded Range value from the live request, or exposes zero bytes. */
@@ -226,6 +228,13 @@ uint16_t kable_request_feed(KableRequest *request, const uint8_t *bytes, size_t 
                 int status = append(&request->pending, data + consumed, remaining - consumed, request->max_body + 4 * request->max_head);
                 return status == 0 ? REQUEST_HEADERS : status == ENOBUFS ? 413 : 500;
             }
+            size_t consumed = (size_t)(llhttp_get_error_pos(&request->parser) - data);
+            request->wire_bytes += consumed;
+            if (remaining > consumed) {
+                int status = append(&request->leftover, data + consumed, remaining - consumed,
+                    request->max_body + 4 * request->max_head);
+                if (status != 0) return status == ENOBUFS ? 413 : 500;
+            }
             return REQUEST_COMPLETE;
         }
         request->wire_bytes += count;
@@ -262,4 +271,29 @@ uint16_t kable_request_eof(const KableRequest *request) {
 
 uint8_t kable_request_is_json(KableRequest *request) {
     return request->types == 1 && request->media_len == sizeof json_type - 1;
+}
+
+void kable_request_reset(KableRequest *request) {
+    KableRequestBytes kept = request->leftover;
+    request->leftover = (KableRequestBytes){0};
+    KableValidateHead validate = request->validate_head;
+    size_t max_head = request->max_head, max_body = request->max_body;
+    kable_release_request(request);
+    kable_request_init(request, validate);
+    request->max_head = max_head;
+    request->max_body = max_body;
+    request->leftover = kept;
+}
+
+uint16_t kable_request_restart(KableRequest *request) {
+    KableRequestBytes kept = request->leftover;
+    request->leftover = (KableRequestBytes){0};
+    if (!kept.len) { free(kept.data); return REQUEST_MORE; }
+    uint16_t result = kable_request_feed(request, kept.data, kept.len);
+    free(kept.data);
+    return result;
+}
+
+uint8_t kable_request_keep_alive(KableRequest *request) {
+    return request->complete && llhttp_should_keep_alive(&request->parser);
 }

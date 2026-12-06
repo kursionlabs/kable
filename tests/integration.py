@@ -32,14 +32,31 @@ def read_headers(stream):
             break
         key, value = line.split(b":", 1)
         headers[key.lower()] = value.strip()
-    assert headers[b"connection"] == b"close", headers
+    assert headers[b"connection"] in (b"close", b"keep-alive"), headers
     return version, int(status), headers
 
 
-def read_response(client):
+def read_body(stream, headers, head=False):
+    """One response body, by its framing, so a kept-open connection does not wait for EOF."""
+    if head:
+        return b""
+    if headers.get(b"transfer-encoding") == b"chunked":
+        body = b""
+        while True:
+            size = int(stream.readline().strip(), 16)
+            body += stream.read(size)
+            assert stream.read(2) == b"\r\n"
+            if size == 0:
+                return body
+    if b"content-length" in headers:
+        return stream.read(int(headers[b"content-length"]))
+    return stream.read()
+
+
+def read_response(client, head=False):
     with client.makefile("rb") as stream:
         version, status, headers = read_headers(stream)
-        return version, status, headers, stream.read()
+        return version, status, headers, read_body(stream, headers, head)
 
 
 def exchange(port, *parts, eof=False):
@@ -48,7 +65,7 @@ def exchange(port, *parts, eof=False):
             client.sendall(part)
         if eof:
             client.shutdown(socket.SHUT_WR)
-        return read_response(client)
+        return read_response(client, head=bool(parts) and parts[0].startswith(b"HEAD "))
 
 
 def assert_response(response, status, body, *, head=False, version=b"HTTP/1.1"):
@@ -192,6 +209,109 @@ def check_server_config(binary):
     finally:
         stop(process)
     print("Kable server option checks passed")
+
+
+def read_one(stream, head=False):
+    version, status, headers = read_headers(stream)
+    return version, status, headers, read_body(stream, headers, head)
+
+
+def check_keep_alive(binary, hello):
+    """Connections carry several requests, and end exactly when they should."""
+    get = b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+
+    def closed(client):
+        client.settimeout(2)
+        try:
+            return client.recv(1) == b""
+        except ConnectionResetError:
+            return True
+
+    def start(command, *options):
+        process = subprocess.Popen([str(command), *options, "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return process, listening_port(process, b"Listening on http://127.0.0.1:")
+
+    def stop(process):
+        process.terminate()
+        assert process.wait(timeout=8) == 0
+        process.stdout.close()
+        process.stderr.close()
+
+    process, port = start(binary, "--max-requests", "4", "--idle-ms", "400")
+    try:
+        # Sequential requests share one connection, including after a body.
+        with connect(port) as client, client.makefile("rb") as stream:
+            for _ in range(2):
+                client.sendall(get)
+                version, status, headers, body = read_one(stream)
+                assert (status, body, headers[b"connection"]) == (200, b"ok\n", b"keep-alive"), headers
+            client.sendall(b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello")
+            assert read_one(stream)[3] == b"hello"
+            # The fourth request is the last the connection allows.
+            client.sendall(get)
+            _, status, headers, body = read_one(stream)
+            assert status == 200 and headers[b"connection"] == b"close", headers
+            assert closed(client)
+        # Pipelined requests come back in order, even when they arrive in one read.
+        with connect(port) as client, client.makefile("rb") as stream:
+            client.sendall(get + b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            assert read_one(stream)[3] == b"ok\n"
+            assert read_one(stream)[3] == b"Kable\n"
+        # A request can ask for the connection to close.
+        with connect(port) as client, client.makefile("rb") as stream:
+            client.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            _, status, headers, body = read_one(stream)
+            assert (status, body, headers[b"connection"]) == (200, b"ok\n", b"close")
+            assert closed(client)
+        # HTTP/1.0 closes unless it asks to stay.
+        with connect(port) as client, client.makefile("rb") as stream:
+            client.sendall(b"GET /health HTTP/1.0\r\n\r\n")
+            assert read_one(stream)[2][b"connection"] == b"close"
+            assert closed(client)
+        with connect(port) as client, client.makefile("rb") as stream:
+            for _ in range(2):
+                client.sendall(b"GET /health HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+                _, status, headers, body = read_one(stream)
+                assert (status, body, headers[b"connection"]) == (200, b"ok\n", b"keep-alive")
+        # A request whose body was not read cannot be followed by another.
+        with connect(port) as client, client.makefile("rb") as stream:
+            client.sendall(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello")
+            _, status, headers, body = read_one(stream)
+            assert status == 405 and headers[b"connection"] == b"close", (status, headers)
+            assert closed(client)
+        # A bad request ends the connection; a missing path does not.
+        with connect(port) as client, client.makefile("rb") as stream:
+            client.sendall(b"GET /nope HTTP/1.1\r\nHost: x\r\n\r\n")
+            _, status, headers, body = read_one(stream)
+            assert (status, headers[b"connection"]) == (404, b"keep-alive")
+            client.sendall(b"GARBAGE\r\n\r\n")
+            _, status, headers, body = read_one(stream)
+            assert (status, headers[b"connection"]) == (400, b"close")
+            assert closed(client)
+        # An idle connection is closed quietly after the idle time.
+        with connect(port) as client, client.makefile("rb") as stream:
+            client.sendall(get)
+            assert read_one(stream)[1] == 200
+            started = time.monotonic()
+            assert closed(client)
+            assert 0.3 < time.monotonic() - started < 1.5, time.monotonic() - started
+    finally:
+        stop(process)
+
+    # A body streamed to its end leaves the connection ready for the next request.
+    process, port = start(hello)
+    try:
+        with connect(port) as client, client.makefile("rb") as stream:
+            for size in (70000, 3, 0):
+                client.sendall(b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % size
+                               + b"\x01" * size)
+                _, status, headers, body = read_one(stream)
+                assert (status, body, headers[b"connection"]) == (200, b"bytes=%d sum=%d\n" % (size, size), b"keep-alive")
+            client.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            assert read_one(stream)[3] == b"Hello from Kable!\n"
+    finally:
+        stop(process)
+    print("Kable keep-alive checks passed")
 
 
 def check_concurrency(port, process):
@@ -409,6 +529,14 @@ def check_static_files(command, directory, check_write_timeout=False):
             half_closed = exchange(port, b"GET /large.bin HTTP/1.1\r\nHost: localhost\r\n\r\n", eof=True)
             assert_response(half_closed, 200, large)
             assert_response(request(b"/large.bin", b"HEAD"), 200, large, head=True)
+            # A streamed file leaves the connection ready for the next request.
+            with connect(port) as client, client.makefile("rb") as stream:
+                for _ in range(2):
+                    client.sendall(b"GET /large.bin HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    _, status, headers, body = read_one(stream)
+                    assert (status, body, headers[b"connection"]) == (200, large, b"keep-alive")
+                client.sendall(b"GET /payload.bin HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                assert read_one(stream)[3] == b"\x00\x01\xff"
             for value, start, end in (
                 (b"bytes=65000-140000", 65000, 140000),
                 (b"\tByTeS=\t65000-65019 \t", 65000, 65019),
@@ -1205,6 +1333,7 @@ def main():
             check_task_examples(build("examples/task-cancel", Path(directory) / "task-cancel"),
                                 build("examples/task-stress", Path(directory) / "task-stress"))
             check_server_config(binary)
+            check_keep_alive(binary, httpd_hello)
             run_checks([str(binary)], args.check_timeout)
 
 

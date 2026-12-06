@@ -46,3 +46,9 @@ uint64_t kable_httpd_content_length(uint8_t *raw) {
 
 /* Frees bytes `kable_httpd_take_body` handed over. */
 void kable_httpd_free_bytes(uint8_t *data) { free(data); }
+
+void kable_httpd_request_reset(uint8_t *raw) { kable_request_reset((KableRequest *)raw); }
+
+uint16_t kable_httpd_restart(uint8_t *raw) { return kable_request_restart((KableRequest *)raw); }
+
+uint8_t kable_httpd_keep_alive(uint8_t *raw) { return kable_request_keep_alive((KableRequest *)raw); }

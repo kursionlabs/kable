@@ -149,9 +149,10 @@ impl ResponseHead {
         ResponseHead.{ status, content_type, allow, range: Option::Some.((offset, total)) }
     }
 
-    fn encode(self, framing: ResponseFraming, http10: bool) -> Buffer! {
+    /// `keep` says whether the connection stays open for another request.
+    fn encode(self, framing: ResponseFraming, http10: bool, keep: bool) -> Buffer! {
         let mut { status, content_type, allow, range } = self;
-        let wire = header_fields(status, content_type, framing, http10);
+        let wire = header_fields(status, content_type, framing, http10, keep);
         let wire = if allow.is_empty() { wire }
             else { wire.put("Allow: ").put(allow).put("\r\n") };
         let wire = match range {
@@ -353,7 +354,7 @@ fn encode_range(wire: Buffer!, status: u16, offset: u64, total: u64, framing: Re
     }
 }
 
-fn header_fields(status: u16, content_type: Str['static], framing: ResponseFraming, http10: bool) -> Buffer! {
+fn header_fields(status: u16, content_type: Str['static], framing: ResponseFraming, http10: bool, keep: bool) -> Buffer! {
     let version = if http10 { "HTTP/1.0 " } else { "HTTP/1.1 " };
     let wire = Buffer!::new().put(version)
         .put(status as usize).put(" ").put(reason(status))
@@ -363,5 +364,8 @@ fn header_fields(status: u16, content_type: Str['static], framing: ResponseFrami
         Chunked => wire.put("Transfer-Encoding: chunked\r\n"),
         CloseDelimited => wire,
     };
-    wire.put("Connection: close\r\n")
+    // A body that ends at close cannot leave the connection open.
+    let open_ended = match framing { CloseDelimited => true, _ => false };
+    let keep = keep && !open_ended;
+    if keep { wire.put("Connection: keep-alive\r\n") } else { wire.put("Connection: close\r\n") }
 }

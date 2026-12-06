@@ -35,11 +35,12 @@ curl http://127.0.0.1:8080/delay
 `/delay` waits one second on the event loop while other requests can proceed.
 `POST /echo` reads the request body and returns it as `application/octet-stream`.
 Kable accepts HTTP/1.0 and HTTP/1.1 origin-form requests, including
-content-length and chunked bodies, and serves one request per connection.
-An `Expect` header receives a 417. The limits are 128 live tasks (connections
-past that are closed unread), 16 KiB for the request line and headers, and
-1 MiB for a body read with `body`. A handler that streams its body with
-`chunk` sets its own limit, up to 1 GiB.
+content-length and chunked bodies. An `Expect` header receives a 417.
+Connections are kept alive: a connection serves up to 100 requests and closes
+after 5 seconds without one. The other defaults are 128 connections (more are
+closed unread), 16 KiB for the request line and headers, 1 MiB for a body read
+with `body`, and up to 1 GiB for a body a handler streams with `chunk`. Every
+number is an option; see [Configuring the server](#configuring-the-server).
 
 ## The pieces
 
@@ -81,14 +82,25 @@ serve_routes(&mut runner, listener, (), router);
 
 ## Connection lifetimes
 
-Each connection is a task. Reading the head and a buffered body shares one
-ten-second budget, so a client that trickles bytes cannot hold a connection.
-A streaming body (`chunk`) gives each read ten seconds, because it judges
-progress and not total time. A response gets five seconds to write, and a
-streamed one restarts that timer with every completed write.
+Each connection is a task that serves requests one after another. Reading the
+head and a buffered body of one request shares a single budget (`read_ms`, 10
+seconds), so a client that trickles bytes cannot hold a connection. A streaming
+body (`chunk`) gives each read that long instead, because it judges progress and
+not total time. Between requests a connection waits `idle_ms` (5 seconds) for the
+next one and then closes quietly. A response gets `write_ms` (5 seconds) to write,
+and a streamed one restarts that timer with every completed write.
 
-After the response, the server ends its write side and discards what the
-peer still sends, for at most one second or 64 KiB, before it closes. Without
+A connection stays open after a response only if all of these hold: the client
+allows it (HTTP/1.1 without `Connection: close`, or HTTP/1.0 with `Connection:
+keep-alive`), the request was read to its end, the response went out whole and
+did not end by closing the connection, fewer than `max_requests` have been served,
+and the server is not shutting down. Every response says which, with a `Connection`
+header. A request refused with a status (400, 413, 417 and so on) always ends the
+connection, since its body may still be on the wire. Bytes that arrive after one
+request, such as a pipelined next request, are kept for the next turn.
+
+When a connection ends, the server ends its write side and discards what the
+peer still sends, for at most `linger_ms` (one second) or 64 KiB, before it closes. Without
 that, a request refused with its body in flight (a 413, say) would be answered
 with a connection reset the client could not read past.
 
@@ -107,6 +119,34 @@ handlers do, so a wrong media type is refused with 415 before any body is read.
 
 On SIGINT or SIGTERM the server stops accepting, cancels the tasks that are
 reading or waiting, and gives a response that is being written its write limit.
+
+## Configuring the server
+
+`Config` holds every timeout and limit. Start from `Config::default()` and change
+what differs with the `with_` methods, then pass it to `serve_with`,
+`serve_until_terminated_with` or `serve_routes_with`:
+
+```kursal
+let config = Config::default().with_idle_ms(2000).with_max_connections(512);
+serve_routes_with(&mut runner, listener, config, (), router);
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `read_ms` | 10000 | budget for a request's head and a buffered body |
+| `idle_ms` | 5000 | wait for the next request on a kept-open connection |
+| `write_ms` | 5000 | budget for a buffered response |
+| `stream_ms` | 5000 | one streamed write, or one read of a streamed body |
+| `linger_ms` | 1000 | how long a closing connection is drained |
+| `max_connections` | 128 | connections at once; past it, new ones are closed unread |
+| `max_requests` | 100 | requests per connection; 1 turns keep-alive off |
+| `max_head` | 16384 | bytes for the request line and headers |
+| `max_body` | 1 GiB | the most body any request may declare |
+
+`Listener!::open_at(&mut runner, "0.0.0.0", port)` binds an address other than
+loopback. The `kable` program takes the same settings as options: `--host`,
+`--read-ms`, `--idle-ms`, `--write-ms`, `--max-connections`, `--max-requests` and
+`--max-head`, then the port.
 
 ## A todo application
 

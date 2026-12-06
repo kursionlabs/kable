@@ -28,6 +28,7 @@ typedef struct {
     size_t target_len;
     KableRequestBytes body;
     KableRequestBytes pending;
+    KableRequestBytes leftover; /* Bytes read past the end of a finished request. */
     size_t body_bytes;
     size_t body_limit;
     size_t max_head; /* Most bytes the request line and headers may take. */
@@ -57,6 +58,13 @@ void kable_request_init(KableRequest *request, KableValidateHead validate_head);
    prefix for the first pull. */
 uint16_t kable_request_feed(KableRequest *request, const uint8_t *bytes, size_t length);
 uint16_t kable_request_resume(KableRequest *request);
+/* Readies the parser for the next request on the connection, keeping any bytes read past
+   the end of the last one. */
+void kable_request_reset(KableRequest *request);
+/* Feeds the kept bytes to the new request: REQUEST_MORE when there are none. */
+uint16_t kable_request_restart(KableRequest *request);
+/* Whether the request finished and its sender wants the connection kept open. */
+uint8_t kable_request_keep_alive(KableRequest *request);
 uint16_t kable_request_eof(const KableRequest *request);
 uint8_t kable_request_is_json(KableRequest *request);
 uint8_t kable_request_view(KableRequest *request, uint8_t *http10,
