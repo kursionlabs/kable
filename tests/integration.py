@@ -1323,6 +1323,10 @@ RUNTIME_REJECTED = {
         "let job = &mut scope.spawn_plan(&mut rt, sleep(1u64)); let { marker, op, task, out } = job;",
         "is not exposed here",
     ),
+    "forged-sim": (
+        "let forged = sim::Sim!.{ state: 0u8 };",
+        "is not exposed here",
+    ),
     "kernel-set-current": (
         "&mut rt.set_current(Option::Some.(0usize));",
         "calling an unsafe function needs unsafe",
@@ -1362,10 +1366,10 @@ path="{ROOT / 'lib/sim'}"
         (package / "lib.kur").write_text(f"""
 use std::option::Option;
 use runtime::{{with_runner, open_scope, sleep, Flight!}};
-use sim::Sim;
+use sim::Sim!;
 
 fn main() -> i32 {{
-    with_runner(Sim::new(), |&mut rt| -> i32 {{
+    with_runner(Sim!::new(), |&mut rt| -> i32 {{
         let exists 's. scope = open_scope();
         let mut scope = scope;
         {body}

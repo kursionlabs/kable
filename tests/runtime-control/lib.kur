@@ -1,7 +1,7 @@
 //! Cancellation, deadlines, shielding and detached tasks, on the virtual clock.
 use fiber::{spawn, spawn_detached};
 use runtime::{run, sleep, job_done, select, spawn_plan_detached, with_runner, open_scope, Plan, Runner!, Sleep!};
-use sim::Sim;
+use sim::Sim!;
 
 /// A plan with no result: a nap, so it can run as a detached plan task.
 struct Nap! { inner: Sleep! }
@@ -148,6 +148,6 @@ fn detached(&mut rt: Runner!) -> u32 {
 }
 
 fn main() -> i32 {
-    let failed = with_runner(Sim::new(), |&mut rt| -> u32 { checks(&mut rt) + detached(&mut rt) });
+    let failed = with_runner(Sim!::new(), |&mut rt| -> u32 { checks(&mut rt) + detached(&mut rt) });
     if failed == 0u32 { 0 } else { 1 }
 }

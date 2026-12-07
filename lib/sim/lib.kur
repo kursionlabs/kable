@@ -3,11 +3,11 @@
 //! waits on the outside world: a timer fires when `turn` jumps the clock to it, a write reaches its
 //! peer when it is submitted, and so a run is a function of the order its tasks run in.
 //!
-//! Tests set the world up before the run (`Sim::world`, `add_file`) and poke it during one
-//! (`World::raise`). A `World` is a copyable name for the simulator's state; one thread uses it.
+//! Tests set the world up before the run (`Sim!::add_file`) and poke it during one with plans
+//! (`raise`, `open_sockets`, `file_is`), so nothing outlives the runner that owns the state.
 use package::{files, net};
 use package::state::{alloc_bytes, append, byte_at, free_bytes, state_new, Due, State!};
-use runtime::{Backend, Completion, Op, Turn, timer_kind};
+use runtime::{call_finish, call_new, call_stage, call_target, call_watch, call_ready, call_cancel, Backend, Call!, Completion, Op, Plan, Runner!, Turn, timer_kind};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -29,21 +29,23 @@ fn kind_file_read() -> u32 { 11u32 }
 fn kind_file_write() -> u32 { 12u32 }
 fn kind_file_close() -> u32 { 13u32 }
 fn kind_shutdown() -> u32 { 14u32 }
+/// Kinds only `sim` serves, for a test to reach into the world during a run. Each completes at once.
+fn kind_raise() -> u32 { 100u32 }
+fn kind_sockets() -> u32 { 101u32 }
+fn kind_file_is() -> u32 { 102u32 }
 
-/// The simulator, as a backend. It owns its state on the heap; `world()` names it.
-exposed struct Sim { raw: *u8 }
+/// The simulator, as a backend. It owns its state outright: a test sets it up with the methods
+/// below before `with_runner` takes it, and reaches into it during the run with the plans at the
+/// end of this file (`raise`, `open_sockets`, `file_is`), which go through the runner like any op.
+struct Sim! { state: State! }
 
-/// A copyable name for the simulator's state, for a test to set things up and reach in.
-exposed struct World { raw: *u8 }
+impl Sim! {
+    fn new() -> Sim! { Sim!.{ state: state_new() } }
 
-impl Sim {
-    fn new() -> Sim {
-        let raw = HeapAllocator::alloc(sizeof[State!]()).into_raw();
-        unsafe *(unsafe (raw as *State!)) = state_new();
-        Sim.{ raw }
+    /// Puts a file on the simulated disk (before the run).
+    fn add_file(&mut self, path: Str['static], bytes: Str['static]) {
+        put_file(&mut self.state, path, bytes)
     }
-
-    fn world(self) -> World { World.{ raw: self.raw } }
 }
 
 /// Adds a file to the simulated disk, or replaces its bytes.
@@ -68,43 +70,21 @@ fn put_file(&mut s: State!, path: Str['static], bytes: Str['static]) {
     }
 }
 
-impl World {
-    /// Puts a file on the simulated disk (before or during a run).
-    fn add_file(self, path: Str['static], bytes: Str['static]) {
-        put_file(unsafe &mut *(unsafe (self.raw as *State!)), path, bytes)
-    }
-
-    /// Whether the file exists and holds exactly `bytes`.
-    fn file_is(self, path: Str['static], bytes: Str['static]) -> bool {
-        file_is(unsafe &mut *(unsafe (self.raw as *State!)), path, bytes)
-    }
-
-    /// Delivers a signal to a task waiting for one, or holds it for the next to wait.
-    fn raise(self, signal: i32) { raise(unsafe &mut *(unsafe (self.raw as *State!)), signal) }
-
-    /// How many sockets are open (listeners and streams).
-    fn open_sockets(self) -> usize { open_sockets(unsafe &mut *(unsafe (self.raw as *State!))) }
-}
-
-fn file_is(&mut s: State!, path: Str['static], bytes: Str['static]) -> bool {
-    let name = alloc_bytes(path.len());
-    let mut i = 0usize;
-    while i < path.len() { unsafe *(unsafe std::ptr::offset(name, i)) = path.at(&(), i); i = i + 1usize; }
-    let found = files::find_file(&mut s, name, path.len());
-    free_bytes(name);
-    match found {
+/// Whether the file exists and holds exactly the `dlen` bytes at `data`.
+fn file_is_raw(&mut s: State!, name: *u8, plen: usize, data: *u8, dlen: usize) -> bool {
+    match files::find_file(&mut s, name, plen) {
         Some(index) => {
             let file = &mut s.files.at(index);
-            let mut same = file.len == bytes.len();
+            let mut same = file.len == dlen;
             let mut k = 0usize;
-            while same && k < bytes.len() { same = byte_at(file.data, k) == bytes.at(&(), k); k = k + 1usize; }
+            while same && k < dlen { same = byte_at(file.data, k) == byte_at(data, k); k = k + 1usize; }
             same
         },
         None => false,
     }
 }
 
-fn open_sockets(&mut s: State!) -> usize {
+fn count_sockets(&mut s: State!) -> usize {
     let n = &mut s.socks.len();
     let mut i = 0usize;
     let mut open = 0usize;
@@ -115,7 +95,7 @@ fn open_sockets(&mut s: State!) -> usize {
     open
 }
 
-fn raise(&mut s: State!, signal: i32) {
+fn deliver(&mut s: State!, signal: i32) {
     if s.signal_op != 0usize {
         let op = s.signal_op;
         s.signal_op = 0usize;
@@ -155,6 +135,13 @@ fn submit(&mut s: State!, id: usize, op: Op) -> i32 {
     else if kind == kind_file_read() { files::op_read(&mut s, id, handle, op.a, op.buffer, op.len) }
     else if kind == kind_file_write() { files::op_write(&mut s, id, handle, op.a, op.buffer, op.len) }
     else if kind == kind_file_close() { files::op_close(&mut s, id, handle) }
+    else if kind == kind_raise() { deliver(&mut s, op.a as i32); state::record(&mut s, id, 0i32); 0i32 }
+    else if kind == kind_sockets() { let n = count_sockets(&mut s); state::record(&mut s, id, n as i32); 0i32 }
+    else if kind == kind_file_is() {
+        let same = file_is_raw(&mut s, op.buffer, op.len, unsafe (op.a as usize as *u8), handle);
+        state::record(&mut s, id, if same { 1i32 } else { 0i32 });
+        0i32
+    }
     else { -22i32 }
 }
 
@@ -198,22 +185,18 @@ fn turn(&mut s: State!, mode: Turn) -> bool {
     true
 }
 
-instance Backend[Sim] {
-    fn submit(&mut b: Sim, id: usize, op: Op) -> i32 { submit(unsafe &mut *(unsafe (b.raw as *State!)), id, op) }
-    fn cancel(&mut b: Sim, id: usize) -> () { cancel(unsafe &mut *(unsafe (b.raw as *State!)), id) }
-    fn poll(&mut b: Sim, out: *Completion) -> bool {
-        match next_done(unsafe &mut *(unsafe (b.raw as *State!))) {
+instance Backend[Sim!] {
+    fn submit(&mut b: Sim!, id: usize, op: Op) -> i32 { submit(&mut b.state, id, op) }
+    fn cancel(&mut b: Sim!, id: usize) -> () { cancel(&mut b.state, id) }
+    fn poll(&mut b: Sim!, out: *Completion) -> bool {
+        match next_done(&mut b.state) {
             Some(c) => { unsafe *out = c; true },
             None => false,
         }
     }
-    fn turn(&mut b: Sim, mode: Turn) -> bool { turn(unsafe &mut *(unsafe (b.raw as *State!)), mode) }
-    fn now(&mut b: Sim) -> u64 { clock(unsafe &mut *(unsafe (b.raw as *State!))) }
-    fn close(b: Sim) -> () {
-        let s = unsafe *(unsafe (b.raw as *State!));
-        (unsafe HeapAllocator::adopt_raw(b.raw)).dispose();
-        close_state(s);
-    }
+    fn turn(&mut b: Sim!, mode: Turn) -> bool { turn(&mut b.state, mode) }
+    fn now(&mut b: Sim!) -> u64 { clock(&mut b.state) }
+    fn close(b: Sim!) -> () { let { state } = b; close_state(state); }
 }
 
 fn next_done(&mut s: State!) -> Option[Completion] { &mut s.done.remove(0usize) }
@@ -235,4 +218,40 @@ fn close_state(s: State!) {
     }
     let { clock, done, timers, socks, backlog, files, fds, signal_op, signal_pending, next_port } = s;
     done.dispose(); timers.dispose(); socks.dispose(); backlog.dispose(); files.dispose(); fds.dispose();
+}
+
+// ------------------------------------------------- reaching in, during a run --
+
+/// A plan for one of the simulator's own kinds: it completes at once with a status.
+struct Control! { call: Call! }
+
+instance Plan[Control! -> i32] {
+    fn stage(&mut task: Control!, &mut rt: Runner!) {
+        let mut { call } = task;
+        call_stage(&mut call, &mut rt);
+        task = Control!.{ call };
+    }
+    fn watch(&mut task: Control!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Control!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Control!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Control!, &mut rt: Runner!) -> i32 {
+        let { call } = task;
+        let (status, word) = call_finish(call, &mut rt);
+        status
+    }
+}
+
+/// Delivers a signal to a task waiting for one, or holds it for the next to wait. Run it on a
+/// `Runner!` over a `Sim!`; the plan's result is 0.
+fn raise(signal: i32) -> Control! { Control!.{ call: call_new(kind_raise(), signal as u64, 0usize) } }
+
+/// How many sockets are open (listeners and streams): the plan's result.
+fn open_sockets() -> Control! { Control!.{ call: call_new(kind_sockets(), 0u64, 0usize) } }
+
+/// Whether the file exists and holds exactly `bytes`: 1 if so, else 0.
+fn file_is(path: Str['static], bytes: Str['static]) -> Control! {
+    let (name, plen) = path.into_parts();
+    let (data, dlen) = bytes.into_parts();
+    // `call_target`: the bytes are static and only read, while the op is submitted.
+    Control!.{ call: unsafe call_target(call_new(kind_file_is(), (unsafe (data as usize)) as u64, dlen), name, plen) }
 }

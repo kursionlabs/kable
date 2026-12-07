@@ -1,9 +1,9 @@
 use runtime::{run, sleep, with_runner, Runner!};
-use sim::Sim;
+use sim::Sim!;
 use std::io::stdout;
 use std::fmt::Write;
 fn main() -> i32 {
-    with_runner(Sim::new(), |&mut rt| -> i32 {
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
         let outer = &mut rt.bound(20u64);
         let s = &mut rt.shield();
         let b = &mut rt.bound(1000u64);

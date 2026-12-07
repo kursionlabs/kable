@@ -1,6 +1,6 @@
 use fiber::spawn as spawn_fiber;
 use runtime::{run, select, sleep, job_done, with_runner, open_scope, Runner!, Scope!, Job!};
-use sim::Sim;
+use sim::Sim!;
 use std::io::stdout;
 use std::fmt::Write;
 use std::option::Option;
@@ -64,9 +64,9 @@ fn stress(&mut rt: Runner!) -> u32 {
 }
 
 fn main() -> i32 {
-    let total = with_runner(Sim::new(), |&mut rt| -> u32 { stress(&mut rt) });
+    let total = with_runner(Sim!::new(), |&mut rt| -> u32 { stress(&mut rt) });
     f"stress {total}\n".write(stdout()).dispose();
-    let code = with_runner(Sim::new(), |&mut rt| -> u32 { demo(&mut rt) });
+    let code = with_runner(Sim!::new(), |&mut rt| -> u32 { demo(&mut rt) });
     f"code {code}\n".write(stdout()).dispose();
     if code == 12u32 && total == 10200u32 { 0 } else { 1 }
 }

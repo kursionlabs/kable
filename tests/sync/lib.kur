@@ -2,7 +2,7 @@
 //! the lock, and the state coming back whole.
 use fiber::spawn_detached;
 use runtime::{run, sleep, with_runner, Runner!};
-use sim::Sim;
+use sim::Sim!;
 use sync::{Shared, State!};
 
 forall 'k.
@@ -74,7 +74,7 @@ fn own_stack(&mut rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
 }
 
 fn main() -> i32 {
-    with_runner(Sim::new(), |&mut rt| -> i32 {
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
         let exists 'k. (state, counter) = State!::open(0u32);
         fan_out(&mut rt, counter, 50u32);
         let total = state.into_inner();

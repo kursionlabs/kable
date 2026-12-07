@@ -1,7 +1,7 @@
 //! The stackless model alone: plans on the runner's own stack and as spawned jobs, with no
 //! fiber package linked (so no ucontext shim).
 use runtime::{run, select, sleep, with_runner, open_scope, Runner!, Scope!};
-use sim::Sim;
+use sim::Sim!;
 
 forall 's.
 fn chain(&mut scope: Scope!['s], &mut rt: Runner!, n: u32) -> u32 {
@@ -13,7 +13,7 @@ fn chain(&mut scope: Scope!['s], &mut rt: Runner!, n: u32) -> u32 {
 }
 
 fn main() -> i32 {
-    let total = with_runner(Sim::new(), |&mut rt| -> u32 {
+    let total = with_runner(Sim!::new(), |&mut rt| -> u32 {
         let (a, b, w) = run(&mut rt, select(sleep(4u64), sleep(9u64)));
         let t = &mut rt.now();
         if w != 1u8 || t != 4u64 || a != 0i32 || b != -1i32 { return 1000u32; }

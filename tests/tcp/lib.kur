@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::option::Result;
 use std::process::trap;
 use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write};
-use sim::Sim;
+use sim::Sim!;
 use uvio::Uvio;
 
 fn echo_client(&mut rt: Runner!, port: u16) -> u32 {
@@ -154,6 +154,6 @@ fn refused(&mut rt: Runner!) -> u32 {
 
 fn main() -> i32 {
     let real = with_runner(Uvio::new(), |&mut rt| -> u32 { scenarios(&mut rt) + refused(&mut rt) });
-    let simulated = with_runner(Sim::new(), |&mut rt| -> u32 { scenarios(&mut rt) + refused(&mut rt) });
+    let simulated = with_runner(Sim!::new(), |&mut rt| -> u32 { scenarios(&mut rt) + refused(&mut rt) });
     if real == 5u32 && simulated == 5u32 { 0 } else { 1 }
 }

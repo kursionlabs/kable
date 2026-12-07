@@ -1,8 +1,8 @@
 use fiber::spawn as spawn_fiber;
 use runtime::{run, sleep, with_runner, open_scope, Runner!};
-use sim::Sim;
+use sim::Sim!;
 fn main() -> i32 {
-    with_runner(Sim::new(), |&mut rt| -> i32 {
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
         let mut exists 's. scope = open_scope();
         let a = spawn_fiber(&mut scope, &mut rt, |&mut r| -> i32 {
             run(&mut r, sleep(5u64));

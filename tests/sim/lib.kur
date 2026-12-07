@@ -4,7 +4,7 @@ use fiber::spawn;
 use fsio::{close as close_file, open, read_at, size, write_at, Mode};
 use runtime::{run, select, sleep, with_runner, open_scope, Runner!};
 use signal::termination;
-use sim::{Sim, World};
+use sim::{open_sockets, raise, Sim!};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Result;
@@ -14,12 +14,12 @@ use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write}
 fn expect(failed: u32, ok: bool) -> u32 { if ok { failed } else { failed + 1u32 } }
 
 /// A signal raised before anyone waits is held for the next wait; one raised during a wait ends it.
-fn signals(&mut rt: Runner!, world: World) -> u32 {
+fn signals(&mut rt: Runner!) -> u32 {
     let mut failed = 0u32;
-    world.raise(15i32);
+    run(&mut rt, raise(15i32));
     failed = expect(failed, run(&mut rt, termination()) == 15i32);
     let mut exists 's. scope = open_scope();
-    let raiser = spawn(&mut scope, &mut rt, |&mut r| -> i32 { run(&mut r, sleep(40u64)); world.raise(2i32); 0i32 });
+    let raiser = spawn(&mut scope, &mut rt, |&mut r| -> i32 { run(&mut r, sleep(40u64)); run(&mut r, raise(2i32)); 0i32 });
     let before = &mut rt.now();
     let which = run(&mut rt, termination());
     failed = expect(failed, which == 2i32 && (&mut rt.now()) - before == 40u64);
@@ -27,7 +27,7 @@ fn signals(&mut rt: Runner!, world: World) -> u32 {
     // A wait that is cancelled leaves nothing behind: the next signal goes to the next wait.
     let (first, timer, winner) = run(&mut rt, select(termination(), sleep(10u64)));
     failed = expect(failed, winner == 2u8);
-    world.raise(15i32);
+    run(&mut rt, raise(15i32));
     failed = expect(failed, run(&mut rt, termination()) == 15i32);
     scope.close();
     failed
@@ -52,7 +52,7 @@ fn time(&mut rt: Runner!) -> u32 {
 
 /// A closed peer: the reader sees end of stream, a writer gets a broken pipe, and a port is
 /// refused until someone listens.
-fn peers(&mut rt: Runner!, world: World) -> u32 {
+fn peers(&mut rt: Runner!) -> u32 {
     let mut failed = 0u32;
     let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
     // The same port twice is in use; a fresh listener picks another.
@@ -89,7 +89,7 @@ fn peers(&mut rt: Runner!, world: World) -> u32 {
         Ok(s) => { run(&mut rt, close(s)); failed = failed + 1u32; },
         Err(code) => { failed = expect(failed, code == -111i32); },
     }
-    failed = expect(failed, world.open_sockets() == 0usize);
+    failed = expect(failed, run(&mut rt, open_sockets()) == 0i32);
     failed
 }
 
@@ -149,11 +149,10 @@ fn gap(&mut rt: Runner!) -> u32 {
 }
 
 fn main() -> i32 {
-    let sim = Sim::new();
-    let world = sim.world();
-    world.add_file("pages/index.html", "<p>hi</p>");
+    let mut sim = Sim!::new();
+    &mut sim.add_file("pages/index.html", "<p>hi</p>");
     let failed = with_runner(sim, |&mut rt| -> u32 {
-        signals(&mut rt, world) + time(&mut rt) + peers(&mut rt, world) + bulk(&mut rt) + gap(&mut rt)
+        signals(&mut rt) + time(&mut rt) + peers(&mut rt) + bulk(&mut rt) + gap(&mut rt)
     });
     if failed == 0u32 { 0 } else { 1 }
 }

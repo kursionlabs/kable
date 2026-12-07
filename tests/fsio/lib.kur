@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::option::Result;
 use std::process::trap;
 use std::str::Str;
-use sim::Sim;
+use sim::{file_is, Sim!};
 use uvio::Uvio;
 
 fn path(text: Str['static]) -> Buffer! { Buffer!::new().write_static(text).write_byte(0u8) }
@@ -59,13 +59,12 @@ fn checks(&mut rt: Runner!) -> u32 {
 fn main() -> i32 {
     let real = with_runner(Uvio::new(), |&mut rt| -> u32 { checks(&mut rt) });
     // The same checks on the simulated disk, which holds a README of its own.
-    let sim = Sim::new();
-    let world = sim.world();
-    world.add_file("README.md", "# Kable: tasks, plans and fibers over a runtime that knows no model. This file is long enough to read 64 bytes.\n");
+    let mut sim = Sim!::new();
+    &mut sim.add_file("README.md", "# Kable: tasks, plans and fibers over a runtime that knows no model. This file is long enough to read 64 bytes.\n");
     let simulated = with_runner(sim, |&mut rt| -> u32 {
         let failed = checks(&mut rt);
-        // The world is gone once the run ends, so look at the disk inside it.
-        if world.file_is("fsio-write.tmp", "hello world") { failed } else { failed + 1u32 }
+        // The simulator is gone once the run ends, so look at the disk inside it.
+        if run(&mut rt, file_is("fsio-write.tmp", "hello world")) == 1i32 { failed } else { failed + 1u32 }
     });
     if real == 0u32 && simulated == 0u32 { 0 } else { 1 }
 }

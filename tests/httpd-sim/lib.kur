@@ -3,7 +3,7 @@
 use fiber::spawn;
 use httpd::{serve_until_terminated_with, static_files, Config, Response!};
 use runtime::{open_scope, run, sleep, with_runner, Runner!};
-use sim::{Sim, World};
+use sim::{raise, Sim!};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Result;
@@ -168,14 +168,14 @@ fn files(&mut rt: Runner!, port: u16) -> u32 {
 }
 
 /// SIGTERM reaches a handler that is still waiting: its answer is not sent, and the server ends.
-fn shutdown(&mut rt: Runner!, port: u16, world: World) -> u32 {
+fn shutdown(&mut rt: Runner!, port: u16) -> u32 {
     let mut failed = 0u32;
     let client = dial(&mut rt, port);
     let (sent, echoed) = run(&mut rt, write(&client, Buffer!::new().write_static("GET /delay HTTP/1.1\r\nHost: sim\r\n\r\n")));
     echoed.dispose();
     run(&mut rt, sleep(100u64));
     let before = &mut rt.now();
-    world.raise(15i32);
+    run(&mut rt, raise(15i32));
     let answer = read_more(&mut rt, &client);
     // The connection ends without the answer, at once rather than after the handler's second.
     let none = &answer.len() == 0usize;
@@ -188,11 +188,10 @@ fn shutdown(&mut rt: Runner!, port: u16, world: World) -> u32 {
 /// One scenario on a simulator of its own: the server on the runner's stack, a client in a fiber that
 /// ends the server with SIGTERM when it is done. Returns how many checks failed.
 fn scenario(which: u32) -> u32 {
-    let sim = Sim::new();
-    let world = sim.world();
-    world.add_file("note.txt", "served from memory\n");
-    world.add_file("pages/index.html", "<p>nested</p>\n");
-    world.add_file("../secret.txt", "outside the root");
+    let mut sim = Sim!::new();
+    &mut sim.add_file("note.txt", "served from memory\n");
+    &mut sim.add_file("pages/index.html", "<p>nested</p>\n");
+    &mut sim.add_file("../secret.txt", "outside the root");
     with_runner(sim, |&mut rt| -> u32 {
         let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
         let config = Config::default().with_read_ms(2500u64).with_idle_ms(3000u64);
@@ -200,8 +199,8 @@ fn scenario(which: u32) -> u32 {
         let client = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {
             let failed = if which == 0u32 { timing(&mut lane, port) }
                 else if which == 1u32 { files(&mut lane, port) }
-                else { shutdown(&mut lane, port, world) };
-            if which != 2u32 { world.raise(15i32); }
+                else { shutdown(&mut lane, port) };
+            if which != 2u32 { run(&mut lane, raise(15i32)); }
             failed
         });
         serve_until_terminated_with(&mut rt, listener, config, |&mut lane, &mut request| hello_or_slow(&mut lane, &mut request));
