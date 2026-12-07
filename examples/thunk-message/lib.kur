@@ -12,7 +12,7 @@ instance Discard[Buffer!] {
 fn read_line(body: Buffer!, line: Buffer!) -> Step[Buffer!, Buffer!] {
     let mut exists 'k. (access, bytes, restore) = line.open();
     let terminator = bytes.as_str().is(&access, ".");
-    let line = restore.restore(access);
+    let line = restore.discharge(access);
     if terminator {
         line.dispose();
         Step::Done.(body)

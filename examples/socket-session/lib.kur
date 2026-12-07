@@ -26,7 +26,7 @@ fn serve(&mut runner: Runner![Uv], socket: Socket!) {
                 let span = text.as_str();
                 match span.rfind_byte(&access, b'\n') {
                     None => {
-                        pending = restore.restore(access);
+                        pending = restore.discharge(access);
                         if &pending.len() > 16384 { open = false; }
                     },
                     Some(index) => {
@@ -34,7 +34,7 @@ fn serve(&mut runner: Runner![Uv], socket: Socket!) {
                         let line = f"{span.take(end)}".write(&access, Buffer!::with_capacity(end));
                         let rest = span.skip(end);
                         let tail = f"{rest}".write(&access, Buffer!::with_capacity(rest.len()));
-                        restore.restore(access).dispose();
+                        restore.discharge(access).dispose();
                         pending = tail;
                         let (next, status) = &mut runner.run(socket.send(line));
                         socket = next;

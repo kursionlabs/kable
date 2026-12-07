@@ -39,7 +39,7 @@ impl Segment {
         let exists 'k. (access, bytes, restore) = target.open();
         let segment = bytes.as_str().slice(self.start, self.start + self.length);
         let value = segment.view(&access, parse);
-        target = restore.restore(access);
+        target = restore.discharge(access);
         value
     }
 }

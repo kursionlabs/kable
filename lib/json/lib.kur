@@ -156,7 +156,7 @@ impl Json! {
             let { key, value } = &mut obj.members.pop().unwrap();
             let mut exists 'k. (tag, bytes, restore) = key.into_bytes().open();
             let found = bytes.as_str().is(&tag, name);
-            restore.restore(tag).dispose();
+            restore.discharge(tag).dispose();
             if found { obj.members.dispose(); return Option::Some.(value); }
             value.destroy();
         }
@@ -178,7 +178,7 @@ fn quoted(out: Buffer!, text: Text!) -> Buffer! {
             else { out.write_byte(b) };
         i = i + 1;
     }
-    restore.restore(tag).dispose();
+    restore.discharge(tag).dispose();
     out.write_byte(b'"')
 }
 
@@ -222,7 +222,7 @@ fn space(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
 fn decode(input: Buffer!) -> Result[Json!, JsonError] {
     let mut exists 'k. (tag, bytes, restore) = input.open();
     let parsed = document(&tag, Cursor::new(bytes.as_str()));
-    restore.restore(tag).dispose();
+    restore.discharge(tag).dispose();
     parsed
 }
 

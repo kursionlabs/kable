@@ -89,7 +89,7 @@ fn file_path(target: Buffer!) -> Option[Buffer!] {
         }
         i = i + 1;
     }
-    restore.restore(access).dispose();
+    restore.discharge(access).dispose();
     if valid {
         Option::Some.(if last == b'/' { decoded.put("index.html") } else { decoded })
     } else {
@@ -119,6 +119,6 @@ fn path_type(&mut path: Buffer!) -> Str['static] {
         else if suffix.is(&access, ".webp") { "image/webp" }
         else if suffix.is(&access, ".ico") { "image/x-icon" }
         else { "application/octet-stream" };
-    path = restore.restore(access);
+    path = restore.discharge(access);
     content_type
 }

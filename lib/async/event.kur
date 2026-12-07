@@ -7,7 +7,7 @@ use package::{OperationPlan!, Runner!};
 use reactor::Reactor;
 use std::mem::alloca;
 use std::option::Option;
-use std::cap::{Join!, Tag!};
+use std::cap::{Split!, Tag!};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::sync::Mutex;
@@ -41,7 +41,7 @@ struct Ctx! {
     mutex: Mutex['m, Counts],
     reader: Tag!['m, 'a],
     rest: Tag!['m, 'b],
-    join: Join!['m, 'm, 'a, 'b],
+    join: Split!['m, 'm, 'a, 'b],
     state: Slot[Waiting],
     native: *u8,
     post: EventPost,
@@ -93,7 +93,7 @@ unsafe fn release(raw: *u8) {
     let cell = unsafe ctx_ptr['m, 'a, 'b](raw);
     let { mutex, reader, rest, join, state, native, post, unhold, present } = unsafe *cell;
     state.free();
-    let owner = join.join(reader, rest);
+    let owner = join.discharge((reader, rest));
     let (value, held) = mutex.lock(&owner);
     mutex.dispose(owner, value, held);
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
@@ -196,7 +196,7 @@ struct Erased {
 /// Builds the event once the brands are in scope as parameters.
 forall 'm, 'a, 'b.
 unsafe fn build(mutex: Mutex['m, Counts], reader: Tag!['m, 'a], rest: Tag!['m, 'b],
-    join: Join!['m, 'm, 'a, 'b], native: *u8, post: EventPost, unhold: EventHold) -> Erased {
+    join: Split!['m, 'm, 'a, 'b], native: *u8, post: EventPost, unhold: EventHold) -> Erased {
     let state = Slot::new(Waiting.{ done: no_done, context: null(), waiting: false, count: 0i32 });
     let raw = HeapAllocator::alloc(sizeof[Ctx!['m, 'a, 'b]]()).into_raw();
     unsafe *(unsafe ctx_ptr['m, 'a, 'b](raw)) =

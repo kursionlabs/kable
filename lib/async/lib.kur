@@ -111,7 +111,7 @@ fn open_file_beneath_cwd(&cx: C, path: Str['k]) -> FilePathPlan![OpenedFile!] {
 fn open_beneath_plan(path: Buffer!) -> OperationPlan![Buffer!, Completion[OpenedFile!]] {
     let mut exists 'k. (access, bytes, restore) = path.open();
     let named = c_string(&access, bytes.as_str());
-    restore.restore(access).dispose();
+    restore.discharge(access).dispose();
     OperationPlan!.{
         state: named, prepare: prepare_open, start: kable_file_start, stop: kable_file_stop,
         finish: finish_open, context: null(), id: Option::None,
@@ -140,7 +140,7 @@ fn create_file(&cx: C, path: Str['k]) -> FilePathPlan![OutputFile!] {
 fn create_plan(path: Buffer!) -> OperationPlan![Buffer!, Completion[OutputFile!]] {
     let mut exists 'k. (access, bytes, restore) = path.open();
     let named = c_string(&access, bytes.as_str());
-    restore.restore(access).dispose();
+    restore.discharge(access).dispose();
     OperationPlan!.{
         state: named, prepare: prepare_create, start: kable_file_start, stop: kable_file_stop,
         finish: finish_create, context: null(), id: Option::None,

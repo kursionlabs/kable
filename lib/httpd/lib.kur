@@ -203,7 +203,7 @@ impl Request![So] {
         let exists 'k. (access, bytes, restore) = self.inner.target.open();
         let span = bytes.as_str();
         let copy = f"{span}".write(&access, Buffer!::with_capacity(span.len()));
-        self.inner.target = restore.restore(access);
+        self.inner.target = restore.discharge(access);
         copy
     }
 

@@ -85,7 +85,7 @@ impl Request! {
     fn match_route(&mut self, pattern: Str['static]) -> bool {
         let mut exists 'k. (access, bytes, restore) = self.target.open();
         let matched = match_path(&access, bytes.as_str(), pattern);
-        self.target = restore.restore(access);
+        self.target = restore.discharge(access);
         self.captures.destroy();
         match matched {
             Some(captures) => { self.captures = captures; true },
@@ -115,7 +115,7 @@ impl Request! {
             None => raw,
         };
         let matches = raw.is(&access, path);
-        self.target = restore.restore(access);
+        self.target = restore.discharge(access);
         matches
     }
 
