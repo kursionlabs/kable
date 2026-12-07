@@ -2,10 +2,11 @@
 //! them with `poll`, so nothing in libuv's callbacks touches runtime state.
 
 use runtime::{Backend, Completion, Op, Turn};
+use std::option::Option;
 use std::mem::alloca;
 
 extern "C" fn kable_uvio_open(error: *i32) -> *u8;
-extern "C" fn kable_uvio_submit(loop: *u8, id: usize, kind: u32, a: u64, b: u64, handle: *u8, buffer: *u8, len: usize) -> i32;
+extern "C" fn kable_uvio_submit(loop: *u8, id: usize, kind: u32, a: u64, b: u64, handle: u64, buffer: *u8, len: usize) -> i32;
 extern "C" fn kable_uvio_cancel(loop: *u8, id: usize) -> ();
 extern "C" fn kable_uvio_poll(loop: *u8, out: *Completion) -> u8;
 extern "C" fn kable_uvio_turn(loop: *u8, block: u8) -> u8;
@@ -32,7 +33,11 @@ instance Backend[Uvio] {
         unsafe kable_uvio_submit(b.loop, id, op.kind, op.a, op.b, op.handle, op.buffer, op.len)
     }
     fn cancel(&mut b: Uvio, id: usize) -> () { if b.error == 0i32 { unsafe kable_uvio_cancel(b.loop, id); } }
-    fn poll(&mut b: Uvio, out: *Completion) -> bool { b.error == 0i32 && unsafe kable_uvio_poll(b.loop, out) != 0u8 }
+    fn poll(&mut b: Uvio) -> Option[Completion] {
+        if b.error != 0i32 { return Option::None; }
+        let out = unsafe alloca[Completion]();
+        if unsafe kable_uvio_poll(b.loop, out) != 0u8 { Option::Some.(unsafe *out) } else { Option::None }
+    }
     fn turn(&mut b: Uvio, mode: Turn) -> bool {
         if b.error != 0i32 { return false; }
         let block = match mode { Block => 1u8, Poll => 0u8 };

@@ -117,7 +117,7 @@ fn op_signals(&mut s: State!, id: usize) -> i32 {
 }
 
 fn submit(&mut s: State!, id: usize, op: Op) -> i32 {
-    let handle = unsafe (op.handle as usize);
+    let handle = op.handle as usize;
     let kind = op.kind;
     if kind == timer_kind() {
         &mut s.timers.push(Due.{ due: s.clock + op.a, id });
@@ -188,12 +188,7 @@ fn turn(&mut s: State!, mode: Turn) -> bool {
 instance Backend[Sim!] {
     fn submit(&mut b: Sim!, id: usize, op: Op) -> i32 { submit(&mut b.state, id, op) }
     fn cancel(&mut b: Sim!, id: usize) -> () { cancel(&mut b.state, id) }
-    fn poll(&mut b: Sim!, out: *Completion) -> bool {
-        match next_done(&mut b.state) {
-            Some(c) => { unsafe *out = c; true },
-            None => false,
-        }
-    }
+    fn poll(&mut b: Sim!) -> Option[Completion] { next_done(&mut b.state) }
     fn turn(&mut b: Sim!, mode: Turn) -> bool { turn(&mut b.state, mode) }
     fn now(&mut b: Sim!) -> u64 { clock(&mut b.state) }
     fn close(b: Sim!) -> () { let { state } = b; close_state(state); }

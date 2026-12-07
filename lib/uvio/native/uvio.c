@@ -547,7 +547,7 @@ static void sig_cancel(Uvio *state, uintptr_t id) {
 /* One entry point for every op. kinds: 1 timer, 2 listen, 3 accept, 4 connect, 5 read, 6 write, 7 close, 8 signals, 9-13 files, 14 shutdown. A handle is a socket's serial, not a pointer.
    Returns 0 when the op was accepted (its completion comes through `record`), or a negative code. */
 int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a, uint64_t b,
-    uint8_t *handle, uint8_t *buffer, size_t len) {
+    uint64_t handle, uint8_t *buffer, size_t len) {
     Uvio *state = (Uvio *)raw;
     (void)b;
     switch (kind) {

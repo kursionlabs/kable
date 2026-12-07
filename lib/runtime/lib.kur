@@ -33,13 +33,13 @@ use std::process::trap;
 /// One thing a backend can be asked to do, as plain data. `kind` says which; the
 /// rest are its arguments. Services define their own kinds beside the backends
 /// that serve them.
-exposed struct Op { kind: u32, a: u64, b: u64, handle: *u8, buffer: *u8, len: usize }
+exposed struct Op { kind: u32, a: u64, b: u64, handle: u64, buffer: *u8, len: usize }
 
 /// A timer that completes after `a` milliseconds.
 fn timer_kind() -> u32 { 1u32 }
 
 fn timer_op(ms: u64) -> Op {
-    Op.{ kind: timer_kind(), a: ms, b: 0u64, handle: std::ptr::null(), buffer: std::ptr::null(), len: 0usize }
+    Op.{ kind: timer_kind(), a: ms, b: 0u64, handle: 0u64, buffer: std::ptr::null(), len: 0usize }
 }
 
 /// What a backend reports for one op: its id and a status. 0 is done, a negative
@@ -58,8 +58,8 @@ trait Backend {
     fn submit(&mut b: Self, id: usize, op: Op) -> i32;
     /// Stops `id`. A completion already recorded for it may still be polled and is dropped.
     fn cancel(&mut b: Self, id: usize) -> ();
-    /// Hands back the next recorded completion, or false when there is none.
-    fn poll(&mut b: Self, out: *Completion) -> bool;
+    /// Hands back the next recorded completion, if there is one.
+    fn poll(&mut b: Self) -> Option[Completion];
     /// Waits for events (`Block`) or only looks (`Poll`), recording completions.
     /// False when nothing is armed that could produce one.
     fn turn(&mut b: Self, mode: Turn) -> bool;
@@ -73,8 +73,8 @@ trait Backend {
 struct VTable {
     submit: unsafe fn(*u8, usize, Op) -> i32,
     cancel: unsafe fn(*u8, usize) -> (),
-    poll: unsafe fn(*u8, *Completion) -> bool,
-    turn: unsafe fn(*u8, u8) -> bool,
+    poll: unsafe fn(*u8) -> Option[Completion],
+    turn: unsafe fn(*u8, Turn) -> bool,
     now: unsafe fn(*u8) -> u64,
     close: unsafe fn(*u8) -> (),
 }
@@ -86,12 +86,10 @@ forall B where Backend[B], Sized[B].
 unsafe fn vt_cancel(raw: *u8, id: usize) -> () { Backend[B]::cancel(unsafe &mut *(unsafe (raw as *B)), id) }
 
 forall B where Backend[B], Sized[B].
-unsafe fn vt_poll(raw: *u8, out: *Completion) -> bool { Backend[B]::poll(unsafe &mut *(unsafe (raw as *B)), out) }
+unsafe fn vt_poll(raw: *u8) -> Option[Completion] { Backend[B]::poll(unsafe &mut *(unsafe (raw as *B))) }
 
 forall B where Backend[B], Sized[B].
-unsafe fn vt_turn(raw: *u8, mode: u8) -> bool {
-    Backend[B]::turn(unsafe &mut *(unsafe (raw as *B)), if mode == 0u8 { Turn::Block } else { Turn::Poll })
-}
+unsafe fn vt_turn(raw: *u8, mode: Turn) -> bool { Backend[B]::turn(unsafe &mut *(unsafe (raw as *B)), mode) }
 
 forall B where Backend[B], Sized[B].
 unsafe fn vt_now(raw: *u8) -> u64 { Backend[B]::now(unsafe &mut *(unsafe (raw as *B))) }
@@ -293,11 +291,13 @@ fn core_submit(&mut c: Core!['k], op: Op) -> usize {
 forall 'k.
 fn core_pump(&mut c: Core!['k]) -> bool {
     let poll = c.vt.poll;
-    let out = unsafe alloca[Completion]();
     let mut applied = false;
-    while unsafe poll(c.backend, out) {
-        let done = unsafe *out;
-        if core_apply(&mut c, done.id, done.status) { applied = true; }
+    let mut more = true;
+    while more {
+        match unsafe poll(c.backend) {
+            Some(done) => { if core_apply(&mut c, done.id, done.status) { applied = true; } },
+            None => { more = false; },
+        }
     }
     applied || c.ready_head < c.ready.len(&c.dom)
 }
@@ -305,7 +305,7 @@ fn core_pump(&mut c: Core!['k]) -> bool {
 forall 'k.
 fn core_turn(&mut c: Core!['k], block: bool) -> bool {
     let turn = c.vt.turn;
-    unsafe turn(c.backend, if block { 0u8 } else { 1u8 })
+    unsafe turn(c.backend, if block { Turn::Block } else { Turn::Poll })
 }
 
 forall 'k.
@@ -1050,7 +1050,7 @@ struct Call! { op: Op, flight: Flight!, cell: *u8 }
 fn call_new(kind: u32, a: u64, handle: usize) -> Call! {
     let cell = HeapAllocator::alloc(8usize).into_raw();
     unsafe *(unsafe (cell as *usize)) = 0usize;
-    Call!.{ op: Op.{ kind, a, b: 0u64, handle: unsafe (handle as *u8), buffer: cell, len: 0usize }, flight: Flight!::empty(), cell }
+    Call!.{ op: Op.{ kind, a, b: 0u64, handle: handle as u64, buffer: cell, len: 0usize }, flight: Flight!::empty(), cell }
 }
 
 /// Points the call's op at a caller's buffer (a read's target, a write's source, a path).
