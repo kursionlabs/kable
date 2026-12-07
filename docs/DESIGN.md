@@ -152,11 +152,30 @@ end delivered as a Completion.
 Then port, each step deleting C or unsafe: completion queue and ids, domain and
 Runner!, scopes, event counts as atomics, Kursal HTTP parser.
 
-## 11. Open questions
+## 11. Answers from the two-model spike
 
-1. Does `Plan` stay one trait with one instance per shape, or does the driver need a
-   second trait so services can add leaf kinds without touching the driver?
-2. Handles that must survive between calls live inside `Core!` (the brand reopens per
-   call). Does that make plan combinators awkward, since they hold handles?
-3. Migration: keep the current `async` crate as the plan-plus-fiber union until the
-   split lands, then split with no behaviour change (kursal: fine).
+Checked by rebuilding it here (output as reported, valgrind clean). Package: kursal
+scratchpad `kable-two-model` (674 lines, 42 containing `unsafe`).
+
+1. A service adds a leaf without touching the driver: yes. `Sleep!` and `JobDone!` are
+   written only against the runner's op calls; `run`, `loop_step`, `plan_step` are generic
+   over `Plan[P -> Out]`. One trait with one instance per shape is enough. A new op kind
+   needs a new `submit_*` on the backend contract, not a driver change.
+2. Combinators do not thread the core. Plans hold plain op ids (generational index), never
+   `Ref[_, 'k]`: the domain proves access to the op table, the id only names a row. Rule:
+   every handle outside the runtime is Copy, unbranded, validated by lookup. Brand
+   open/repack (about 6 lines per accessor) lives only in `Runner!`'s methods.
+3. A function pointer type can take a lend (`unsafe fn(*u8, &mut _: Runner!) -> bool`), which
+   is how the loop polls a type-erased plan job. `&mut rt as *Runner!` is rejected by design.
+
+Simplified in the spike, to do for real: per-op waiters instead of wake-all; generations
+on op ids; a timer heap; a node graph with parent propagation instead of polling from the
+root; close cancels then collects; free a fiber's stack when its job is collected.
+
+## 12. Open questions
+
+1. Migration: keep the current `async` crate as the plan-plus-fiber union until the split
+   lands, then split with no behaviour change (kursal: fine).
+2. How does the existing `Plan` trait (`task::driver`, with `Scope!` as its driver
+   context) map onto the spike's `Plan[Task -> Output]` with `stage/ready/cancel/collect`?
+   Port by renaming, or does `Kable`'s current Scope-owned timers/operations become ops?
