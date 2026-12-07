@@ -1541,6 +1541,14 @@ def check_timer_engines(directory):
         check(build_virtual(package, directory))
     print("Kable timer examples passed on both drivers")
 
+    result = subprocess.run(
+        [str(build("tests/runtime-conformance", directory / "runtime-conformance"))],
+        capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    assert b"sim failed=0 elapsed=30000" in result.stdout, result.stdout
+    print("Kable runtime conformance checks passed on libuv and the simulator")
+
 
 if __name__ == "__main__":
     main()

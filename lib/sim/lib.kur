@@ -1,0 +1,58 @@
+//! A simulated backend: virtual time and no I/O. A wait costs nothing, because
+//! time jumps to the next timer once every task is parked, so runs are instant
+//! and deterministic. It is the second implementation of `Reactor`, which keeps
+//! the runtime honest about what it assumes of libuv.
+use reactor::{Reactor, Turn};
+
+extern "C" fn kable_sim_open() -> *u8;
+extern "C" fn kable_sim_close(sim: *u8) -> ();
+extern "C" fn kable_sim_now(sim: *u8) -> u64;
+extern "C" fn kable_sim_turn(sim: *u8, mode: u8) -> i32;
+extern "C" fn kable_sim_alive(sim: *u8) -> u8;
+extern "C" fn kable_sim_timer_start(native: *u8, ms: u64, ready: unsafe fn(*u8) -> (),
+    closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32;
+extern "C" fn kable_sim_timer_cancel(timer: *u8) -> ();
+
+/// The handle to one simulated world.
+exposed struct Sim { world: *u8 }
+
+impl Sim {
+    fn new() -> Sim { Sim.{ world: unsafe kable_sim_open() } }
+}
+
+fn mode_code(mode: Turn) -> u8 {
+    match mode {
+        Until => 0u8,
+        Once => 1u8,
+        Poll => 2u8,
+    }
+}
+
+instance Reactor[Sim] {
+    fn native(&mut r: Sim, error: *i32) -> *u8 {
+        unsafe *error = 0;
+        r.world
+    }
+
+    fn turn(&mut r: Sim, mode: Turn) -> bool { unsafe kable_sim_turn(r.world, mode_code(mode)) != 0 }
+
+    fn alive(&mut r: Sim) -> bool { unsafe kable_sim_alive(r.world) != 0u8 }
+
+    fn require_idle(&mut r: Sim) -> () {}
+
+    fn refresh(&mut r: Sim) -> () {}
+
+    fn now(&mut r: Sim) -> u64 { unsafe kable_sim_now(r.world) }
+
+    fn close(r: Sim) -> () {
+        let { world } = r;
+        unsafe kable_sim_close(world);
+    }
+
+    fn timer_start(native: *u8, ms: u64, ready: unsafe fn(*u8) -> (),
+        closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32 {
+        unsafe kable_sim_timer_start(native, ms, ready, closed, context, out)
+    }
+
+    fn timer_cancel(timer: *u8) -> () { unsafe kable_sim_timer_cancel(timer); }
+}

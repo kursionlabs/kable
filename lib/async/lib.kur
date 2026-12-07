@@ -839,6 +839,12 @@ impl Runner![R] {
         unsafe kable_runner_cancelled(raw) != 0u8
     }
 
+    /// Milliseconds on the backend's monotonic clock. Deadlines are measured on it.
+    fn now(&mut self) -> u64 {
+        let (raw, reactor) = &mut self.parts();
+        unsafe reactor_now(reactor)
+    }
+
     /// How many spawned tasks have not ended.
     fn tasks(&mut self) -> u64 {
         let (raw, reactor) = &mut self.parts();

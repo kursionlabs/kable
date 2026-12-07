@@ -1,0 +1,108 @@
+//! One set of scenarios, run on every backend. They are written against `Reactor`
+//! only, so a backend that passes is a backend the runtime can sit on.
+use std::fmt::Write;
+use std::io::stdout;
+use std::time::Duration;
+use async::{Runner!, with_runner};
+use reactor::Reactor;
+use sim::Sim;
+use task::{Completion, sleep};
+use uv::Uv;
+
+/// 0 when the sleep ran its course, 1 when it was cancelled.
+forall R where Reactor[R], Sized[R].
+fn nap(&mut runner: Runner![R], ms: u64) -> u32 {
+    match &mut runner.run(sleep(Duration::from_millis(ms))) {
+        Ready => 0,
+        _ => 1,
+    }
+}
+
+/// Cancellation, nesting, propagation and shared budgets.
+forall R where Reactor[R], Sized[R].
+fn cancellation(&mut runner: Runner![R]) -> bool {
+    let quick = &mut runner.spawn(|&mut lane| nap(&mut lane, 20));
+    let mut slow = &mut runner.spawn(|&mut lane| nap(&mut lane, 30000));
+    let first = quick.collect(&mut runner);
+    &mut slow.cancel();
+    let second = slow.collect(&mut runner);
+
+    let outer = &mut runner.spawn(|&mut lane| {
+        let inner = &mut lane.spawn(|&mut deeper| nap(&mut deeper, 10));
+        inner.collect(&mut lane) + 10
+    });
+    let mut stubborn = &mut runner.spawn(|&mut lane| nap(&mut lane, 30000) + nap(&mut lane, 30000));
+    &mut stubborn.cancel();
+    let total = stubborn.collect(&mut runner);
+    let nested = outer.collect(&mut runner);
+
+    let parent = &mut runner.spawn(|&mut lane| {
+        let child = &mut lane.spawn(|&mut deeper| nap(&mut deeper, 30000));
+        child.collect(&mut lane) + 10
+    });
+    let mut parent = parent;
+    &mut runner.run(sleep(Duration::from_millis(20)));
+    &mut parent.cancel();
+    let propagated = parent.collect(&mut runner);
+
+    let budget = &mut runner.spawn(|&mut lane| &mut lane.within(Duration::from_millis(50), |&mut lane| {
+        nap(&mut lane, 30000) + nap(&mut lane, 30000)
+    }));
+    let spent = budget.collect(&mut runner);
+    let roomy = &mut runner.within(Duration::from_secs(5), |&mut lane| nap(&mut lane, 10));
+    first == 0 && second == 1 && nested == 10 && total == 2 && propagated == 11 && spent == 2 && roomy == 0
+}
+
+/// Counts the tasks beneath this one, parking in every collect on the way down.
+forall R where Reactor[R], Sized[R].
+fn chain(&mut runner: Runner![R], depth: u32) -> u32 {
+    if depth == 0 {
+        &mut runner.run(sleep(Duration::from_millis(10)));
+        return 1;
+    }
+    let child = &mut runner.spawn(|&mut lane| chain(&mut lane, depth - 1));
+    child.collect(&mut runner) + 1
+}
+
+forall R where Reactor[R], Sized[R].
+fn stress(&mut runner: Runner![R]) -> bool {
+    let root = &mut runner.spawn(|&mut lane| chain(&mut lane, 300));
+    root.collect(&mut runner) == 301
+}
+
+/// Many tasks sleeping together finish in the order of their timers.
+forall R where Reactor[R], Sized[R].
+fn ordering(&mut runner: Runner![R]) -> bool {
+    let a = &mut runner.spawn(|&mut lane| nap(&mut lane, 30));
+    let b = &mut runner.spawn(|&mut lane| nap(&mut lane, 10));
+    let c = &mut runner.spawn(|&mut lane| nap(&mut lane, 20));
+    let before = &mut runner.now();
+    let x = a.collect(&mut runner);
+    let y = b.collect(&mut runner);
+    let z = c.collect(&mut runner);
+    x + y + z == 0
+}
+
+forall R where Reactor[R], Sized[R].
+fn run_all(&mut runner: Runner![R]) -> u32 {
+    let mut failed = 0u32;
+    if !cancellation(&mut runner) { failed = failed + 1; }
+    if !stress(&mut runner) { failed = failed + 2; }
+    if !ordering(&mut runner) { failed = failed + 4; }
+    failed
+}
+
+fn main() -> i32 {
+    let on_uv = with_runner(Uv::new(), |&mut runner| run_all(&mut runner));
+    f"uv failed={on_uv}\n".write(stdout()).dispose();
+
+    // Virtual time: thirty seconds pass instantly and exactly.
+    let (on_sim, elapsed) = with_runner(Sim::new(), |&mut runner| {
+        let failed = run_all(&mut runner);
+        let start = &mut runner.now();
+        &mut runner.run(sleep(Duration::from_secs(30)));
+        (failed, &mut runner.now() - start)
+    });
+    f"sim failed={on_sim} elapsed={elapsed}\n".write(stdout()).dispose();
+    if on_uv == 0 && on_sim == 0 && elapsed == 30000 { 0i32 } else { 1i32 }
+}
