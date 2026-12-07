@@ -1,6 +1,7 @@
 """Exercise Kable's HTTP handling and shutdown over real TCP connections."""
 
 import argparse
+import signal
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
@@ -1460,6 +1461,15 @@ path="{ROOT / 'lib/task'}"
     return build(str(virtual_package), directory / f"virtual-{name}")
 
 
+def check_termination_signal(binary):
+    """The signal plan completes on SIGTERM, and a SIGINT is reported with its own number."""
+    for number, code in ((signal.SIGTERM, 0), (signal.SIGINT, 1)):
+        process = subprocess.Popen([str(binary)], cwd=ROOT)
+        time.sleep(0.4)
+        process.send_signal(number)
+        assert process.wait(timeout=5) == code, (number, process.returncode)
+
+
 RUNTIME_REJECTED = {
     # name: (body of a closure over `rt` and `scope`, message the compiler must give)
     "forged-job": (
@@ -1593,6 +1603,10 @@ def check_timer_engines(directory):
     check(build("tests/runtime-control", directory / "runtime-control"))
     check(build("tests/uvio", directory / "uvio"))
     check(build("tests/tcp", directory / "tcp"))
+    (ROOT / "fsio-write.tmp").unlink(missing_ok=True)
+    check(build("tests/fsio", directory / "fsio"))
+    (ROOT / "fsio-write.tmp").unlink(missing_ok=True)
+    check_termination_signal(build("tests/signal", directory / "signal"))
     check_runtime_boundary_rejected(directory)
     check_virtual_file_rejected(directory)
     print("Kable task driver contract checks passed")

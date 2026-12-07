@@ -828,6 +828,56 @@ instance Plan[Select![A, B] -> (X, Y, u8)] {
     }
 }
 
+
+// ===================================================================== calls ==
+// The leaf every service builds on: one backend op, its flight, and a cell the backend writes a
+// new handle or size into.
+
+/// One backend call and what it owns until it ends: its op in flight and a cell the backend writes
+/// a result into (valid from construction to `call_finish`). Linear: `call_finish` ends it.
+struct Call! { op: Op, flight: Flight!, cell: *u8 }
+
+/// A call of `kind` on `handle`, whose op buffer is its own out cell (listen, accept, connect, a
+/// size). `a` is the op's first argument.
+fn call_new(kind: u32, a: u64, handle: usize) -> Call! {
+    let cell = HeapAllocator::alloc(8usize).into_raw();
+    unsafe *(unsafe (cell as *usize)) = 0usize;
+    Call!.{ op: Op.{ kind, a, b: 0u64, handle: unsafe (handle as *u8), buffer: cell, len: 0usize }, flight: Flight!::empty(), cell }
+}
+
+/// Points the call's op at a caller's buffer (a read's target, a write's source, a path).
+/// Contract: `buffer` is valid for `len` bytes, and unaliased while the call is in flight if the
+/// backend writes it, until `call_finish` or a cancel has returned (a write's or path's bytes only
+/// until `call_stage` returns: backends copy them).
+unsafe fn call_target(c: Call!, buffer: *u8, len: usize) -> Call! {
+    let { op, flight, cell } = c;
+    Call!.{ op: Op.{ kind: op.kind, a: op.a, b: op.b, handle: op.handle, buffer, len }, flight, cell }
+}
+
+/// Starts the call.
+fn call_stage(&mut c: Call!, &mut rt: Runner!) {
+    let mut { op, flight, cell } = c;
+    &mut rt.release(flight);
+    // `submit`'s obligation: `op.buffer` is the call's cell, which lives until `call_finish` frees it,
+    // or what `call_target` was given.
+    let flight = unsafe &mut rt.submit(op);
+    c = Call!.{ op, flight, cell };
+}
+
+fn call_watch(&mut c: Call!, &mut rt: Runner!, who: usize) { &mut rt.watch(flight_id(&c.flight), who) }
+fn call_ready(&mut c: Call!, &mut rt: Runner!) -> bool { &mut rt.op_done(flight_id(&c.flight)) }
+fn call_cancel(&mut c: Call!, &mut rt: Runner!) { &mut rt.cancel(&c.flight) }
+
+/// Ends the call: its status and the word the backend wrote to the cell, if any.
+fn call_finish(c: Call!, &mut rt: Runner!) -> (i32, usize) {
+    let { op, flight, cell } = c;
+    let status = &mut rt.op_status(flight_id(&flight));
+    &mut rt.release(flight);
+    let word = unsafe *(unsafe (cell as *usize));
+    (unsafe HeapAllocator::adopt_raw(cell)).dispose();
+    (status, word)
+}
+
 // ============================================================ the loop ==
 
 /// One step on the runner's own stack: take completions, run every task that was

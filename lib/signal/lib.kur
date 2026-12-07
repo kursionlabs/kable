@@ -1,0 +1,26 @@
+//! Process signals as a plan.
+use runtime::{call_cancel, call_finish, call_new, call_ready, call_stage, call_watch, Call!, Plan, Runner!};
+
+fn kind_signals() -> u32 { 8u32 }
+
+struct Termination! { call: Call! }
+
+/// Waits for SIGINT or SIGTERM; gives the signal number (cancelled reads as -1). The signals are
+/// handled only while the wait is running.
+fn termination() -> Termination! { Termination!.{ call: call_new(kind_signals(), 0u64, 0usize) } }
+
+instance Plan[Termination! -> i32] {
+    fn stage(&mut task: Termination!, &mut rt: Runner!) {
+        let mut { call } = task;
+        call_stage(&mut call, &mut rt);
+        task = Termination!.{ call };
+    }
+    fn watch(&mut task: Termination!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Termination!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Termination!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Termination!, &mut rt: Runner!) -> i32 {
+        let { call } = task;
+        let (status, word) = call_finish(call, &mut rt);
+        status
+    }
+}

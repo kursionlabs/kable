@@ -1,0 +1,164 @@
+//! Files over the runtime's plans. File work runs on the backend's thread pool, which never touches
+//! the caller's memory: a read lands in the caller's buffer only if it was not cancelled, and a write
+//! copies its bytes at submit. Handles are file descriptors; closing consumes the handle.
+
+use runtime::{call_cancel, call_finish, call_new, call_ready, call_stage, call_target, call_watch, Call!, Plan, Runner!};
+use std::buffer::Buffer!;
+use std::option::Result;
+
+fn kind_open() -> u32 { 9u32 }
+fn kind_size() -> u32 { 10u32 }
+fn kind_read() -> u32 { 11u32 }
+fn kind_write() -> u32 { 12u32 }
+fn kind_close() -> u32 { 13u32 }
+
+/// How `open` reaches the path. `Beneath` modes refuse paths that leave the working directory
+/// (`..`, absolute paths, symlinks), which is what serving files needs.
+exposed enum Mode { Read, ReadBeneath, Create, CreateBeneath }
+
+fn mode_code(mode: Mode) -> u64 {
+    match mode { Read => 0u64, ReadBeneath => 1u64, Create => 2u64, CreateBeneath => 3u64 }
+}
+
+/// An open file.
+struct File! { fd: usize }
+
+// ------------------------------------------------------------------- open --
+
+/// `path` must end in a NUL byte (the backend checks it). The path is copied at submit.
+struct Open! { call: Call!, path: Buffer! }
+
+/// Opens a regular file; anything else is refused. `path` ends in a NUL byte.
+fn open(path: Buffer!, mode: Mode) -> Open! { Open!.{ call: call_new(kind_open(), mode_code(mode), 0usize), path } }
+
+instance Plan[Open! -> (Result[File!, i32], Buffer!)] {
+    fn stage(&mut task: Open!, &mut rt: Runner!) {
+        let mut { call, path } = task;
+        let data = unsafe &path.as_ptr();
+        let size = &path.len();
+        // The backend copies the path at submit.
+        let call = unsafe call_target(call, data, size);
+        let mut call = call;
+        call_stage(&mut call, &mut rt);
+        task = Open!.{ call, path };
+    }
+    fn watch(&mut task: Open!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Open!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Open!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Open!, &mut rt: Runner!) -> (Result[File!, i32], Buffer!) {
+        let { call, path } = task;
+        let (status, word) = call_finish(call, &mut rt);
+        let result = if status < 0i32 { Result::Err.(status) } else { Result::Ok.(File!.{ fd: (status as usize) }) };
+        (result, path)
+    }
+}
+
+// ------------------------------------------------------------------- size --
+
+struct Size! { call: Call! }
+
+/// The file's length in bytes.
+fn size(&file: File!) -> Size! { Size!.{ call: call_new(kind_size(), 0u64, file.fd) } }
+
+instance Plan[Size! -> Result[u64, i32]] {
+    fn stage(&mut task: Size!, &mut rt: Runner!) {
+        let mut { call } = task;
+        call_stage(&mut call, &mut rt);
+        task = Size!.{ call };
+    }
+    fn watch(&mut task: Size!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Size!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Size!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Size!, &mut rt: Runner!) -> Result[u64, i32] {
+        let { call } = task;
+        let (status, word) = call_finish(call, &mut rt);
+        if status < 0i32 { Result::Err.(status) } else { Result::Ok.((word as u64)) }
+    }
+}
+
+// ------------------------------------------------------------- read and write --
+
+struct ReadAt! { call: Call!, buffer: Buffer! }
+
+/// Reads into the spare capacity of `buffer` from `offset`, without moving any position. Gives the
+/// count (0 at end of file, negative on error) and the buffer with what was read appended.
+fn read_at(&file: File!, offset: u64, buffer: Buffer!) -> ReadAt! {
+    ReadAt!.{ call: call_new(kind_read(), offset, file.fd), buffer }
+}
+
+instance Plan[ReadAt! -> (i32, Buffer!)] {
+    fn stage(&mut task: ReadAt!, &mut rt: Runner!) {
+        let mut { call, buffer } = task;
+        // The buffer stays put (heap) while the plan is moved, and the plan holds it until `collect`,
+        // which is after the call has ended or been cancelled.
+        let target = unsafe &mut buffer.tail_ptr();
+        let room = &buffer.remaining_capacity();
+        let call = unsafe call_target(call, target, room);
+        let mut call = call;
+        call_stage(&mut call, &mut rt);
+        task = ReadAt!.{ call, buffer };
+    }
+    fn watch(&mut task: ReadAt!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: ReadAt!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: ReadAt!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: ReadAt!, &mut rt: Runner!) -> (i32, Buffer!) {
+        let { call, buffer } = task;
+        let (status, word) = call_finish(call, &mut rt);
+        // `commit`'s obligation: the backend wrote `status` bytes at the buffer's tail.
+        if status > 0i32 { (status, unsafe buffer.commit((status as usize))) } else { (status, buffer) }
+    }
+}
+
+struct WriteAt! { call: Call!, buffer: Buffer! }
+
+/// Writes all of `buffer` at `offset`. The backend copies it at submit. Gives the byte count (negative
+/// on error) and the buffer.
+fn write_at(&file: File!, offset: u64, buffer: Buffer!) -> WriteAt! {
+    WriteAt!.{ call: call_new(kind_write(), offset, file.fd), buffer }
+}
+
+instance Plan[WriteAt! -> (i32, Buffer!)] {
+    fn stage(&mut task: WriteAt!, &mut rt: Runner!) {
+        let mut { call, buffer } = task;
+        let data = unsafe &buffer.as_ptr();
+        let size = &buffer.len();
+        let call = unsafe call_target(call, data, size);
+        let mut call = call;
+        call_stage(&mut call, &mut rt);
+        task = WriteAt!.{ call, buffer };
+    }
+    fn watch(&mut task: WriteAt!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: WriteAt!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: WriteAt!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: WriteAt!, &mut rt: Runner!) -> (i32, Buffer!) {
+        let { call, buffer } = task;
+        let (status, word) = call_finish(call, &mut rt);
+        (status, buffer)
+    }
+}
+
+// ------------------------------------------------------------------ close --
+
+struct Close! { call: Call! }
+
+/// Closes the file, consuming its handle.
+fn close(file: File!) -> Close! {
+    let { fd } = file;
+    Close!.{ call: call_new(kind_close(), 0u64, fd) }
+}
+
+instance Plan[Close! -> i32] {
+    fn stage(&mut task: Close!, &mut rt: Runner!) {
+        let mut { call } = task;
+        call_stage(&mut call, &mut rt);
+        task = Close!.{ call };
+    }
+    fn watch(&mut task: Close!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Close!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Close!, &mut rt: Runner!) -> i32 {
+        let { call } = task;
+        let (status, word) = call_finish(call, &mut rt);
+        status
+    }
+}

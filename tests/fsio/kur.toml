@@ -1,0 +1,17 @@
+[package]
+name="fsio-test"
+source_root="."
+kind="executable"
+entry="main"
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.runtime]
+path="../../lib/runtime"
+
+[dependencies.uvio]
+path="../../lib/uvio"
+
+[dependencies.fsio]
+path="../../lib/fsio"

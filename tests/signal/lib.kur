@@ -1,0 +1,9 @@
+//! Waits for SIGINT or SIGTERM and exits 0 on SIGTERM (the integration test sends one).
+use runtime::{run, with_runner};
+use signal::termination;
+use uvio::Uvio;
+
+fn main() -> i32 {
+    let which = with_runner(Uvio::new(), |&mut rt| -> i32 { run(&mut rt, termination()) });
+    if which == 15i32 { 0 } else { 1 }
+}

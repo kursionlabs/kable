@@ -1,0 +1,9 @@
+[package]
+name="signal"
+source_root="."
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.runtime]
+path="../runtime"

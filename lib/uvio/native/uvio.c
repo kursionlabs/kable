@@ -15,6 +15,8 @@ typedef struct {
     struct Sock *socks;       /* every open socket and listener */
     struct Connect *connects; /* connects still in flight */
     uintptr_t next_serial;
+    struct Work *works;   /* file work on the thread pool */
+    struct Sig *sigs;     /* termination waits */
 } Uvio;
 
 struct Timer {
@@ -301,7 +303,206 @@ static void sock_cancel(Uvio *state, uintptr_t id) {
     }
 }
 
-/* One entry point for every op. kinds: 1 timer, 2 listen, 3 accept, 4 connect, 5 read, 6 write, 7 close. A handle is a socket's serial, not a pointer.
+
+/* ------------------------------------------------------------------ files --
+   File work runs on libuv's thread pool. The pool never touches the caller's memory: a read goes
+   into a temporary that is copied out on the loop thread, only if the op was not cancelled meanwhile,
+   and a write copies its bytes at submit. So a cancel is synchronous for the caller's buffers. */
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#if defined(__linux__) && __has_include(<linux/openat2.h>)
+#include <linux/openat2.h>
+#include <sys/syscall.h>
+#endif
+
+enum { FILE_OPEN = 9, FILE_SIZE = 10, FILE_READ = 11, FILE_WRITE = 12, FILE_CLOSE = 13 };
+/* open modes: read, read beneath the working directory, create, create beneath it */
+enum { OPEN_READ, OPEN_READ_BENEATH, OPEN_CREATE, OPEN_CREATE_BENEATH };
+
+typedef struct Work {
+    uv_work_t request;
+    Uvio *state;
+    uintptr_t id;
+    int kind, mode, fd;
+    uint64_t offset;
+    char *path;
+    uint8_t *data;     /* a read's temporary, or a write's copy */
+    size_t len;
+    uint8_t *target;   /* where the caller wants a read's bytes */
+    int status;
+    int cancelled;
+    struct Work *next, *prev;
+} Work;
+
+static int open_path(Work *work) {
+    int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+    if (work->mode == OPEN_READ) return open(work->path, flags);
+    if (work->mode == OPEN_CREATE) return open(work->path, O_RDWR | O_CLOEXEC | O_CREAT | O_EXCL, 0666);
+#ifdef SYS_openat2
+    struct open_how how = { .flags = flags, .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS };
+    if (work->mode == OPEN_CREATE_BENEATH) {
+        how.flags = O_RDWR | O_CLOEXEC | O_CREAT | O_EXCL;
+        how.mode = 0666;
+    }
+    return (int)syscall(SYS_openat2, AT_FDCWD, work->path, &how, sizeof how);
+#else
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
+static void work_run(uv_work_t *request) {
+    Work *work = request->data;
+    if (work->cancelled) { work->status = UV_ECANCELED; return; }
+    if (work->kind == FILE_OPEN) {
+        /* Reject anything but a regular file before a read could block on it. */
+        int fd = open_path(work);
+        if (fd < 0) { work->status = uv_translate_sys_error(errno); return; }
+        struct stat info;
+        if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+            work->status = fstat(fd, &info) != 0 ? uv_translate_sys_error(errno) : UV_EINVAL;
+            close(fd);
+            return;
+        }
+        work->status = fd;
+    } else if (work->kind == FILE_READ) {
+        ssize_t count;
+        do count = pread(work->fd, work->data, work->len, (off_t)work->offset); while (count < 0 && errno == EINTR);
+        work->status = count < 0 ? uv_translate_sys_error(errno) : (int)count;
+    } else {
+        size_t done = 0;
+        work->status = 0;
+        while (done < work->len) {
+            ssize_t count = pwrite(work->fd, work->data + done, work->len - done, (off_t)(work->offset + done));
+            if (count < 0 && errno == EINTR) continue;
+            if (count < 0) { work->status = uv_translate_sys_error(errno); break; }
+            if (count == 0) { work->status = UV_EIO; break; }
+            done += (size_t)count;
+        }
+        if (work->status == 0) work->status = (int)work->len;
+    }
+}
+
+static void work_done(uv_work_t *request, int status) {
+    Work *work = request->data;
+    Uvio *state = work->state;
+    if (work->prev) work->prev->next = work->next; else state->works = work->next;
+    if (work->next) work->next->prev = work->prev;
+    if (status < 0) work->status = status;
+    if (work->cancelled) {
+        if (work->kind == FILE_OPEN && work->status >= 0) close(work->status);
+    } else {
+        if (work->kind == FILE_READ && work->status > 0) memcpy(work->target, work->data, (size_t)work->status);
+        record(state, work->id, work->status);
+    }
+    free(work->path);
+    free(work->data);
+    free(work);
+}
+
+static int work_submit(Uvio *state, uintptr_t id, int kind, int mode, int fd, uint64_t offset,
+    const uint8_t *bytes, size_t len, uint8_t *target) {
+    Work *work = calloc(1, sizeof *work);
+    if (!work) return -12;
+    work->state = state; work->id = id; work->kind = kind; work->mode = mode; work->fd = fd;
+    work->offset = offset; work->len = len; work->target = target;
+    if (kind == FILE_OPEN) {
+        if (!len || bytes[len - 1] != 0 || memchr(bytes, 0, len - 1)) { free(work); return UV_EINVAL; }
+        work->path = malloc(len);
+        if (work->path) memcpy(work->path, bytes, len);
+    } else if (kind == FILE_WRITE) {
+        work->data = malloc(len ? len : 1);
+        if (work->data) memcpy(work->data, bytes, len);
+    } else {
+        work->data = malloc(len ? len : 1);
+    }
+    if ((kind == FILE_OPEN && !work->path) || (kind != FILE_OPEN && !work->data)) {
+        free(work->path); free(work->data); free(work);
+        return -12;
+    }
+    work->request.data = work;
+    int status = uv_queue_work(&state->loop, &work->request, work_run, work_done);
+    if (status < 0) { free(work->path); free(work->data); free(work); return status; }
+    work->next = state->works;
+    if (state->works) state->works->prev = work;
+    state->works = work;
+    return 0;
+}
+
+static void work_cancel(Uvio *state, uintptr_t id) {
+    for (Work *work = state->works; work; work = work->next) {
+        if (work->id == id) { work->cancelled = 1; uv_cancel((uv_req_t *)&work->request); return; }
+    }
+}
+
+/* ----------------------------------------------------------------- signals --
+   Waits for SIGINT or SIGTERM. The completion's status is the signal number. */
+#include <signal.h>
+
+typedef struct Sig {
+    uv_signal_t interrupt, terminate;
+    Uvio *state;
+    uintptr_t id;
+    int open_handles;
+    int closing;
+    struct Sig *next, *prev;
+} Sig;
+
+static void sig_closed(uv_handle_t *handle) {
+    Sig *sig = handle->data;
+    if (--sig->open_handles != 0) return;
+    if (sig->prev) sig->prev->next = sig->next; else sig->state->sigs = sig->next;
+    if (sig->next) sig->next->prev = sig->prev;
+    free(sig);
+}
+
+static void sig_close(Sig *sig) {
+    if (sig->closing) return;
+    sig->closing = 1;
+    uv_close((uv_handle_t *)&sig->interrupt, sig_closed);
+    uv_close((uv_handle_t *)&sig->terminate, sig_closed);
+}
+
+static void sig_fired(uv_signal_t *handle, int signum) {
+    Sig *sig = handle->data;
+    if (sig->closing) return;
+    record(sig->state, sig->id, signum);
+    sig_close(sig);
+}
+
+static int op_signals(Uvio *state, uintptr_t id) {
+    Sig *sig = calloc(1, sizeof *sig);
+    if (!sig) return -12;
+    sig->state = state;
+    sig->id = id;
+    int status = uv_signal_init(&state->loop, &sig->interrupt);
+    if (status < 0) { free(sig); return status; }
+    sig->interrupt.data = sig;
+    sig->open_handles = 1;
+    status = uv_signal_init(&state->loop, &sig->terminate);
+    if (status == 0) {
+        sig->terminate.data = sig;
+        sig->open_handles = 2;
+        status = uv_signal_start(&sig->interrupt, sig_fired, SIGINT);
+        if (status == 0) status = uv_signal_start(&sig->terminate, sig_fired, SIGTERM);
+    }
+    sig->next = state->sigs;
+    if (state->sigs) state->sigs->prev = sig;
+    state->sigs = sig;
+    if (status < 0) { sig_close(sig); return status; }
+    return 0;
+}
+
+static void sig_cancel(Uvio *state, uintptr_t id) {
+    for (Sig *sig = state->sigs; sig; sig = sig->next) {
+        if (sig->id == id && !sig->closing) { sig_close(sig); return; }
+    }
+}
+
+/* One entry point for every op. kinds: 1 timer, 2 listen, 3 accept, 4 connect, 5 read, 6 write, 7 close, 8 signals, 9-13 files. A handle is a socket's serial, not a pointer.
    Returns 0 when the op was accepted (its completion comes through `record`), or a negative code. */
 int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a, uint64_t b,
     uint8_t *handle, uint8_t *buffer, size_t len) {
@@ -314,6 +515,22 @@ int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a,
     case 4: return op_connect(state, id, a, (uint8_t **)buffer);
     case 5: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_read(sock, id, buffer, len) : -9; }
     case 6: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_write(sock, id, buffer, len) : -9; }
+    case 8: return op_signals(state, id);
+    case FILE_OPEN: return work_submit(state, id, FILE_OPEN, (int)a, -1, 0, buffer, len, NULL);
+    case FILE_SIZE: {
+        struct stat info;
+        if (fstat((int)(uintptr_t)handle, &info) != 0) return uv_translate_sys_error(errno);
+        *(uint64_t *)buffer = (uint64_t)info.st_size;
+        record(state, id, 0);
+        return 0;
+    }
+    case FILE_READ: return work_submit(state, id, FILE_READ, 0, (int)(uintptr_t)handle, a, NULL, len, buffer);
+    case FILE_WRITE: return work_submit(state, id, FILE_WRITE, 0, (int)(uintptr_t)handle, a, buffer, len, NULL);
+    case FILE_CLOSE: {
+        int status = close((int)(uintptr_t)handle) == 0 ? 0 : uv_translate_sys_error(errno);
+        record(state, id, status);
+        return 0;
+    }
     case 7: { Sock *sock = sock_find(state, (uintptr_t)handle); if (!sock) return -9; sock_close(sock); record(state, id, 0); return 0; }
     default: return -22;
     }
@@ -323,6 +540,8 @@ int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a,
 void kable_uvio_cancel(uint8_t *raw, uintptr_t id) {
     Uvio *state = (Uvio *)raw;
     sock_cancel(state, id);
+    work_cancel(state, id);
+    sig_cancel(state, id);
     for (Timer *timer = state->timers; timer; timer = timer->next) {
         if (timer->id == id) {
             unlink_timer(timer);
@@ -356,6 +575,7 @@ static void ignore_close(uv_handle_t *handle) { (void)handle; }
 static void close_walked(uv_handle_t *handle, void *arg) {
     (void)arg;
     if (handle->type == UV_TCP) { sock_close(handle->data); return; }
+    if (handle->type == UV_SIGNAL) { sig_close(handle->data); return; }
     if (!uv_is_closing(handle)) uv_close(handle, handle->type == UV_TIMER ? timer_closed : ignore_close);
 }
 
