@@ -687,6 +687,8 @@ void kable_sim_file_put(uint8_t *raw, const uint8_t *path, size_t path_len, cons
 
 typedef struct {
     int reading;
+    int kind; /* 0 open, 1 read, 2 create, 3 write */
+    const uint8_t *bytes;
     char *path;
     size_t path_len;
     SimFile *file;
@@ -712,6 +714,7 @@ uint8_t *kable_sim_file_read_new(uint8_t *file, uint64_t offset, size_t limit) {
     FileRequest *request = calloc(1, sizeof *request);
     if (!request) abort();
     request->reading = 1;
+    request->kind = 1;
     request->file = (SimFile *)file;
     request->offset = offset;
     request->limit = limit;
@@ -728,20 +731,43 @@ int32_t kable_sim_file_start(uint8_t *raw, uint8_t *native, void (*ready)(uint8_
     Sim *sim = (Sim *)native;
     request->ready = ready;
     request->context = context;
-    if (request->reading) {
+    if (request->kind == 3) {
+        SimFile *file = request->file;
+        size_t end = (size_t)request->offset + request->limit;
+        if (end > file->len) {
+            uint8_t *grown = realloc(file->data, end ? end : 1);
+            if (!grown) abort();
+            memset(grown + file->len, 0, end - file->len);
+            file->data = grown;
+            file->len = end;
+        }
+        memcpy(file->data + request->offset, request->bytes, request->limit);
+        request->count = request->limit;
+    } else if (request->kind == 1) {
         SimFile *file = request->file;
         if (request->offset < file->len) {
             size_t remaining = file->len - (size_t)request->offset;
             request->count = remaining < request->limit ? remaining : request->limit;
         }
     } else {
-        request->status = -2; /* ENOENT */
+        SimFile *found = NULL;
         for (SimFile *file = sim->files; file; file = file->next) {
             if (file->path_len == request->path_len && !memcmp(file->path, request->path, file->path_len)) {
-                request->file = file;
-                request->status = 0;
+                found = file;
                 break;
             }
+        }
+        if (request->kind == 2) {
+            if (found) {
+                request->status = -17; /* EEXIST */
+            } else {
+                kable_sim_file_put(native, (const uint8_t *)request->path, request->path_len, (const uint8_t *)"", 0);
+                request->file = sim->files;
+            }
+        } else if (found) {
+            request->file = found;
+        } else {
+            request->status = -2; /* ENOENT */
         }
     }
     post(sim, finish_file, raw);
@@ -810,3 +836,23 @@ int32_t kable_sim_connect_collect(uint8_t *raw, uint8_t **socket) {
     free(request);
     return status;
 }
+
+uint8_t *kable_sim_file_create_new(const uint8_t *path, size_t path_len) {
+    FileRequest *request = (FileRequest *)kable_sim_file_open_new(path, path_len);
+    request->kind = 2;
+    return (uint8_t *)request;
+}
+
+/* The bytes must stay valid until the request is collected. */
+uint8_t *kable_sim_file_write_new(uint8_t *file, uint64_t offset, const uint8_t *bytes, size_t len) {
+    FileRequest *request = calloc(1, sizeof *request);
+    if (!request) abort();
+    request->kind = 3;
+    request->file = (SimFile *)file;
+    request->offset = offset;
+    request->bytes = bytes;
+    request->limit = len;
+    return (uint8_t *)request;
+}
+
+size_t kable_sim_file_write_count(uint8_t *raw) { return ((FileRequest *)raw)->count; }

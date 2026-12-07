@@ -1543,9 +1543,10 @@ def check_timer_engines(directory):
 
     result = subprocess.run(
         [str(build("tests/runtime-conformance", directory / "runtime-conformance"))],
-        capture_output=True, timeout=30,
+        capture_output=True, timeout=30, cwd=directory,
     )
     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    assert b"files uv=true sim=true" in result.stdout, result.stdout
     assert b"sim failed=0 elapsed=30000" in result.stdout, result.stdout
     assert b"sim http ok=true waited=2500" in result.stdout, result.stdout
     assert b"sim static ok=true" in result.stdout, result.stdout

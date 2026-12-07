@@ -3,7 +3,7 @@ use package::{event, lock, operation};
 use package::operation::OperationPlan!;
 use package::file_request::{
     FileRequest!, collect_chunk_count, collect_descriptor, collect_read, kable_file_chunk, kable_file_free, kable_file_new,
-    kable_file_start, kable_file_stop,
+    kable_file_start, kable_file_stop, kable_file_write_result,
     kable_file_write_chunk,
 };
 use std::heap::HeapAllocator;
@@ -168,6 +168,61 @@ fn finish_open(path: Buffer!, request: *u8, completion: Completion[()]) -> Compl
 forall C, 'k where Read[C -> 'k].
 fn create_file(&cx: C, path: Str['k]) -> FilePathPlan![OutputFile!] {
     unsafe file_path_plan(&cx, path, 0, CREATE_FILE, collect_output_file)
+}
+
+/// Plans creating a new file as one native operation, for a backend-neutral `FileWriter`.
+fn create_plan(path: Buffer!) -> OperationPlan![Buffer!, Completion[OutputFile!]] {
+    let mut exists 'k. (access, bytes, restore) = path.open();
+    let named = c_string(&access, bytes.as_str());
+    restore.restore(access).dispose();
+    OperationPlan!.{
+        state: named, prepare: prepare_create, start: kable_file_start, stop: kable_file_stop,
+        finish: finish_create, context: null(), id: Option::None,
+    }
+}
+
+fn prepare_create(&mut path: Buffer!) -> *u8 {
+    unsafe kable_file_new(unsafe &path.as_ptr(), &path.len(), 0, CREATE_FILE)
+}
+
+fn finish_create(path: Buffer!, request: *u8, completion: Completion[()]) -> Completion[OutputFile!] {
+    path.dispose();
+    if is_null(request) { return Completion::Failed.(Failure::InvalidResult); }
+    let outcome = completion.and_then(|unit| unsafe collect_output_file(request));
+    unsafe kable_file_free(request);
+    outcome
+}
+
+/// Plans a sequential write as one native operation.
+fn write_plan(file: OutputFile!, bytes: Buffer!)
+    -> OperationPlan![(OutputFile!, Buffer!), (OutputFile!, Buffer!, Completion[()])] {
+    OperationPlan!.{
+        state: (file, bytes), prepare: prepare_write_at, start: kable_file_start, stop: kable_file_stop,
+        finish: finish_write_at, context: null(), id: Option::None,
+    }
+}
+
+fn prepare_write_at(&mut state: (OutputFile!, Buffer!)) -> *u8 {
+    let mut ({ fd, position }, bytes) = state;
+    let request = unsafe kable_file_write_chunk(fd, position, unsafe &bytes.as_ptr(), &bytes.len());
+    state = (OutputFile!.{ fd, position }, bytes);
+    request
+}
+
+fn finish_write_at(state: (OutputFile!, Buffer!), request: *u8, completion: Completion[()])
+    -> (OutputFile!, Buffer!, Completion[()]) {
+    let ({ fd, position }, bytes) = state;
+    if is_null(request) {
+        return (OutputFile!.{ fd, position }, bytes, Completion::Failed.(Failure::InvalidResult));
+    }
+    let size = unsafe alloca[usize]();
+    let status = unsafe kable_file_write_result(request, size);
+    let count = unsafe *size;
+    unsafe kable_file_free(request);
+    let completion = completion.and_then(|unit| {
+        if status < 0 { Completion::Failed.(Failure::Operation.(status)) } else { Completion::Ready.(unit) }
+    });
+    (OutputFile!.{ fd, position: position + count as u64 }, bytes, completion)
 }
 
 impl OutputFile! {

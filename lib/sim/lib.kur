@@ -3,7 +3,7 @@
 //! and deterministic. It is the second implementation of `Reactor`, which keeps
 //! the runtime honest about what it assumes of libuv.
 use async::{FileErrorKind, OperationPlan!, Runner!};
-use fs::Files;
+use fs::{FileWriter, Files};
 use net::{Net, Signals};
 use reactor::{Reactor, Turn};
 use std::buffer::Buffer!;
@@ -29,6 +29,9 @@ extern "C" fn kable_sim_connect_new(port: u16) -> *u8;
 extern "C" fn kable_sim_connect_start(request: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
 extern "C" fn kable_sim_connect_stop(request: *u8) -> u8;
 extern "C" fn kable_sim_connect_collect(request: *u8, socket: *(*u8)) -> i32;
+extern "C" fn kable_sim_file_create_new(path: *u8, path_len: usize) -> *u8;
+extern "C" fn kable_sim_file_write_new(file: *u8, offset: u64, bytes: *u8, len: usize) -> *u8;
+extern "C" fn kable_sim_file_write_count(request: *u8) -> usize;
 extern "C" fn kable_sim_file_put(sim: *u8, path: *u8, path_len: usize, data: *u8, len: usize) -> ();
 extern "C" fn kable_sim_file_open_new(path: *u8, path_len: usize) -> *u8;
 extern "C" fn kable_sim_file_read_new(file: *u8, offset: u64, limit: usize) -> *u8;
@@ -430,5 +433,64 @@ instance Files[Sim -> SimFile!, SimChunks!] {
             Operation(code) => if code == -2 { FileErrorKind::NotFound } else { FileErrorKind::Other },
             _ => FileErrorKind::Other,
         }
+    }
+}
+
+/// A file made by `FileWriter::create`, open for sequential writes.
+struct SimWriter! { raw: *u8, position: u64 }
+
+fn prepare_create(&mut path: Buffer!) -> *u8 {
+    unsafe kable_sim_file_create_new(unsafe &path.as_ptr(), &path.len())
+}
+
+fn finish_create(path: Buffer!, request: *u8, completion: Completion[()]) -> Completion[SimWriter!] {
+    path.dispose();
+    let file = unsafe alloca[*u8]();
+    let length = unsafe alloca[u64]();
+    unsafe *file = null();
+    let status = unsafe kable_sim_file_open_collect(request, file, length);
+    completion.and_then(|unit| {
+        if status < 0 { Completion::Failed.(Failure::Operation.(status)) }
+        else { Completion::Ready.(SimWriter!.{ raw: unsafe *file, position: 0 }) }
+    })
+}
+
+fn prepare_write_at(&mut state: (SimWriter!, Buffer!)) -> *u8 {
+    let mut ({ raw, position }, bytes) = state;
+    let request = unsafe kable_sim_file_write_new(raw, position, unsafe &bytes.as_ptr(), &bytes.len());
+    state = (SimWriter!.{ raw, position }, bytes);
+    request
+}
+
+fn finish_write_at(state: (SimWriter!, Buffer!), request: *u8, completion: Completion[()])
+    -> (SimWriter!, Buffer!, Completion[()]) {
+    let ({ raw, position }, bytes) = state;
+    let count = unsafe kable_sim_file_write_count(request);
+    unsafe kable_sim_file_free(request);
+    (SimWriter!.{ raw, position: position + count as u64 }, bytes, completion)
+}
+
+instance FileWriter[Sim -> SimWriter!] {
+    fn create(path: Buffer!) -> OperationPlan![Buffer!, Completion[SimWriter!]] {
+        OperationPlan!.{
+            state: path, prepare: prepare_create, start: kable_sim_file_start,
+            stop: kable_sim_file_stop, finish: finish_create, context: null(), id: Option::None,
+        }
+    }
+    fn write(file: SimWriter!, bytes: Buffer!)
+        -> OperationPlan![(SimWriter!, Buffer!), (SimWriter!, Buffer!, Completion[()])] {
+        OperationPlan!.{
+            state: (file, bytes), prepare: prepare_write_at, start: kable_sim_file_start,
+            stop: kable_sim_file_stop, finish: finish_write_at, context: null(), id: Option::None,
+        }
+    }
+    fn position(&mut file: SimWriter!) -> u64 {
+        let mut { raw, position } = file;
+        file = SimWriter!.{ raw, position };
+        position
+    }
+    fn close_file(file: SimWriter!) -> Result[(), i32] {
+        let { raw, position } = file;
+        Result::Ok.(())
     }
 }

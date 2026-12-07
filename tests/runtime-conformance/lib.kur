@@ -8,13 +8,15 @@ use async::{Runner!, with_runner};
 use async::event::{Waiter!, open_event};
 use httpd::{Config, Response!, serve_until_terminated_with, static_files};
 use net::Net;
+use fs::{FileWriter, Files};
 use std::buffer::Buffer!;
 use std::process::trap;
 use std::thread::spawn;
 use std::ptr::offset;
 use reactor::Reactor;
-use sim::{Sim, SimListener!, SimSocket!};
-use task::{Completion, sleep};
+use sim::{Sim, SimChunks!, SimFile!, SimListener!, SimSocket!, SimWriter!};
+use async::{FileChunks!, OpenedFile!, OutputFile!};
+use task::{Completion, Discard, sleep};
 use uv::Uv;
 use socket::{Listener!, Socket!};
 
@@ -263,6 +265,36 @@ fn connect_scenario(&mut runner: Runner![R]) -> bool {
     echoed && served && refused
 }
 
+/// Creates a file, writes it in two parts, refuses to create it twice, and measures it by opening it.
+forall R, F, S, W where Reactor[R], Sized[R], Files[R -> F, S], FileWriter[R -> W], Discard[S].
+fn file_scenario(&mut runner: Runner![R], path: Str['static]) -> bool {
+    let mut file = match &mut runner.run(FileWriter[R -> W]::create(Buffer!::new().put(path))) {
+        Ready(file) => file,
+        _ => return false,
+    };
+    let (next, sent, first) = &mut runner.run(FileWriter[R -> W]::write(file, Buffer!::new().put("hello ")));
+    sent.dispose();
+    let (next, sent, second) = &mut runner.run(FileWriter[R -> W]::write(next, Buffer!::new().put("world")));
+    sent.dispose();
+    let mut next = next;
+    let position = FileWriter[R -> W]::position(&mut next);
+    let closed = FileWriter[R -> W]::close_file(next);
+    let first_ok = match first { Ready => true, _ => false };
+    let second_ok = match second { Ready => true, _ => false };
+    let wrote = first_ok && second_ok && position == 11 && closed.is_ok();
+    let again = match &mut runner.run(FileWriter[R -> W]::create(Buffer!::new().put(path))) {
+        Ready(extra) => { FileWriter[R -> W]::close_file(extra); false },
+        _ => true,
+    };
+    let mut opened = match &mut runner.run(Files[R -> F, S]::open(Buffer!::new().put(path))) {
+        Ready(file) => file,
+        _ => return false,
+    };
+    let length = Files[R -> F, S]::length(&mut opened);
+    Discard[S]::discard(Files[R -> F, S]::chunks(opened, 0, 0));
+    wrote && again && length == 11
+}
+
 /// An application task that waits for three raises of an event, then for a timer.
 forall R where Reactor[R], Sized[R].
 fn app_task(&mut runner: Runner![R], waiter: Waiter!, then_ms: u64) -> u32 {
@@ -363,7 +395,16 @@ fn main() -> i32 {
         root.collect(&mut runner)
     });
     f"connect uv={connect_uv} sim={connect_sim}\n".write(stdout()).dispose();
+    let file_uv = with_runner(Uv::new(), |&mut runner| {
+        let root = &mut runner.spawn(|&mut lane| file_scenario[Uv, OpenedFile!, FileChunks!, OutputFile!](&mut lane, "conformance-write.tmp"));
+        root.collect(&mut runner)
+    });
+    let file_sim = with_runner(Sim::new(), |&mut runner| {
+        let root = &mut runner.spawn(|&mut lane| file_scenario[Sim, SimFile!, SimChunks!, SimWriter!](&mut lane, "conformance-write.tmp"));
+        root.collect(&mut runner)
+    });
+    f"files uv={file_uv} sim={file_sim}\n".write(stdout()).dispose();
     let files = static_scenario();
     f"sim static ok={files}\n".write(stdout()).dispose();
-    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && threaded && hosted && served && waited == 2500 && files && connect_uv && connect_sim { 0i32 } else { 1i32 }
+    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && threaded && hosted && served && waited == 2500 && files && file_uv && file_sim && connect_uv && connect_sim { 0i32 } else { 1i32 }
 }

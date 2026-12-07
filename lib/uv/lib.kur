@@ -1,6 +1,7 @@
 //! The libuv backend. `Uv` is the handle a runner is built on.
-use async::{FileChunks!, FileErrorKind, OpenedFile!, OperationPlan!, Scope!, file_error_kind, open_beneath_plan, with_runner};
-use fs::Files;
+use async::{OutputFile!, create_plan, write_plan, FileChunks!, FileErrorKind, OpenedFile!, OperationPlan!, Scope!, file_error_kind, open_beneath_plan, with_runner};
+use fs::{FileWriter, Files};
+use std::option::Result;
 use std::buffer::Buffer!;
 use task::{Completion, Failure};
 use reactor::{Reactor, Turn};
@@ -95,4 +96,14 @@ instance Files[Uv -> OpenedFile!, FileChunks!] {
     fn length(&mut file: OpenedFile!) -> u64 { &mut file.len() }
     fn chunks(file: OpenedFile!, offset: u64, length: u64) -> FileChunks! { file.chunks(offset, length) }
     fn error_kind(failure: Failure) -> FileErrorKind { file_error_kind(failure) }
+}
+
+instance FileWriter[Uv -> OutputFile!] {
+    fn create(path: Buffer!) -> OperationPlan![Buffer!, Completion[OutputFile!]] { create_plan(path) }
+    fn write(file: OutputFile!, bytes: Buffer!)
+        -> OperationPlan![(OutputFile!, Buffer!), (OutputFile!, Buffer!, Completion[()])] {
+        write_plan(file, bytes)
+    }
+    fn position(&mut file: OutputFile!) -> u64 { &mut file.position() }
+    fn close_file(file: OutputFile!) -> Result[(), i32] { file.close() }
 }

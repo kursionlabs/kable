@@ -5,6 +5,7 @@
 //! a file server is written once and runs on libuv or on the simulator.
 use async::{FileErrorKind, OperationPlan!};
 use std::buffer::Buffer!;
+use std::option::Result;
 use task::{Completion, Failure};
 
 forall Self -> F, S.
@@ -17,4 +18,19 @@ trait Files {
     fn chunks(file: F, offset: u64, length: u64) -> S;
     /// Classifies a failure of `open` or of a chunk read.
     fn error_kind(failure: Failure) -> FileErrorKind;
+}
+
+/// Writing new files as a capability of a backend. `W` is an open file that
+/// accepts sequential writes.
+forall Self -> W.
+trait FileWriter {
+    /// Plans creating a new regular file. An existing destination is an error.
+    fn create(path: Buffer!) -> OperationPlan![Buffer!, Completion[W]];
+    /// Plans appending the buffer at the file's position. The position advances by
+    /// the bytes written, partial writes included. A write cannot be taken back,
+    /// so cancelling one may leave it partly applied.
+    fn write(file: W, bytes: Buffer!) -> OperationPlan![(W, Buffer!), (W, Buffer!, Completion[()])];
+    /// The offset the next write starts at.
+    fn position(&mut file: W) -> u64;
+    fn close_file(file: W) -> Result[(), i32];
 }
