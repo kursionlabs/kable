@@ -14,6 +14,8 @@ trait Files {
     /// takes the path, and a failure keeps the backend's raw code.
     fn open(path: Buffer!) -> OperationPlan![Buffer!, Completion[F]];
     fn length(&mut file: F) -> u64;
+    /// Releases a file that will not be read. `chunks` takes the file over instead.
+    fn close_open(file: F) -> ();
     /// Owns the file and reads up to length bytes starting at offset.
     fn chunks(file: F, offset: u64, length: u64) -> S;
     /// Classifies a failure of `open` or of a chunk read.
@@ -24,7 +26,8 @@ trait Files {
 /// accepts sequential writes.
 forall Self -> W.
 trait FileWriter {
-    /// Plans creating a new regular file. An existing destination is an error.
+    /// Plans creating a new regular file beneath the working directory, like `Files::open`: a path
+    /// that leaves it, or passes through a symbolic link, fails on libuv. An existing destination is an error.
     fn create(path: Buffer!) -> OperationPlan![Buffer!, Completion[W]];
     /// Plans appending the buffer at the file's position. The position advances by
     /// the bytes written, partial writes included. A write cannot be taken back,

@@ -108,6 +108,7 @@ const READ_BENEATH: u8 = 1;
 const OPEN_BENEATH: u8 = 2;
 const OPEN_FILE: u8 = 3;
 const CREATE_FILE: u8 = 4;
+const CREATE_BENEATH: u8 = 5;
 const FILE_CHUNK: u64 = 64 * 1024;
 
 forall C, 'k, Item where Read[C -> 'k].
@@ -184,7 +185,7 @@ fn create_plan(path: Buffer!) -> OperationPlan![Buffer!, Completion[OutputFile!]
 }
 
 fn prepare_create(&mut path: Buffer!) -> *u8 {
-    unsafe kable_file_new(unsafe &path.as_ptr(), &path.len(), 0, CREATE_FILE)
+    unsafe kable_file_new(unsafe &path.as_ptr(), &path.len(), 0, CREATE_BENEATH)
 }
 
 fn finish_create(path: Buffer!, request: *u8, completion: Completion[()]) -> Completion[OutputFile!] {

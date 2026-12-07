@@ -94,6 +94,7 @@ fn run_with_deadline(task: Task, duration: Duration) -> Output {
 instance Files[Uv -> OpenedFile!, FileChunks!] {
     fn open(path: Buffer!) -> OperationPlan![Buffer!, Completion[OpenedFile!]] { open_beneath_plan(path) }
     fn length(&mut file: OpenedFile!) -> u64 { &mut file.len() }
+    fn close_open(file: OpenedFile!) -> () { file.close() }
     fn chunks(file: OpenedFile!, offset: u64, length: u64) -> FileChunks! { file.chunks(offset, length) }
     fn error_kind(failure: Failure) -> FileErrorKind { file_error_kind(failure) }
 }

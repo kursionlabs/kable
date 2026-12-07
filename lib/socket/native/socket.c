@@ -36,6 +36,8 @@ typedef struct Accept {
     void (*ready)(uint8_t *);
     uint8_t *context;
     uv_timer_t defer;
+    int defer_open;  /* the timer is registered on the loop until its close callback runs */
+    int orphaned;    /* collected while the timer was still closing: its close callback frees us */
     int cancelled;
     int status;
 } Accept;
@@ -254,13 +256,14 @@ void kable_socket_collect_drain(uint8_t *raw) { free(raw); }
 
 static void finish_accept(Accept *accept) {
     Endpoint *listener = accept->listener;
-    listener->pending = 0;
     listener->waiting = NULL;
     uv_unref((uv_handle_t *)&listener->handle);
+    /* A cancelled accept leaves the queued connection queued for the next one. */
     if (accept->cancelled) {
         accept->status = UV_ECANCELED;
         return;
     }
+    listener->pending = 0;
     int32_t error = 0;
     Endpoint *socket = new_endpoint(listener->handle.loop, &error);
     if (!socket) { accept->status = error; return; }
@@ -314,10 +317,16 @@ uint8_t *kable_accept_new(uint8_t *raw) {
     return (uint8_t *)accept;
 }
 
+static void defer_closed(uv_handle_t *handle) {
+    Accept *accept = handle->data;
+    accept->defer_open = 0;
+    if (accept->orphaned) free(accept);
+}
+
 static void deferred_accept(uv_timer_t *timer) {
     Accept *accept = timer->data;
     finish_accept(accept);
-    uv_close((uv_handle_t *)timer, (uv_close_cb)NULL);
+    uv_close((uv_handle_t *)timer, defer_closed);
     accept->ready(accept->context);
 }
 
@@ -338,8 +347,15 @@ int32_t kable_accept_start(uint8_t *raw, uint8_t *loop, void (*ready)(uint8_t *)
     int status = uv_timer_init((uv_loop_t *)loop, &accept->defer);
     if (status < 0) { uv_unref((uv_handle_t *)&listener->handle); return status; }
     accept->defer.data = accept;
+    accept->defer_open = 1;
     listener->waiting = accept;
-    return uv_timer_start(&accept->defer, deferred_accept, 0, 0);
+    status = uv_timer_start(&accept->defer, deferred_accept, 0, 0);
+    if (status < 0) {
+        listener->waiting = NULL;
+        uv_unref((uv_handle_t *)&listener->handle);
+        uv_close((uv_handle_t *)&accept->defer, defer_closed);
+    }
+    return status;
 }
 
 uint8_t kable_accept_stop(uint8_t *raw) {
@@ -361,7 +377,8 @@ int32_t kable_accept_collect(uint8_t *raw, uint8_t **socket) {
     if (!accept) return UV_ENOMEM;
     int status = accept->status;
     *socket = (uint8_t *)accept->accepted;
-    free(accept);
+    /* The deferral timer's handle lives in the request, so it outlives collection until it closes. */
+    if (accept->defer_open) accept->orphaned = 1; else free(accept);
     return status;
 }
 
@@ -448,13 +465,17 @@ typedef struct {
     uint8_t *context;
     int closing;
     int open_handles;
+    int failed;   /* start failed: the handles are closing and nothing waits for ready */
+    int orphaned; /* freed while they were closing: the last close frees it */
 } Termination;
 
 uint8_t *kable_termination_new(void) { return calloc(1, sizeof(Termination)); }
 
 static void termination_closed(uv_handle_t *handle) {
     Termination *wait = handle->data;
-    if (--wait->open_handles == 0) wait->ready(wait->context);
+    if (--wait->open_handles != 0) return;
+    if (!wait->failed) wait->ready(wait->context);
+    else if (wait->orphaned) free(wait);
 }
 
 /* Retires once both handles have closed, so the callback still runs. */
@@ -488,9 +509,10 @@ int32_t kable_termination_start(uint8_t *raw, uint8_t *loop, void (*ready)(uint8
     }
     if (status < 0) {
         /* Nothing will call ready for a failed start; close what opened and report. */
-        uv_close((uv_handle_t *)&wait->interrupt, NULL);
-        if (wait->open_handles == 2) uv_close((uv_handle_t *)&wait->terminate, NULL);
+        wait->failed = 1;
         wait->closing = 1;
+        uv_close((uv_handle_t *)&wait->interrupt, termination_closed);
+        if (wait->open_handles == 2) uv_close((uv_handle_t *)&wait->terminate, termination_closed);
     }
     return status;
 }
@@ -500,4 +522,8 @@ uint8_t kable_termination_stop(uint8_t *raw) {
     return 1;
 }
 
-void kable_termination_free(uint8_t *raw) { free(raw); }
+void kable_termination_free(uint8_t *raw) {
+    Termination *wait = (Termination *)raw;
+    if (wait && wait->failed && wait->open_handles > 0) { wait->orphaned = 1; return; }
+    free(raw);
+}

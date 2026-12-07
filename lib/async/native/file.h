@@ -4,7 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-enum KableFileMode { KABLE_READ_FILE, KABLE_READ_BENEATH, KABLE_OPEN_BENEATH, KABLE_OPEN_FILE, KABLE_CREATE_FILE };
+enum KableFileMode { KABLE_READ_FILE, KABLE_READ_BENEATH, KABLE_OPEN_BENEATH, KABLE_OPEN_FILE, KABLE_CREATE_FILE,
+    KABLE_CREATE_BENEATH };
 /* The path remains borrowed until the request is freed. Its length includes the final NUL. */
 uint8_t *kable_file_new(const uint8_t *path, size_t len, size_t limit, uint8_t mode);
 /* The read destination remains borrowed until the worker retires. */

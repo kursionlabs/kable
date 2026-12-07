@@ -431,6 +431,9 @@ instance Files[Sim -> SimFile!, SimChunks!] {
         file = SimFile!.{ raw, length };
         length
     }
+    fn close_open(file: SimFile!) -> () {
+        let { raw, length } = file;
+    }
     fn chunks(file: SimFile!, offset: u64, length: u64) -> SimChunks! {
         SimChunks!.{ file, offset, remaining: length }
     }

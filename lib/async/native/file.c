@@ -15,7 +15,7 @@
 #include <sys/syscall.h>
 #endif
 
-enum { READ_CHUNK = KABLE_CREATE_FILE + 1, WRITE_CHUNK };
+enum { READ_CHUNK = KABLE_CREATE_BENEATH + 1, WRITE_CHUNK };
 enum { READ_BATCH = 16384 };
 
 typedef struct {
@@ -52,7 +52,7 @@ static KableFile *new_file(size_t limit, uint8_t mode) {
 uint8_t *kable_file_new(const uint8_t *path, size_t len, size_t limit, uint8_t mode) {
     KableFile *file = new_file(limit, mode);
     if (!file) return NULL;
-    if (mode > KABLE_CREATE_FILE || !len || path[len - 1] != 0 || memchr(path, 0, len - 1)) {
+    if (mode > KABLE_CREATE_BENEATH || !len || path[len - 1] != 0 || memchr(path, 0, len - 1)) {
         file->status = UV_EINVAL;
     } else {
         file->path = (const char *)path;
@@ -132,6 +132,10 @@ static int open_file(KableFile *file) {
         .flags = flags,
         .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS,
     };
+    if (file->mode == KABLE_CREATE_BENEATH) {
+        how.flags = O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL;
+        how.mode = 0666;
+    }
     return (int)syscall(SYS_openat2, AT_FDCWD, file->path, &how, sizeof how);
 #else
     errno = ENOSYS;
@@ -174,7 +178,8 @@ static int write_chunk(KableFile *file) {
 }
 
 static int retains_descriptor(KableFile *file) {
-    return file->mode == KABLE_OPEN_BENEATH || file->mode == KABLE_OPEN_FILE || file->mode == KABLE_CREATE_FILE;
+    return file->mode == KABLE_OPEN_BENEATH || file->mode == KABLE_OPEN_FILE || file->mode == KABLE_CREATE_FILE
+        || file->mode == KABLE_CREATE_BENEATH;
 }
 
 static void file_work(uv_work_t *request) {
@@ -223,6 +228,7 @@ static void file_done(uv_work_t *request, int status) {
 
 int32_t kable_file_start(uint8_t *raw, uint8_t *loop, void (*done)(uint8_t *), uint8_t *context) {
     KableFile *file = (KableFile *)raw;
+    if (!file) return UV_ENOMEM;
     file->done = done;
     file->context = context;
     /* Marks the request as in flight until after-work runs. */
@@ -234,6 +240,7 @@ int32_t kable_file_start(uint8_t *raw, uint8_t *loop, void (*done)(uint8_t *), u
 
 uint8_t kable_file_stop(uint8_t *raw) {
     KableFile *file = (KableFile *)raw;
+    if (!file) return 0;
     atomic_store_explicit(&file->cancelled, 1, memory_order_relaxed);
     uv_cancel((uv_req_t *)&file->request);
     /* The after-work callback retires both queued and running requests. */

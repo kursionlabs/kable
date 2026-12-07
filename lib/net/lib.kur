@@ -26,7 +26,8 @@ trait Net {
     fn accept(listener: L) -> OperationPlan![L, (L, Completion[So])];
     /// Plans one read. End of stream hands the socket back with its write side usable.
     fn read(socket: So) -> OperationPlan![So, (So, StreamOutcome[Buffer!])];
-    /// Returns the socket and buffer after the write joins. The write may be partial.
+    /// Returns the socket and buffer after the write joins. The write may be partial. A write that
+    /// was cancelled hands back a socket that is already closed; give it to `close_socket` all the same.
     fn write(socket: So, bytes: Buffer!)
         -> OperationPlan![(So, Buffer!), (So, Buffer!, Completion[()])];
     /// Plans a lingering close: end the write side, then discard what the peer
