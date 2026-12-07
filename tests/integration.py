@@ -1460,6 +1460,70 @@ path="{ROOT / 'lib/task'}"
     return build(str(virtual_package), directory / f"virtual-{name}")
 
 
+RUNTIME_REJECTED = {
+    # name: (body of a closure over `rt` and `scope`, message the compiler must give)
+    "forged-job": (
+        "let job = &mut scope.spawn_plan(&mut rt, sleep(1u64)); let { marker, op, task, out } = job;",
+        "is not exposed here",
+    ),
+    "kernel-set-current": (
+        "&mut rt.set_current(Option::Some.(0usize));",
+        "calling an unsafe function needs unsafe",
+    ),
+    "kernel-add-task": (
+        "let n = &mut rt.task_count(); &mut rt.finish_task(n);",
+        "calling an unsafe function needs unsafe",
+    ),
+    "forged-flight": (
+        "let f = Flight!.{ raw: 1usize };",
+        "is not exposed here",
+    ),
+}
+
+
+def check_runtime_boundary_rejected(directory):
+    """Safe code outside the runtime must not reach its kernel or forge its capabilities."""
+    for name, (body, message) in RUNTIME_REJECTED.items():
+        package = directory / f"runtime-reject-{name}"
+        package.mkdir()
+        (package / "kur.toml").write_text(f"""
+[package]
+name="runtime_reject"
+source_root="."
+kind="executable"
+entry="main"
+
+[dependencies.std]
+path="{(ROOT / '../kursal/lib/std').resolve()}"
+
+[dependencies.runtime]
+path="{ROOT / 'lib/runtime'}"
+
+[dependencies.simtime]
+path="{ROOT / 'lib/simtime'}"
+""")
+        (package / "lib.kur").write_text(f"""
+use std::option::Option;
+use runtime::{{with_runner, open_scope, sleep, Flight!}};
+use simtime::Virtual!;
+
+fn main() -> i32 {{
+    with_runner(Virtual!::new(), |&mut rt| -> i32 {{
+        let exists 's. scope = open_scope();
+        let mut scope = scope;
+        {body}
+        scope.close();
+        0
+    }})
+}}
+""")
+        result = subprocess.run(
+            [KURSAL, "build", str(package), "-o", str(directory / f"reject-{name}")],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        assert result.returncode != 0 and message in result.stderr, (name, result)
+
+
 def check_virtual_file_rejected(directory):
     package = directory / "virtual-file-source"
     package.mkdir()
@@ -1527,6 +1591,7 @@ def check_timer_engines(directory):
     symbols = subprocess.run(["nm", str(plan_only)], capture_output=True, text=True).stdout
     assert "kable_ctx" not in symbols, "a stackless-only program linked the fiber shim"
     check(build("tests/uvio", directory / "uvio"))
+    check_runtime_boundary_rejected(directory)
     check_virtual_file_rejected(directory)
     print("Kable task driver contract checks passed")
 

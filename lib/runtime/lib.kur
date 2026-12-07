@@ -70,7 +70,7 @@ trait Backend {
 }
 
 /// The backend, erased: the runtime holds a box and these.
-exposed struct VTable {
+struct VTable {
     submit: unsafe fn(*u8, usize, Op) -> i32,
     cancel: unsafe fn(*u8, usize) -> (),
     poll: unsafe fn(*u8, *Completion) -> bool,
@@ -113,24 +113,24 @@ fn vtable() -> VTable {
 /// One submitted op. An op id is its index in the low 32 bits and its generation
 /// above them. Releasing an op bumps the generation, so a late completion for
 /// an earlier user of the index is dropped.
-exposed struct OpSlot { gen: u32, live: bool, done: bool, status: i32, waiter: Option[usize] }
+struct OpSlot { gen: u32, live: bool, done: bool, status: i32, waiter: Option[usize] }
 
 /// One task. `step(boxed, rt)` runs it until it waits and says whether it has finished; a plan
 /// task is polled, a fiber task is resumed (see the `fiber` package). `park` is what a `run`
 /// inside the task does to wait, `drop` frees what `boxed` holds once the job is collected, and
 /// `job` is the op the task's end completes. The runtime sets `current` to the task's index
 /// around every `step`.
-exposed struct TaskRec {
+struct TaskRec {
     boxed: *u8,
     step: unsafe fn(*u8, &mut _: Runner!) -> bool,
     park: unsafe fn(*u8, &mut _: Runner!) -> (),
     drop: unsafe fn(*u8) -> (),
     done: bool,
-    job: usize,
+    job: OpId,
 }
 
 forall 'k.
-exposed struct Core! {
+struct Core! {
     dom: Domain!['k],
     ops: ArenaVec[OpSlot, 'k],
     free: ArenaVec[usize, 'k],
@@ -145,7 +145,23 @@ exposed struct Core! {
     ext_drop: unsafe fn(*u8) -> (),
 }
 
-exposed struct Runner! { core: exists 'k. Core!['k] }
+struct Runner! { core: exists 'k. Core!['k] }
+
+/// The observe-only name of an op: `op_done`, `op_status` and `watch` take it. Any id is
+/// harmless to observe (a stale one reads as done), so it is Copy and plans keep it freely.
+struct OpId { raw: usize }
+
+/// An op in flight, owned. Minted by `submit_timer` (and a service's own submit); `cancel`
+/// borrows it and `release` consumes it, so only the owner can cancel or free an op. There is
+/// no `Dispose`: a plan that holds one must release it in `collect`.
+struct Flight! { raw: usize }
+
+impl Flight! {
+    /// No op at all: what a plan holds before it is staged. Releasing it does nothing.
+    fn empty() -> Flight! { Flight!.{ raw: 0usize } }
+}
+
+fn flight_id(&f: Flight!) -> OpId { OpId.{ raw: f.raw } }
 
 unsafe fn no_drop(raw: *u8) -> () {}
 unsafe fn no_park(raw: *u8, &mut rt: Runner!) -> () { trap() }
@@ -295,39 +311,46 @@ fn core_watch(&mut c: Core!['k], id: usize, task: usize) {
 // Each method opens the brand, works on `&mut Core!['k]`, and repacks.
 
 impl Runner! {
-    /// Starts `op` on the backend and returns its id.
-    fn submit(&mut self, op: Op) -> usize {
+    /// Starts a timer that completes after `ms` milliseconds.
+    fn submit_timer(&mut self, ms: u64) -> Flight! { unsafe &mut self.submit(timer_op(ms)) }
+
+    /// Starts `op` on the backend. Contract: the pointers in `op` stay valid and unaliased until
+    /// its completion has been taken or its cancel acknowledged; a service that passes buffers
+    /// owns them until `collect`.
+    unsafe fn submit(&mut self, op: Op) -> Flight! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
         let id = core_submit(&mut c, op);
         self = Runner!.{ core: pack 'k. c };
-        id
+        Flight!.{ raw: id }
     }
 
-    /// An op that nothing external completes: `complete` ends it. Job ends use these.
-    fn new_op(&mut self) -> usize {
+    /// An op that nothing external completes; the runtime's own `complete` ends it. Job ends use these.
+    fn new_flight(&mut self) -> Flight! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
         let id = core_new_op(&mut c);
         self = Runner!.{ core: pack 'k. c };
-        id
+        Flight!.{ raw: id }
     }
 
-    fn release(&mut self, id: usize) {
+    /// Frees the op's slot for reuse. Its backend work must already be cancelled or finished.
+    fn release(&mut self, op: Flight!) {
+        let { raw } = op;
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        core_release(&mut c, id);
+        core_release(&mut c, raw);
         self = Runner!.{ core: pack 'k. c };
     }
 
-    fn op_done(&mut self, id: usize) -> bool {
+    fn op_done(&mut self, id: OpId) -> bool {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let done = match core_valid(&mut c, id) {
+        let done = match core_valid(&mut c, id.raw) {
             Some(index) => c.ops.at(&c.dom, index).done,
             None => true,
         };
@@ -335,11 +358,11 @@ impl Runner! {
         done
     }
 
-    fn op_status(&mut self, id: usize) -> i32 {
+    fn op_status(&mut self, id: OpId) -> i32 {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let status = match core_valid(&mut c, id) {
+        let status = match core_valid(&mut c, id.raw) {
             Some(index) => c.ops.at(&c.dom, index).status,
             None => -1i32,
         };
@@ -347,29 +370,30 @@ impl Runner! {
         status
     }
 
-    fn cancel(&mut self, id: usize) {
+    fn cancel(&mut self, &op: Flight!) {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        core_cancel(&mut c, id);
+        core_cancel(&mut c, op.raw);
         self = Runner!.{ core: pack 'k. c };
     }
 
-    /// Ends an op made by `new_op`.
-    fn complete(&mut self, id: usize) {
+    /// Ends an op made by `new_flight`. Kernel: only the runtime ends job ops.
+    unsafe fn complete(&mut self, id: OpId) {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        core_apply(&mut c, id, 0i32);
+        core_apply(&mut c, id.raw, 0i32);
         self = Runner!.{ core: pack 'k. c };
     }
 
-    /// The task to resume when `id` completes.
-    fn watch(&mut self, id: usize, task: usize) {
+    /// The task to resume when `id` completes. A wrong task index only costs a spurious
+    /// wake-up, which every waiter tolerates; an index past the table traps in the loop.
+    fn watch(&mut self, id: OpId, task: usize) {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        core_watch(&mut c, id, task);
+        core_watch(&mut c, id.raw, task);
         self = Runner!.{ core: pack 'k. c };
     }
 
@@ -390,8 +414,9 @@ impl Runner! {
         n
     }
 
-    /// Adds a task and queues it for its first run.
-    fn add_task(&mut self, task: TaskRec) -> usize {
+    /// Kernel. Adds a task and queues it for its first run. Contract: `task.boxed` is what
+    /// `task.step`, `task.park` and `task.drop` expect.
+    unsafe fn add_task(&mut self, task: TaskRec) -> usize {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
@@ -410,14 +435,21 @@ impl Runner! {
         task
     }
 
-    /// Marks a task finished and completes its job op.
-    fn finish_task(&mut self, index: usize) {
-        let t = match &mut self.task(index) { Some(t) => t, None => trap() };
-        &mut self.put_task(index, TaskRec.{ boxed: t.boxed, step: t.step, park: t.park, drop: t.drop, done: true, job: t.job });
-        &mut self.complete(t.job);
+    /// Whether task `index` has finished (true for an index that is not a task).
+    fn task_done(&mut self, index: usize) -> bool {
+        match &mut self.task(index) { Some(t) => t.done, None => true }
     }
 
-    fn put_task(&mut self, index: usize, task: TaskRec) {
+    /// Kernel. Marks a task finished and completes its job op, once.
+    unsafe fn finish_task(&mut self, index: usize) {
+        let t = match &mut self.task(index) { Some(t) => t, None => trap() };
+        if t.done { return; }
+        unsafe &mut self.put_task(index, TaskRec.{ boxed: t.boxed, step: t.step, park: t.park, drop: t.drop, done: true, job: t.job });
+        unsafe &mut self.complete(t.job);
+    }
+
+    /// Kernel. Replaces task `index`. Contract as `add_task`.
+    unsafe fn put_task(&mut self, index: usize, task: TaskRec) {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
@@ -425,7 +457,8 @@ impl Runner! {
         self = Runner!.{ core: pack 'k. c };
     }
 
-    fn set_current(&mut self, current: Option[usize]) {
+    /// Kernel. Only the loop sets this, around one `step`.
+    unsafe fn set_current(&mut self, current: Option[usize]) {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
@@ -433,6 +466,7 @@ impl Runner! {
         self = Runner!.{ core: pack 'k. c };
     }
 
+    /// The task whose `step` is running, if any.
     fn current(&mut self) -> Option[usize] {
         let mut { core } = self;
         let exists 'k. c = core;
@@ -470,7 +504,7 @@ impl Runner! {
         task
     }
 
-    /// The state a task model keeps with the runner (null until one sets it).
+    /// The state the task model keeps with the runner (null until one sets it). One model owns it.
     fn ext(&mut self) -> *u8 {
         let mut { core } = self;
         let exists 'k. c = core;
@@ -479,8 +513,10 @@ impl Runner! {
         ext
     }
 
-    /// Sets that state and what frees it at close. Only once.
-    fn set_ext(&mut self, ext: *u8, ext_drop: unsafe fn(*u8) -> ()) {
+    /// Kernel. Gives the runner's one `ext` slot to a task model, with what frees it at close.
+    /// Contract: the caller is the only model that reads `ext` as its own type, `ext_drop`
+    /// frees `ext`, and the slot is empty (checked).
+    unsafe fn set_ext(&mut self, ext: *u8, ext_drop: unsafe fn(*u8) -> ()) {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
@@ -490,8 +526,6 @@ impl Runner! {
         self = Runner!.{ core: pack 'k. c };
     }
 }
-
-// ================================================================= plans ==}
 
 // ================================================================= plans ==
 
@@ -530,40 +564,42 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
 // A service adds a leaf with nothing but `Runner!`'s op calls: no driver
 // change. `Sleep!` and `JobDone!` are two such leaves.
 
-exposed struct Sleep! { ms: u64, op: usize }
+struct Sleep! { ms: u64, op: Flight! }
 
-fn sleep(ms: u64) -> Sleep! { Sleep!.{ ms, op: 0usize } }
+fn sleep(ms: u64) -> Sleep! { Sleep!.{ ms, op: Flight!::empty() } }
 
 instance Plan[Sleep! -> i32] {
     fn stage(&mut task: Sleep!, &mut rt: Runner!) {
         let mut { ms, op } = task;
-        let op = &mut rt.submit(timer_op(ms));
+        &mut rt.release(op);
+        let op = &mut rt.submit_timer(ms);
         task = Sleep!.{ ms, op };
     }
-    fn watch(&mut task: Sleep!, &mut rt: Runner!, who: usize) { &mut rt.watch(task.op, who) }
-    fn ready(&mut task: Sleep!, &mut rt: Runner!) -> bool { &mut rt.op_done(task.op) }
-    fn cancel(&mut task: Sleep!, &mut rt: Runner!) { &mut rt.cancel(task.op) }
+    fn watch(&mut task: Sleep!, &mut rt: Runner!, who: usize) { &mut rt.watch(flight_id(&task.op), who) }
+    fn ready(&mut task: Sleep!, &mut rt: Runner!) -> bool { &mut rt.op_done(flight_id(&task.op)) }
+    fn cancel(&mut task: Sleep!, &mut rt: Runner!) { &mut rt.cancel(&task.op) }
     fn collect(task: Sleep!, &mut rt: Runner!) -> i32 {
         let { ms, op } = task;
-        let status = &mut rt.op_status(op);
+        let status = &mut rt.op_status(flight_id(&op));
         &mut rt.release(op);
         status
     }
 }
 
-/// Waits for a job's end, which is an op like any other.
-exposed struct JobDone! { op: usize }
+/// Waits for a job's end, which is an op like any other. It only observes: the `Job!` owns the op.
+struct JobDone! { id: OpId }
+
+forall Out, 's.
+fn job_done(&job: Job![Out, 's]) -> JobDone! { JobDone!.{ id: flight_id(&job.op) } }
 
 instance Plan[JobDone! -> i32] {
     fn stage(&mut task: JobDone!, &mut rt: Runner!) {}
-    fn watch(&mut task: JobDone!, &mut rt: Runner!, who: usize) { &mut rt.watch(task.op, who) }
-    fn ready(&mut task: JobDone!, &mut rt: Runner!) -> bool { &mut rt.op_done(task.op) }
+    fn watch(&mut task: JobDone!, &mut rt: Runner!, who: usize) { &mut rt.watch(task.id, who) }
+    fn ready(&mut task: JobDone!, &mut rt: Runner!) -> bool { &mut rt.op_done(task.id) }
     fn cancel(&mut task: JobDone!, &mut rt: Runner!) {}
     fn collect(task: JobDone!, &mut rt: Runner!) -> i32 {
-        let { op } = task;
-        let status = &mut rt.op_status(op);
-        &mut rt.release(op);
-        status
+        let { id } = task;
+        &mut rt.op_status(id)
     }
 }
 
@@ -572,7 +608,7 @@ instance Plan[JobDone! -> i32] {
 /// The first of two plans to finish; the other is cancelled. Gives both
 /// outputs and which won (1 or 2). Holds its children by value, nothing more.
 forall A, B.
-exposed struct Select! { first: A, second: B }
+struct Select! { first: A, second: B }
 
 forall A, B.
 fn select(first: A, second: B) -> Select![A, B] { Select!.{ first, second } }
@@ -647,11 +683,12 @@ fn run_task(&mut rt: Runner!, index: usize) {
             if t.done { return; }
             let step = t.step;
             let outer = &mut rt.current();
-            &mut rt.set_current(Option::Some.(index));
+            unsafe &mut rt.set_current(Option::Some.(index));
             // `step`'s obligation: `boxed` is what the task's spawner made for it.
             let finished = unsafe step(t.boxed, &mut rt);
-            &mut rt.set_current(outer);
-            if finished { &mut rt.finish_task(index); }
+            unsafe &mut rt.set_current(outer);
+            // The one place a task ends, for every model.
+            if finished { unsafe &mut rt.finish_task(index); }
         },
     }
 }
@@ -672,28 +709,34 @@ fn park_task(&mut rt: Runner!, index: usize) {
 
 /// Where a finished job leaves its value for `collect`.
 forall Out.
-exposed struct JobResult { value: Option[Out] }
+struct JobResult { value: Option[Out] }
 
 /// A task's place, reserved before the task exists: the op its end completes, its index, and
 /// its result box. A task model builds what it needs from these, then `install`s it.
 forall Out.
-exposed struct Ticket { job: usize, index: usize, out: *JobResult[Out] }
+struct Ticket! { job: Flight!, index: usize, out: *JobResult[Out] }
 
 forall Out.
-fn reserve(&mut rt: Runner!) -> Ticket[Out] {
-    let job = &mut rt.new_op();
+fn reserve(&mut rt: Runner!) -> Ticket![Out] {
+    let job = &mut rt.new_flight();
     let index = &mut rt.task_count();
     let out = unsafe (HeapAllocator::alloc(sizeof[JobResult[Out]]()).into_raw() as *JobResult[Out]);
     unsafe *out = JobResult.{ value: Option::None };
-    Ticket.{ job, index, out }
+    Ticket!.{ job, index, out }
 }
+
+forall Out.
+fn ticket_out(&t: Ticket![Out]) -> *JobResult[Out] { t.out }
+
+forall Out.
+fn ticket_index(&t: Ticket![Out]) -> usize { t.index }
 
 /// Records a finished task's value where `collect` finds it.
 forall Out.
 unsafe fn leave(out: *JobResult[Out], value: Out) { unsafe *out = JobResult.{ value: Option::Some.(value) }; }
 
 forall P, Out.
-exposed struct PlanBox { plan: P, staged: bool, out: *JobResult[Out], index: usize }
+struct PlanBox { plan: P, staged: bool, out: *JobResult[Out], index: usize }
 
 /// Polls a spawned plan; true once it has finished (its value is left for `collect`).
 /// Caller: `raw` is the `PlanBox[P, Out]` `spawn_plan` made.
@@ -717,11 +760,11 @@ unsafe fn plan_step(raw: *u8, &mut rt: Runner!) -> bool {
 
 /// A scope: what its jobs are collected against. Its brand ties them to it.
 forall 's.
-exposed struct Scope! { marker: Brand['s], open: u32 }
+struct Scope! { marker: Brand['s], open: u32 }
 
 /// A spawned task in scope `'s`. No `Dispose`: only `collect` ends it.
 forall Out, 's.
-exposed struct Job! { marker: Brand['s], op: usize, task: usize, out: *JobResult[Out] }
+struct Job! { marker: Brand['s], op: Flight!, task: usize, out: *JobResult[Out] }
 
 fn open_scope() -> exists 's. Scope!['s] {
     let exists 's. marker: Brand['s] = std::cap::fresh();
@@ -730,15 +773,18 @@ fn open_scope() -> exists 's. Scope!['s] {
 
 forall 's.
 impl Scope!['s] {
-    /// Adds the task a model built for `ticket` and returns its job.
+    /// Adds the task a model built for `ticket` and returns its job. Contract: `ticket` came from
+    /// `reserve` on this runner and is used once, and `boxed` is what `step`, `park` and `drop`
+    /// expect (as `add_task`); `drop` frees `boxed` once the task has finished.
     forall Out.
-    fn install(&mut self, &mut rt: Runner!, ticket: Ticket[Out], boxed: *u8,
+    unsafe fn install(&mut self, &mut rt: Runner!, ticket: Ticket![Out], boxed: *u8,
         step: unsafe fn(*u8, &mut _: Runner!) -> bool, park: unsafe fn(*u8, &mut _: Runner!) -> (),
         drop: unsafe fn(*u8) -> ()) -> Job![Out, 's] {
         let mut { marker, open } = self;
         self = Scope!.{ marker, open: open + 1u32 };
         let { job, index, out } = ticket;
-        let placed = &mut rt.add_task(TaskRec.{ boxed, step, park, drop, done: false, job });
+        let raw_job = flight_id(&job);
+        let placed = unsafe &mut rt.add_task(TaskRec.{ boxed, step, park, drop, done: false, job: raw_job });
         if placed != index { trap(); }
         Job!.{ marker, op: job, task: index, out }
     }
@@ -748,8 +794,9 @@ impl Scope!['s] {
     fn spawn_plan(&mut self, &mut rt: Runner!, plan: P) -> Job![Out, 's] {
         let ticket = reserve[Out](&mut rt);
         let raw = HeapAllocator::alloc(sizeof[PlanBox[P, Out]]()).into_raw();
-        unsafe *(unsafe (raw as *PlanBox[P, Out])) = PlanBox.{ plan, staged: false, out: ticket.out, index: ticket.index };
-        &mut self.install(&mut rt, ticket, raw, plan_step[P, Out], no_park, no_drop)
+        unsafe *(unsafe (raw as *PlanBox[P, Out])) = PlanBox.{ plan, staged: false, out: ticket_out(&ticket), index: ticket_index(&ticket) };
+        // `install`'s obligation: `raw` is the `PlanBox` that `plan_step` expects; nothing to drop.
+        unsafe &mut self.install(&mut rt, ticket, raw, plan_step[P, Out], no_park, no_drop)
     }
 
     /// Waits for the job's end (parking, or stepping the loop) and takes its value. What the
@@ -757,12 +804,15 @@ impl Scope!['s] {
     forall Out.
     fn collect(&mut self, &mut rt: Runner!, job: Job![Out, 's]) -> Out {
         let { marker, op, task, out } = job;
-        let status = run(&mut rt, JobDone!.{ op });
+        let status = run(&mut rt, JobDone!.{ id: flight_id(&op) });
         let t = match &mut rt.task(task) { Some(t) => t, None => trap() };
+        // A task whose job op is done but which has not finished never has its stack freed.
+        if !t.done { trap(); }
         let drop = t.drop;
         // `drop`'s obligation: the task has finished and is collected once.
         unsafe drop(t.boxed);
-        &mut rt.put_task(task, TaskRec.{ boxed: std::ptr::null(), step: t.step, park: t.park, drop: no_drop, done: t.done, job: t.job });
+        unsafe &mut rt.put_task(task, TaskRec.{ boxed: std::ptr::null(), step: t.step, park: t.park, drop: no_drop, done: t.done, job: t.job });
+        &mut rt.release(op);
         let { value } = unsafe *out;
         (unsafe HeapAllocator::adopt_raw(unsafe (out as *u8))).dispose();
         let mut { marker, open } = self;
