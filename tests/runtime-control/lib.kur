@@ -61,6 +61,23 @@ fn checks(&mut rt: Runner!) -> u32 {
     let status = &mut scope.collect(&mut rt, plan);
     if status != -1i32 { failed = failed + 1u32; }
 
+    // 4b. A shield keeps out an outer deadline, but a bound set inside it applies. The guard forms
+    // (`shield`/`bound`) behave like the closure forms, for code that lends what it holds.
+    let guarded = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
+        let outer = &mut r.within(5u64, |&mut r2| -> i32 { &mut r2.shielded(|&mut r3| -> i32 { run(&mut r3, sleep(20u64)) }) });
+        let shield = &mut r.shield();
+        let limit = &mut r.bound(10u64);
+        let before = &mut r.now();
+        let inner = run(&mut r, sleep(100u64));
+        let spent = &mut r.now() - before;
+        &mut r.unbound(limit);
+        let free = run(&mut r, sleep(15u64));
+        &mut r.unshield(shield);
+        if outer == 0i32 && inner == -1i32 && spent < 100u64 && free == 0i32 { 1i32 } else { 0i32 }
+    });
+    let ok = &mut scope.collect(&mut rt, guarded);
+    if ok != 1i32 { failed = failed + 1u32; }
+
     // 5. Waiting for a task that is cancelled while collecting asks it to stop too: here the
     // collector is a plan job waiting on a fiber job, and cancelling the collector's task
     // cancels the fiber (see 6 for the plan side).

@@ -124,6 +124,12 @@ struct OpSlot { gen: u32, live: bool, done: bool, status: i32, waiter: Option[us
 /// deadline (absolute, on the backend's clock) after which each wait is cancelled.
 struct Ctl { cancelled: bool, shield: u32, deadline: Option[u64] }
 
+/// Proof that a shield is up, to be handed back to `unshield`.
+struct Shield! { before: u32, deadline: Option[u64] }
+
+/// Proof that a time bound is up, to be handed back to `unbound`.
+struct Bound! { before: Option[u64] }
+
 fn ctl_new() -> Ctl { Ctl.{ cancelled: false, shield: 0u32, deadline: Option::None } }
 
 struct TaskRec {
@@ -638,7 +644,8 @@ trait Plan {
 
 /// The one driver. In a fiber, waiting registers the fiber on the plan's ops and parks it; on the
 /// runner's own stack, waiting is a loop step. A wait is cut short, by cancelling the plan, when the
-/// task was asked to stop (and is not shielded) or its deadline passed: the plan's leaves then
+/// task was asked to stop (and is not shielded) or its deadline passed (a shield clears the outer
+/// deadline, but one set inside it applies): the plan's leaves then
 /// read as cancelled (status -1) and `collect` returns them. A plan that starts after that point is
 /// cancelled at once.
 forall P, Out where Plan[P -> Out].
@@ -654,11 +661,11 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
         let fired = armed && (&mut rt.op_done(flight_id(&timer)));
         let late = match ctl.deadline { Some(d) => now >= d, None => false };
         let expired = fired || late;
-        if !cut && ctl.shield == 0u32 && (ctl.cancelled || expired) {
+        if !cut && ((ctl.shield == 0u32 && ctl.cancelled) || expired) {
             Plan[P -> Out]::cancel(&mut plan, &mut rt);
             cut = true;
         } else {
-            if !cut && ctl.shield == 0u32 {
+            if !cut {
                 match ctl.deadline {
                     Some(d) => {
                         // One timer for the deadline, armed on the first wait that needs it.
@@ -712,15 +719,47 @@ impl Runner! {
 
     /// Runs `body` so that cancelling the task cannot interrupt the plans it starts. The task still
     /// counts as cancelled, so plans it starts afterwards are cancelled at once. Use it for the one
-    /// thing that must finish, such as sending a response.
+    /// thing that must finish, such as sending a response. An outer deadline does not reach into it; a
+/// `within` inside it bounds it.
     forall Env, Out.
     fn shielded(&mut self, body: closure[Env](&mut _: Runner!) -> Out) -> Out {
         let saved = &mut self.ctl();
-        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield + 1u32, deadline: saved.deadline });
+        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield + 1u32, deadline: Option::None });
         let out = body(&mut self);
         let after = &mut self.ctl();
-        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: saved.shield, deadline: after.deadline });
+        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: saved.shield, deadline: saved.deadline });
         out
+    }
+
+    /// The same as `shielded`, for code that lends what it holds and so cannot sit inside a closure:
+    /// everything between `shield` and `unshield` is protected from cancellation. The guard is
+    /// linear, so it cannot be forgotten.
+    fn shield(&mut self) -> Shield! {
+        let saved = &mut self.ctl();
+        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield + 1u32, deadline: Option::None });
+        Shield!.{ before: saved.shield, deadline: saved.deadline }
+    }
+
+    fn unshield(&mut self, guard: Shield!) {
+        let { before, deadline } = guard;
+        let after = &mut self.ctl();
+        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: before, deadline });
+    }
+
+    /// The same as `within`, for code that cannot sit inside a closure: plans started before `unbound`
+    /// share one budget of `budget` milliseconds (which can only tighten an outer bound).
+    fn bound(&mut self, budget: u64) -> Bound! {
+        let saved = &mut self.ctl();
+        let end = &mut self.now() + budget;
+        let deadline = match saved.deadline { Some(d) => if d < end { d } else { end }, None => end };
+        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield, deadline: Option::Some.(deadline) });
+        Bound!.{ before: saved.deadline }
+    }
+
+    fn unbound(&mut self, guard: Bound!) {
+        let { before } = guard;
+        let after = &mut self.ctl();
+        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: after.shield, deadline: before });
     }
 
     /// Drives every spawned task to its end, from the runner's own stack.
