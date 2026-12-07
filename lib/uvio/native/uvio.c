@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <uv.h>
 
-typedef struct { uintptr_t id; int32_t status; } Completion;
+typedef struct { uintptr_t id; int32_t status; uintptr_t value; } Completion;
 
 typedef struct Timer Timer;
 typedef struct {
@@ -26,7 +26,7 @@ struct Timer {
     Timer *next, *prev;
 };
 
-static void record(Uvio *state, uintptr_t id, int32_t status) {
+static void record_value(Uvio *state, uintptr_t id, int32_t status, uintptr_t value) {
     if (state->head + state->count == state->capacity) {
         if (state->head > 0) {
             for (size_t i = 0; i < state->count; i++) state->queue[i] = state->queue[state->head + i];
@@ -39,8 +39,10 @@ static void record(Uvio *state, uintptr_t id, int32_t status) {
             state->capacity = capacity;
         }
     }
-    state->queue[state->head + state->count++] = (Completion){ id, status };
+    state->queue[state->head + state->count++] = (Completion){ id, status, value };
 }
+
+static void record(Uvio *state, uintptr_t id, int32_t status) { record_value(state, id, status, 0); }
 
 uint8_t *kable_uvio_open(int32_t *error) {
     Uvio *state = calloc(1, sizeof *state);
@@ -101,7 +103,6 @@ typedef struct Sock {
     /* listener */
     int pending;            /* connections the kernel has queued that no accept has taken */
     uintptr_t accept_id;
-    uint8_t **accept_out;
     int accepting;
     /* reader */
     uintptr_t read_id;
@@ -114,7 +115,6 @@ typedef struct Connect {
     uv_connect_t request;
     Sock *sock;
     uintptr_t id;
-    uint8_t **out;
     int cancelled;
     struct Connect *next, *prev;
 } Connect;
@@ -157,13 +157,13 @@ static void sock_close(Sock *sock) {
     uv_close((uv_handle_t *)&sock->tcp, sock_closed);
 }
 
-static int accept_now(Sock *listener) {
+static int accept_now(Sock *listener, uintptr_t *value) {
     Sock *accepted = sock_new(listener->state);
     if (!accepted) return -12;
     int status = uv_accept((uv_stream_t *)&listener->tcp, (uv_stream_t *)&accepted->tcp);
     if (status < 0) { sock_close(accepted); return status; }
     uv_tcp_nodelay(&accepted->tcp, 1);
-    *listener->accept_out = (uint8_t *)accepted->serial;
+    *value = accepted->serial;
     return 0;
 }
 
@@ -172,14 +172,16 @@ static void connection_arrived(uv_stream_t *server, int status) {
     if (status < 0) return;
     if (listener->accepting) {
         listener->accepting = 0;
-        record(listener->state, listener->accept_id, accept_now(listener));
+        uintptr_t value = 0;
+        int status = accept_now(listener, &value);
+        record_value(listener->state, listener->accept_id, status, value);
     } else {
         listener->pending++;
     }
 }
 
 /* `address` has bit 32 set when the caller names one (IPv4, host order in the low 32 bits); otherwise loopback. */
-static int op_listen(Uvio *state, uintptr_t id, uint64_t port, uint64_t address_bits, uint8_t **out) {
+static int op_listen(Uvio *state, uintptr_t id, uint64_t port, uint64_t address_bits) {
     Sock *sock = sock_new(state);
     if (!sock) return -12;
     struct sockaddr_in address;
@@ -190,16 +192,16 @@ static int op_listen(Uvio *state, uintptr_t id, uint64_t port, uint64_t address_
     if (status < 0) { sock_close(sock); return status; }
     int length = sizeof address;
     uv_tcp_getsockname(&sock->tcp, (struct sockaddr *)&address, &length);
-    *out = (uint8_t *)sock->serial;
-    record(state, id, ntohs(address.sin_port));
+    record_value(state, id, ntohs(address.sin_port), sock->serial);
     return 0;
 }
 
-static int op_accept(Sock *listener, uintptr_t id, uint8_t **out) {
-    listener->accept_out = out;
+static int op_accept(Sock *listener, uintptr_t id) {
     if (listener->pending > 0) {
         listener->pending--;
-        record(listener->state, id, accept_now(listener));
+        uintptr_t value = 0;
+        int status = accept_now(listener, &value);
+        record_value(listener->state, id, status, value);
         return 0;
     }
     listener->accept_id = id;
@@ -217,13 +219,12 @@ static void connected(uv_connect_t *request, int status) {
         if (!connect->cancelled) record(state, connect->id, status);
     } else {
         uv_tcp_nodelay(&connect->sock->tcp, 1);
-        *connect->out = (uint8_t *)connect->sock->serial;
-        record(state, connect->id, 0);
+        record_value(state, connect->id, 0, connect->sock->serial);
     }
     free(connect);
 }
 
-static int op_connect(Uvio *state, uintptr_t id, uint64_t port, uint8_t **out) {
+static int op_connect(Uvio *state, uintptr_t id, uint64_t port) {
     Sock *sock = sock_new(state);
     if (!sock) return -12;
     Connect *connect = calloc(1, sizeof *connect);
@@ -234,7 +235,6 @@ static int op_connect(Uvio *state, uintptr_t id, uint64_t port, uint8_t **out) {
     if (status < 0) { free(connect); sock_close(sock); return status; }
     connect->sock = sock;
     connect->id = id;
-    connect->out = out;
     connect->next = state->connects;
     if (state->connects) state->connects->prev = connect;
     state->connects = connect;
@@ -552,9 +552,9 @@ int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a,
     (void)b;
     switch (kind) {
     case 1: return kable_uvio_timer(raw, id, a);
-    case 2: return op_listen(state, id, a, (uint64_t)(uintptr_t)handle, (uint8_t **)buffer);
-    case 3: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_accept(sock, id, (uint8_t **)buffer) : -9; }
-    case 4: return op_connect(state, id, a, (uint8_t **)buffer);
+    case 2: return op_listen(state, id, a, (uint64_t)(uintptr_t)handle);
+    case 3: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_accept(sock, id) : -9; }
+    case 4: return op_connect(state, id, a);
     case 5: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_read(sock, id, buffer, len) : -9; }
     case 6: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_write(sock, id, buffer, len) : -9; }
     case 8: return op_signals(state, id);
@@ -563,8 +563,7 @@ int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a,
     case FILE_SIZE: {
         struct stat info;
         if (fstat((int)(uintptr_t)handle, &info) != 0) return uv_translate_sys_error(errno);
-        *(uint64_t *)buffer = (uint64_t)info.st_size;
-        record(state, id, 0);
+        record_value(state, id, 0, (uintptr_t)info.st_size);
         return 0;
     }
     case FILE_READ: return work_submit(state, id, FILE_READ, 0, (int)(uintptr_t)handle, a, NULL, len, buffer);

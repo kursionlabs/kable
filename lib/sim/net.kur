@@ -46,15 +46,14 @@ fn listener_on(&mut s: State!, port: u16) -> usize {
     found
 }
 
-fn op_listen(&mut s: State!, id: usize, port: u64, out: *u8) -> i32 {
+fn op_listen(&mut s: State!, id: usize, port: u64) -> i32 {
     let wanted = port as u16;
     if wanted != 0u16 && listener_on(&mut s, wanted) != 0usize { return -98i32; }
     let chosen = if wanted == 0u16 { free_port(&mut s) } else { wanted };
     let mut sock = empty_sock(1u8);
     sock.port = chosen;
     let serial = sock_add(&mut s, sock);
-    unsafe *(unsafe (out as *usize)) = serial;
-    record(&mut s, id, chosen as i32);
+    state::record_value(&mut s, id, chosen as i32, serial);
     0i32
 }
 
@@ -63,17 +62,15 @@ fn offer(&mut s: State!, listener: usize, stream: usize) {
     let mut l = sock_get(&mut s, listener).unwrap();
     if l.acceptor != 0usize {
         let waiting = l.acceptor;
-        let out = l.aout;
         l.acceptor = 0usize;
         sock_put(&mut s, listener, l);
-        unsafe *(unsafe (out as *usize)) = stream;
-        record(&mut s, waiting, 0i32);
+        state::record_value(&mut s, waiting, 0i32, stream);
     } else {
         &mut s.backlog.push(Backlog.{ listener, stream });
     }
 }
 
-fn op_accept(&mut s: State!, id: usize, listener: usize, out: *u8) -> i32 {
+fn op_accept(&mut s: State!, id: usize, listener: usize) -> i32 {
     let mut l = match sock_get(&mut s, listener) { Some(l) => l, None => return -9i32, };
     if l.kind != 1u8 { return -22i32; }
     if l.acceptor != 0usize { return -16i32; }
@@ -83,19 +80,17 @@ fn op_accept(&mut s: State!, id: usize, listener: usize, out: *u8) -> i32 {
         let entry = &mut s.backlog.at(i);
         if entry.listener == listener {
             &mut s.backlog.remove(i);
-            unsafe *(unsafe (out as *usize)) = entry.stream;
-            record(&mut s, id, 0i32);
+            state::record_value(&mut s, id, 0i32, entry.stream);
             return 0i32;
         }
         i = i + 1usize;
     }
     l.acceptor = id;
-    l.aout = out;
     sock_put(&mut s, listener, l);
     0i32
 }
 
-fn op_connect(&mut s: State!, id: usize, port: u64, out: *u8) -> i32 {
+fn op_connect(&mut s: State!, id: usize, port: u64) -> i32 {
     let listener = listener_on(&mut s, port as u16);
     if listener == 0usize { return -111i32; }
     let mut client = empty_sock(2u8);
@@ -108,8 +103,7 @@ fn op_connect(&mut s: State!, id: usize, port: u64, out: *u8) -> i32 {
     let mut c = sock_get(&mut s, client_serial).unwrap();
     c.peer = server_serial;
     sock_put(&mut s, client_serial, c);
-    unsafe *(unsafe (out as *usize)) = client_serial;
-    record(&mut s, id, 0i32);
+    state::record_value(&mut s, id, 0i32, client_serial);
     offer(&mut s, listener, server_serial);
     0i32
 }

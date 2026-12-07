@@ -42,9 +42,10 @@ fn timer_op(ms: u64) -> Op {
     Op.{ kind: timer_kind(), a: ms, b: 0u64, handle: 0u64, buffer: std::ptr::null(), len: 0usize }
 }
 
-/// What a backend reports for one op: its id and a status. 0 is done, a negative
-/// code is a failure, -1 is cancelled.
-exposed struct Completion { id: usize, status: i32 }
+/// What a backend reports for one op: its id, a status and a value. A status of 0 or more is done, a
+/// negative code is a failure, -1 is cancelled. The value is a word the op returns besides the status
+/// (a new socket's handle, a file's size); it is 0 for an op that has none.
+exposed struct Completion { id: usize, status: i32, value: usize }
 
 /// How long `turn` may wait.
 exposed enum Turn { Block, Poll }
@@ -111,7 +112,7 @@ fn vtable() -> VTable {
 /// One submitted op. An op id is its index in the low 32 bits and its generation
 /// above them. Releasing an op bumps the generation, so a late completion for
 /// an earlier user of the index is dropped.
-struct OpSlot { gen: u32, live: bool, done: bool, status: i32, waiter: usize }
+struct OpSlot { gen: u32, live: bool, done: bool, status: i32, value: usize, waiter: usize }
 
 /// One task waiting on an op: the task and the next link of the same op (both as index+1; 0 ends).
 struct Link { task: usize, next: usize }
@@ -226,12 +227,12 @@ fn core_new_op(&mut c: Core!['k]) -> usize {
     match c.free.pop(&mut c.dom) {
         Some(index) => {
             let s = c.ops.at(&c.dom, index);
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, waiter: 0usize });
+            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, value: 0usize, waiter: 0usize });
             make_id(index, s.gen)
         },
         None => {
             let index = c.ops.len(&c.dom);
-            c.ops.push(&mut c.dom, OpSlot.{ gen: 1u32, live: true, done: false, status: 0i32, waiter: 0usize });
+            c.ops.push(&mut c.dom, OpSlot.{ gen: 1u32, live: true, done: false, status: 0i32, value: 0usize, waiter: 0usize });
             make_id(index, 1u32)
         },
     }
@@ -263,13 +264,13 @@ fn core_take_waiters(&mut c: Core!['k], head: usize, wake: bool) {
 
 /// Records a result for `id`; a stale or finished op is left alone. Wakes its waiter.
 forall 'k.
-fn core_apply(&mut c: Core!['k], id: usize, status: i32) -> bool {
+fn core_apply(&mut c: Core!['k], id: usize, status: i32, value: usize) -> bool {
     match core_valid(&mut c, id) {
         None => false,
         Some(index) => {
             let s = c.ops.at(&c.dom, index);
             if s.done { return false; }
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status, waiter: 0usize });
+            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status, value, waiter: 0usize });
             core_take_waiters(&mut c, s.waiter, true);
             true
         },
@@ -282,7 +283,7 @@ fn core_submit(&mut c: Core!['k], op: Op) -> usize {
     let id = core_new_op(&mut c);
     let submit = c.vt.submit;
     let status = unsafe submit(c.backend, id, op);
-    if status < 0i32 { core_apply(&mut c, id, status); }
+    if status < 0i32 { core_apply(&mut c, id, status, 0usize); }
     id
 }
 
@@ -295,7 +296,7 @@ fn core_pump(&mut c: Core!['k]) -> bool {
     let mut more = true;
     while more {
         match unsafe poll(c.backend) {
-            Some(done) => { if core_apply(&mut c, done.id, done.status) { applied = true; } },
+            Some(done) => { if core_apply(&mut c, done.id, done.status, done.value) { applied = true; } },
             None => { more = false; },
         }
     }
@@ -328,7 +329,7 @@ fn core_release(&mut c: Core!['k], id: usize) {
         None => (),
         Some(index) => {
             let s = c.ops.at(&c.dom, index);
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen + 1u32, live: false, done: false, status: 0i32, waiter: 0usize });
+            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen + 1u32, live: false, done: false, status: 0i32, value: 0usize, waiter: 0usize });
             core_take_waiters(&mut c, s.waiter, true);
             c.free.push(&mut c.dom, index);
         },
@@ -344,7 +345,7 @@ fn core_cancel(&mut c: Core!['k], id: usize) {
         Some(index) => {
             let s = c.ops.at(&c.dom, index);
             if s.done { return; }
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status: -1i32, waiter: 0usize });
+            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status: -1i32, value: 0usize, waiter: 0usize });
             core_take_waiters(&mut c, s.waiter, true);
             let cancel = c.vt.cancel;
             unsafe cancel(c.backend, id);
@@ -376,7 +377,7 @@ fn core_watch(&mut c: Core!['k], id: usize, task: usize) {
                         Some(i) => { c.links.set(&mut c.dom, i, link); i },
                         None => { let i = c.links.len(&c.dom); c.links.push(&mut c.dom, link); i },
                     };
-                    c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, waiter: slot + 1usize });
+                    c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, value: 0usize, waiter: slot + 1usize });
                 }
             }
         },
@@ -434,6 +435,19 @@ impl Runner! {
         done
     }
 
+    /// The word a finished op returned besides its status (0 if it has none, or the id is stale).
+    fn op_value(&mut self, id: OpId) -> usize {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        let value = match core_valid(&mut c, id.raw) {
+            Some(index) => c.ops.at(&c.dom, index).value,
+            None => 0usize,
+        };
+        self = Runner!.{ core: pack 'k. c };
+        value
+    }
+
     fn op_status(&mut self, id: OpId) -> i32 {
         let mut { core } = self;
         let exists 'k. c = core;
@@ -459,7 +473,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        core_apply(&mut c, id.raw, 0i32);
+        core_apply(&mut c, id.raw, 0i32, 0usize);
         self = Runner!.{ core: pack 'k. c };
     }
 
@@ -1038,52 +1052,47 @@ instance Plan[Select![A, B] -> (X, Y, u8)] {
 
 
 // ===================================================================== calls ==
-// The leaf every service builds on: one backend op, its flight, and a cell the backend writes a
-// new handle or size into.
+// The leaf every service builds on: one backend op and its flight. It is a plan, so a service's own
+// plan holds one and forwards to it.
 
-/// One backend call and what it owns until it ends: its op in flight and a cell the backend writes
-/// a result into (valid from construction to `call_finish`). Linear: `call_finish` ends it.
-struct Call! { op: Op, flight: Flight!, cell: *u8 }
+/// One backend call and what it owns until it ends: its op, and the op in flight. Linear: `collect`
+/// ends it. Its result is the op's status and the word it returned besides (a new handle, a size).
+struct Call! { op: Op, flight: Flight! }
 
-/// A call of `kind` on `handle`, whose op buffer is its own out cell (listen, accept, connect, a
-/// size). `a` is the op's first argument.
-fn call_new(kind: u32, a: u64, handle: usize) -> Call! {
-    let cell = HeapAllocator::alloc(8usize).into_raw();
-    unsafe *(unsafe (cell as *usize)) = 0usize;
-    Call!.{ op: Op.{ kind, a, b: 0u64, handle: handle as u64, buffer: cell, len: 0usize }, flight: Flight!::empty(), cell }
+impl Call! {
+    /// A call of `kind` on `handle`. `a` is the op's first argument.
+    fn new(kind: u32, a: u64, handle: usize) -> Call! {
+        Call!.{ op: Op.{ kind, a, b: 0u64, handle: handle as u64, buffer: std::ptr::null(), len: 0usize }, flight: Flight!::empty() }
+    }
+
+    /// Points the call's op at a caller's buffer (a read's target, a write's source, a path).
+    /// Contract: `buffer` is valid for `len` bytes, and unaliased while the call is in flight if the
+    /// backend writes it, until `collect` or a cancel has returned (a write's or path's bytes only
+    /// until `stage` returns: backends copy them).
+    unsafe fn target(self, buffer: *u8, len: usize) -> Call! {
+        let { op, flight } = self;
+        Call!.{ op: Op.{ kind: op.kind, a: op.a, b: op.b, handle: op.handle, buffer, len }, flight }
+    }
 }
 
-/// Points the call's op at a caller's buffer (a read's target, a write's source, a path).
-/// Contract: `buffer` is valid for `len` bytes, and unaliased while the call is in flight if the
-/// backend writes it, until `call_finish` or a cancel has returned (a write's or path's bytes only
-/// until `call_stage` returns: backends copy them).
-unsafe fn call_target(c: Call!, buffer: *u8, len: usize) -> Call! {
-    let { op, flight, cell } = c;
-    Call!.{ op: Op.{ kind: op.kind, a: op.a, b: op.b, handle: op.handle, buffer, len }, flight, cell }
-}
-
-/// Starts the call.
-fn call_stage(&mut c: Call!, &mut rt: Runner!) {
-    let mut { op, flight, cell } = c;
-    &mut rt.release(flight);
-    // `submit`'s obligation: `op.buffer` is the call's cell, which lives until `call_finish` frees it,
-    // or what `call_target` was given.
-    let flight = unsafe &mut rt.submit(op);
-    c = Call!.{ op, flight, cell };
-}
-
-fn call_watch(&mut c: Call!, &mut rt: Runner!, who: usize) { &mut rt.watch(flight_id(&c.flight), who) }
-fn call_ready(&mut c: Call!, &mut rt: Runner!) -> bool { &mut rt.op_done(flight_id(&c.flight)) }
-fn call_cancel(&mut c: Call!, &mut rt: Runner!) { &mut rt.cancel(&c.flight) }
-
-/// Ends the call: its status and the word the backend wrote to the cell, if any.
-fn call_finish(c: Call!, &mut rt: Runner!) -> (i32, usize) {
-    let { op, flight, cell } = c;
-    let status = &mut rt.op_status(flight_id(&flight));
-    &mut rt.release(flight);
-    let word = unsafe *(unsafe (cell as *usize));
-    (unsafe HeapAllocator::adopt_raw(cell)).dispose();
-    (status, word)
+instance Plan[Call! -> (i32, usize)] {
+    fn stage(&mut task: Call!, &mut rt: Runner!) {
+        let mut { op, flight } = task;
+        &mut rt.release(flight);
+        // `submit`'s obligation: `op.buffer` is what `target` was given, or null.
+        let flight = unsafe &mut rt.submit(op);
+        task = Call!.{ op, flight };
+    }
+    fn watch(&mut task: Call!, &mut rt: Runner!, who: usize) { &mut rt.watch(flight_id(&task.flight), who) }
+    fn ready(&mut task: Call!, &mut rt: Runner!) -> bool { &mut rt.op_done(flight_id(&task.flight)) }
+    fn cancel(&mut task: Call!, &mut rt: Runner!) { &mut rt.cancel(&task.flight) }
+    fn collect(task: Call!, &mut rt: Runner!) -> (i32, usize) {
+        let { op, flight } = task;
+        let status = &mut rt.op_status(flight_id(&flight));
+        let value = &mut rt.op_value(flight_id(&flight));
+        &mut rt.release(flight);
+        (status, value)
+    }
 }
 
 // ============================================================ the loop ==

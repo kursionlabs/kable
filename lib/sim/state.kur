@@ -21,7 +21,7 @@ exposed struct Sock {
     inbox: *u8, inlen: usize, incap: usize,
     eof: bool, shut: bool,
     reader: usize, rbuf: *u8, rlen: usize,
-    acceptor: usize, aout: *u8,
+    acceptor: usize,
 }
 
 /// A connection the listener has not accepted yet: the listener's serial and the server-side stream's.
@@ -56,7 +56,10 @@ fn state_new() -> State! {
 }
 
 /// Records a completion for the runtime to poll.
-fn record(&mut s: State!, id: usize, status: i32) { &mut s.done.push(Completion.{ id, status }); }
+fn record(&mut s: State!, id: usize, status: i32) { &mut s.done.push(Completion.{ id, status, value: 0usize }); }
+
+/// Records a completion that also returns a word (a new socket's handle, a file's size).
+fn record_value(&mut s: State!, id: usize, status: i32, value: usize) { &mut s.done.push(Completion.{ id, status, value }); }
 
 fn byte_at(p: *u8, i: usize) -> u8 { unsafe *(unsafe offset(p, i)) }
 
@@ -84,7 +87,7 @@ fn append(data: *u8, len: usize, cap: usize, from: *u8, count: usize) -> (*u8, u
 fn empty_sock(kind: u8) -> Sock {
     Sock.{
         kind, port: 0u16, peer: 0usize, inbox: null(), inlen: 0usize, incap: 0usize, eof: false, shut: false,
-        reader: 0usize, rbuf: null(), rlen: 0usize, acceptor: 0usize, aout: null(),
+        reader: 0usize, rbuf: null(), rlen: 0usize, acceptor: 0usize,
     }
 }
 

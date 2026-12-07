@@ -7,7 +7,7 @@
 //! (`raise`, `open_sockets`, `file_is`), so nothing outlives the runner that owns the state.
 use package::{files, net};
 use package::state::{alloc_bytes, append, byte_at, free_bytes, state_new, Due, State!};
-use runtime::{call_finish, call_new, call_stage, call_target, call_watch, call_ready, call_cancel, Backend, Call!, Completion, Op, Plan, Runner!, Turn, timer_kind};
+use runtime::{Backend, Call!, Completion, Op, Plan, Runner!, Turn, timer_kind};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -122,16 +122,16 @@ fn submit(&mut s: State!, id: usize, op: Op) -> i32 {
     if kind == timer_kind() {
         &mut s.timers.push(Due.{ due: s.clock + op.a, id });
         0i32
-    } else if kind == kind_listen() { net::op_listen(&mut s, id, op.a, op.buffer) }
-    else if kind == kind_accept() { net::op_accept(&mut s, id, handle, op.buffer) }
-    else if kind == kind_connect() { net::op_connect(&mut s, id, op.a, op.buffer) }
+    } else if kind == kind_listen() { net::op_listen(&mut s, id, op.a) }
+    else if kind == kind_accept() { net::op_accept(&mut s, id, handle) }
+    else if kind == kind_connect() { net::op_connect(&mut s, id, op.a) }
     else if kind == kind_read() { net::op_read(&mut s, id, handle, op.buffer, op.len) }
     else if kind == kind_write() { net::op_write(&mut s, id, handle, op.buffer, op.len) }
     else if kind == kind_close() { net::op_close(&mut s, id, handle) }
     else if kind == kind_shutdown() { net::op_shutdown(&mut s, id, handle) }
     else if kind == kind_signals() { op_signals(&mut s, id) }
     else if kind == kind_open() { files::op_open(&mut s, id, op.a, op.buffer, op.len) }
-    else if kind == kind_size() { files::op_size(&mut s, id, handle, op.buffer) }
+    else if kind == kind_size() { files::op_size(&mut s, id, handle) }
     else if kind == kind_file_read() { files::op_read(&mut s, id, handle, op.a, op.buffer, op.len) }
     else if kind == kind_file_write() { files::op_write(&mut s, id, handle, op.a, op.buffer, op.len) }
     else if kind == kind_file_close() { files::op_close(&mut s, id, handle) }
@@ -223,30 +223,30 @@ struct Control! { call: Call! }
 instance Plan[Control! -> i32] {
     fn stage(&mut task: Control!, &mut rt: Runner!) {
         let mut { call } = task;
-        call_stage(&mut call, &mut rt);
+        &mut call.stage(&mut rt);
         task = Control!.{ call };
     }
-    fn watch(&mut task: Control!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
-    fn ready(&mut task: Control!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
-    fn cancel(&mut task: Control!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn watch(&mut task: Control!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn ready(&mut task: Control!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
+    fn cancel(&mut task: Control!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
     fn collect(task: Control!, &mut rt: Runner!) -> i32 {
         let { call } = task;
-        let (status, word) = call_finish(call, &mut rt);
+        let (status, word) = call.collect(&mut rt);
         status
     }
 }
 
 /// Delivers a signal to a task waiting for one, or holds it for the next to wait. Run it on a
 /// `Runner!` over a `Sim!`; the plan's result is 0.
-fn raise(signal: i32) -> Control! { Control!.{ call: call_new(kind_raise(), signal as u64, 0usize) } }
+fn raise(signal: i32) -> Control! { Control!.{ call: Call!::new(kind_raise(), signal as u64, 0usize) } }
 
 /// How many sockets are open (listeners and streams): the plan's result.
-fn open_sockets() -> Control! { Control!.{ call: call_new(kind_sockets(), 0u64, 0usize) } }
+fn open_sockets() -> Control! { Control!.{ call: Call!::new(kind_sockets(), 0u64, 0usize) } }
 
 /// Whether the file exists and holds exactly `bytes`: 1 if so, else 0.
 fn file_is(path: Str['static], bytes: Str['static]) -> Control! {
     let (name, plen) = path.into_parts();
     let (data, dlen) = bytes.into_parts();
-    // `call_target`: the bytes are static and only read, while the op is submitted.
-    Control!.{ call: unsafe call_target(call_new(kind_file_is(), (unsafe (data as usize)) as u64, dlen), name, plen) }
+    // `target`: the bytes are static and only read, while the op is submitted.
+    Control!.{ call: unsafe Call!::new(kind_file_is(), (unsafe (data as usize)) as u64, dlen).target(name, plen) }
 }

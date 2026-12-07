@@ -6,7 +6,7 @@
 //! reuses, so a handle that outlives its socket finds nothing (the op fails with -9) instead of
 //! reaching freed memory. Closing consumes the handle.
 
-use runtime::{call_cancel, call_finish, call_new, call_ready, call_stage, call_target, call_watch, Call!, Plan, Runner!};
+use runtime::{Call!, Plan, Runner!};
 use std::buffer::Buffer!;
 use std::option::Result;
 
@@ -27,25 +27,25 @@ struct Socket! { id: usize }
 struct Listen! { call: Call! }
 
 /// Binds 127.0.0.1:`port` (0 picks one) and listens. Gives the listener and the port it got.
-fn listen(port: u16) -> Listen! { Listen!.{ call: call_new(kind_listen(), (port as u64), 0usize) } }
+fn listen(port: u16) -> Listen! { Listen!.{ call: Call!::new(kind_listen(), (port as u64), 0usize) } }
 
 /// Listens on an IPv4 address (`a.b.c.d` packed as `a<<24 | b<<16 | c<<8 | d`) instead of loopback.
 fn listen_at(address: u32, port: u16) -> Listen! {
-    Listen!.{ call: call_new(kind_listen(), (port as u64), (address as usize) | 4294967296usize) }
+    Listen!.{ call: Call!::new(kind_listen(), (port as u64), (address as usize) | 4294967296usize) }
 }
 
 instance Plan[Listen! -> Result[(Listener!, u16), i32]] {
     fn stage(&mut task: Listen!, &mut rt: Runner!) {
         let mut { call } = task;
-        call_stage(&mut call, &mut rt);
+        &mut call.stage(&mut rt);
         task = Listen!.{ call };
     }
-    fn watch(&mut task: Listen!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
-    fn ready(&mut task: Listen!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
-    fn cancel(&mut task: Listen!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn watch(&mut task: Listen!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn ready(&mut task: Listen!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
+    fn cancel(&mut task: Listen!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
     fn collect(task: Listen!, &mut rt: Runner!) -> Result[(Listener!, u16), i32] {
         let { call } = task;
-        let (status, handle) = call_finish(call, &mut rt);
+        let (status, handle) = call.collect(&mut rt);
         if status < 0i32 { Result::Err.(status) } else { Result::Ok.((Listener!.{ id: handle }, (status as u16))) }
     }
 }
@@ -53,20 +53,20 @@ instance Plan[Listen! -> Result[(Listener!, u16), i32]] {
 struct Accept! { call: Call! }
 
 /// Takes the next connection. The listener is only named, not consumed: close it with `close_listener`.
-fn accept(&listener: Listener!) -> Accept! { Accept!.{ call: call_new(kind_accept(), 0u64, listener.id) } }
+fn accept(&listener: Listener!) -> Accept! { Accept!.{ call: Call!::new(kind_accept(), 0u64, listener.id) } }
 
 instance Plan[Accept! -> Result[Socket!, i32]] {
     fn stage(&mut task: Accept!, &mut rt: Runner!) {
         let mut { call } = task;
-        call_stage(&mut call, &mut rt);
+        &mut call.stage(&mut rt);
         task = Accept!.{ call };
     }
-    fn watch(&mut task: Accept!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
-    fn ready(&mut task: Accept!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
-    fn cancel(&mut task: Accept!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn watch(&mut task: Accept!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn ready(&mut task: Accept!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
+    fn cancel(&mut task: Accept!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
     fn collect(task: Accept!, &mut rt: Runner!) -> Result[Socket!, i32] {
         let { call } = task;
-        let (status, handle) = call_finish(call, &mut rt);
+        let (status, handle) = call.collect(&mut rt);
         if status < 0i32 { Result::Err.(status) } else { Result::Ok.(Socket!.{ id: handle }) }
     }
 }
@@ -74,20 +74,20 @@ instance Plan[Accept! -> Result[Socket!, i32]] {
 struct Connect! { call: Call! }
 
 /// Connects to 127.0.0.1:`port`.
-fn connect(port: u16) -> Connect! { Connect!.{ call: call_new(kind_connect(), (port as u64), 0usize) } }
+fn connect(port: u16) -> Connect! { Connect!.{ call: Call!::new(kind_connect(), (port as u64), 0usize) } }
 
 instance Plan[Connect! -> Result[Socket!, i32]] {
     fn stage(&mut task: Connect!, &mut rt: Runner!) {
         let mut { call } = task;
-        call_stage(&mut call, &mut rt);
+        &mut call.stage(&mut rt);
         task = Connect!.{ call };
     }
-    fn watch(&mut task: Connect!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
-    fn ready(&mut task: Connect!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
-    fn cancel(&mut task: Connect!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn watch(&mut task: Connect!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn ready(&mut task: Connect!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
+    fn cancel(&mut task: Connect!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
     fn collect(task: Connect!, &mut rt: Runner!) -> Result[Socket!, i32] {
         let { call } = task;
-        let (status, handle) = call_finish(call, &mut rt);
+        let (status, handle) = call.collect(&mut rt);
         if status < 0i32 { Result::Err.(status) } else { Result::Ok.(Socket!.{ id: handle }) }
     }
 }
@@ -97,7 +97,7 @@ struct Read! { call: Call!, buffer: Buffer! }
 /// Reads into the spare capacity of `buffer`. Gives the count (0 at end of stream, negative on
 /// error) and the buffer with what was read appended. Keep room in the buffer: a full one reads nothing.
 fn read(&socket: Socket!, buffer: Buffer!) -> Read! {
-    Read!.{ call: call_new(kind_read(), 0u64, socket.id), buffer }
+    Read!.{ call: Call!::new(kind_read(), 0u64, socket.id), buffer }
 }
 
 instance Plan[Read! -> (i32, Buffer!)] {
@@ -107,17 +107,17 @@ instance Plan[Read! -> (i32, Buffer!)] {
         // plan holds the buffer until `collect`, which is after the call has ended or been cancelled.
         let target = unsafe &mut buffer.tail_ptr();
         let room = &buffer.remaining_capacity();
-        let call = unsafe call_target(call, target, room);
+        let call = unsafe call.target(target, room);
         let mut call = call;
-        call_stage(&mut call, &mut rt);
+        &mut call.stage(&mut rt);
         task = Read!.{ call, buffer };
     }
-    fn watch(&mut task: Read!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
-    fn ready(&mut task: Read!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
-    fn cancel(&mut task: Read!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn watch(&mut task: Read!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn ready(&mut task: Read!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
+    fn cancel(&mut task: Read!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
     fn collect(task: Read!, &mut rt: Runner!) -> (i32, Buffer!) {
         let { call, buffer } = task;
-        let (status, handle) = call_finish(call, &mut rt);
+        let (status, handle) = call.collect(&mut rt);
         // `commit`'s obligation: the backend wrote `status` bytes at the buffer's tail.
         if status > 0i32 { (status, unsafe buffer.commit((status as usize))) } else { (status, buffer) }
     }
@@ -128,7 +128,7 @@ struct Write! { call: Call!, buffer: Buffer! }
 /// Writes all of `buffer`. The backend copies it at submit, so cancelling needs nothing back.
 /// Gives the byte count (negative on error) and the buffer.
 fn write(&socket: Socket!, buffer: Buffer!) -> Write! {
-    Write!.{ call: call_new(kind_write(), 0u64, socket.id), buffer }
+    Write!.{ call: Call!::new(kind_write(), 0u64, socket.id), buffer }
 }
 
 instance Plan[Write! -> (i32, Buffer!)] {
@@ -136,18 +136,18 @@ instance Plan[Write! -> (i32, Buffer!)] {
         let mut { call, buffer } = task;
         let data = unsafe &buffer.as_ptr();
         let size = &buffer.len();
-        // The backend copies the bytes at submit, so the buffer is free again once `call_stage` returns.
-        let call = unsafe call_target(call, data, size);
+        // The backend copies the bytes at submit, so the buffer is free again once `stage` returns.
+        let call = unsafe call.target(data, size);
         let mut call = call;
-        call_stage(&mut call, &mut rt);
+        &mut call.stage(&mut rt);
         task = Write!.{ call, buffer };
     }
-    fn watch(&mut task: Write!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
-    fn ready(&mut task: Write!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
-    fn cancel(&mut task: Write!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn watch(&mut task: Write!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn ready(&mut task: Write!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
+    fn cancel(&mut task: Write!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
     fn collect(task: Write!, &mut rt: Runner!) -> (i32, Buffer!) {
         let { call, buffer } = task;
-        let (status, handle) = call_finish(call, &mut rt);
+        let (status, handle) = call.collect(&mut rt);
         (status, buffer)
     }
 }
@@ -157,26 +157,26 @@ struct Close! { call: Call! }
 /// Closes a socket, consuming its handle.
 fn close(socket: Socket!) -> Close! {
     let { id } = socket;
-    Close!.{ call: call_new(kind_close(), 0u64, id) }
+    Close!.{ call: Call!::new(kind_close(), 0u64, id) }
 }
 
 fn close_listener(listener: Listener!) -> Close! {
     let { id } = listener;
-    Close!.{ call: call_new(kind_close(), 0u64, id) }
+    Close!.{ call: Call!::new(kind_close(), 0u64, id) }
 }
 
 instance Plan[Close! -> i32] {
     fn stage(&mut task: Close!, &mut rt: Runner!) {
         let mut { call } = task;
-        call_stage(&mut call, &mut rt);
+        &mut call.stage(&mut rt);
         task = Close!.{ call };
     }
-    fn watch(&mut task: Close!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
-    fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
-    fn cancel(&mut task: Close!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn watch(&mut task: Close!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
+    fn cancel(&mut task: Close!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
     fn collect(task: Close!, &mut rt: Runner!) -> i32 {
         let { call } = task;
-        let (status, handle) = call_finish(call, &mut rt);
+        let (status, handle) = call.collect(&mut rt);
         status
     }
 }
@@ -185,20 +185,20 @@ struct Shutdown! { call: Call! }
 
 /// Half-closes a socket: the peer reads what was sent, then end of stream. The socket stays usable
 /// for reading, so a server can let the peer finish before it closes.
-fn shutdown(&socket: Socket!) -> Shutdown! { Shutdown!.{ call: call_new(kind_shutdown(), 0u64, socket.id) } }
+fn shutdown(&socket: Socket!) -> Shutdown! { Shutdown!.{ call: Call!::new(kind_shutdown(), 0u64, socket.id) } }
 
 instance Plan[Shutdown! -> i32] {
     fn stage(&mut task: Shutdown!, &mut rt: Runner!) {
         let mut { call } = task;
-        call_stage(&mut call, &mut rt);
+        &mut call.stage(&mut rt);
         task = Shutdown!.{ call };
     }
-    fn watch(&mut task: Shutdown!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
-    fn ready(&mut task: Shutdown!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
-    fn cancel(&mut task: Shutdown!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn watch(&mut task: Shutdown!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn ready(&mut task: Shutdown!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
+    fn cancel(&mut task: Shutdown!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
     fn collect(task: Shutdown!, &mut rt: Runner!) -> i32 {
         let { call } = task;
-        let (status, handle) = call_finish(call, &mut rt);
+        let (status, handle) = call.collect(&mut rt);
         status
     }
 }

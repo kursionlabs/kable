@@ -104,11 +104,10 @@ fn fd_file(&mut s: State!, handle: usize) -> Option[usize] {
     if fd.open { Option::Some.(fd.file) } else { Option::None }
 }
 
-fn op_size(&mut s: State!, id: usize, handle: usize, out: *u8) -> i32 {
+fn op_size(&mut s: State!, id: usize, handle: usize) -> i32 {
     let index = match fd_file(&mut s, handle) { Some(index) => index, None => return -9i32, };
     let file = &mut s.files.at(index);
-    unsafe *(unsafe (out as *u64)) = file.len as u64;
-    record(&mut s, id, 0i32);
+    state::record_value(&mut s, id, 0i32, file.len);
     0i32
 }
 
