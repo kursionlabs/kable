@@ -1,11 +1,14 @@
 [package]
 name="async"
 source_root="."
-c_sources=["native/context.c", "native/event.c", "native/file.c"]
+c_sources=["native/context.c", "native/file.c"]
 link_flags=["-luv"]
 
 [dependencies.std]
 path="../../../kursal/lib/std"
+
+[dependencies.libc]
+path="../../../kursal/lib/libc"
 
 [dependencies.slot]
 path="../slot"
