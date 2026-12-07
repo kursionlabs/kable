@@ -1,7 +1,18 @@
 //! Cancellation, deadlines, shielding and detached tasks, on the virtual clock.
 use fiber::{spawn, spawn_detached};
-use runtime::{run, sleep, select, with_runner, open_scope, Runner!};
+use runtime::{run, sleep, select, spawn_plan_detached, with_runner, open_scope, Plan, Runner!, Sleep!};
 use simtime::Virtual!;
+
+/// A plan with no result: a nap, so it can run as a detached plan task.
+struct Nap! { inner: Sleep! }
+
+instance Plan[Nap! -> ()] {
+    fn stage(&mut task: Nap!, &mut rt: Runner!) { &mut task.inner.stage(&mut rt); }
+    fn watch(&mut task: Nap!, &mut rt: Runner!, who: usize) { &mut task.inner.watch(&mut rt, who); }
+    fn ready(&mut task: Nap!, &mut rt: Runner!) -> bool { &mut task.inner.ready(&mut rt) }
+    fn cancel(&mut task: Nap!, &mut rt: Runner!) { Plan[Sleep! -> i32]::cancel(&mut task.inner, &mut rt); }
+    fn collect(task: Nap!, &mut rt: Runner!) -> () { let status = task.inner.collect(&mut rt); }
+}
 
 fn checks(&mut rt: Runner!) -> u32 {
     let mut failed = 0u32;
@@ -74,6 +85,22 @@ fn detached(&mut rt: Runner!) -> u32 {
     let before = &mut rt.now();
     &mut rt.drain(55u64);
     if (&mut rt.tasks()) != 0u64 || (&mut rt.now()) < before + 55u64 || (&mut rt.now()) > before + 200u64 { failed = failed + 1u32; }
+    // Detached plan tasks (no stack) behave the same: `wait` returns when they end, and `drain`
+    // cancels one that would run on.
+    spawn_plan_detached(&mut rt, Nap!.{ inner: sleep(10u64) });
+    spawn_plan_detached(&mut rt, Nap!.{ inner: sleep(30u64) });
+    if (&mut rt.tasks()) != 2u64 { failed = failed + 1u32; }
+    &mut rt.wait();
+    if (&mut rt.tasks()) != 0u64 { failed = failed + 1u32; }
+    // (A fiber ticks along so the virtual clock moves in small steps instead of jumping to the nap's end.)
+    spawn_plan_detached(&mut rt, Nap!.{ inner: sleep(100000u64) });
+    spawn_detached(&mut rt, |&mut r| -> () {
+        let mut spins = 0u32;
+        while !(&mut r.cancelled()) && spins < 100000u32 { run(&mut r, sleep(10u64)); spins = spins + 1u32; }
+    });
+    let before = &mut rt.now();
+    &mut rt.drain(40u64);
+    if (&mut rt.tasks()) != 0u64 || (&mut rt.now()) > before + 200u64 { failed = failed + 1u32; }
     failed
 }
 
