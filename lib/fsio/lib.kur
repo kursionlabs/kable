@@ -2,7 +2,7 @@
 //! the caller's memory: a read lands in the caller's buffer only if it was not cancelled, and a write
 //! copies its bytes at submit. Handles are file descriptors; closing consumes the handle.
 
-use runtime::{Waiter, Call!, Outcome, Plan, Runner!};
+use runtime::{map, Waiter, Call!, Mapped!, Outcome, Plan, Runner!};
 use std::buffer::Buffer!;
 use std::option::Result;
 
@@ -18,6 +18,17 @@ exposed enum Mode { Read, ReadBeneath, Create, CreateBeneath }
 
 fn mode_code(mode: Mode) -> u64 {
     match mode { Read => 0u64, ReadBeneath => 1u64, Create => 2u64, CreateBeneath => 3u64 }
+}
+
+type Counts = Outcome[(usize, usize)];
+type Size! = Mapped![Call!, Counts, Outcome[u64]];
+type Close! = Mapped![Call!, Counts, Outcome[()]];
+
+fn length_of(r: Counts) -> Outcome[u64] {
+    match r { Done(pair) => { let (count, word) = pair; Outcome::Done.((word as u64)) }, Failed(code) => Outcome::Failed.(code), Cancelled => Outcome::Cancelled }
+}
+fn unit_of(r: Counts) -> Outcome[()] {
+    match r { Done(both) => Outcome::Done.(()), Failed(code) => Outcome::Failed.(code), Cancelled => Outcome::Cancelled }
 }
 
 /// An open file.
@@ -57,29 +68,8 @@ instance Plan[Open! -> (Outcome[File!], Buffer!)] {
 
 // ------------------------------------------------------------------- size --
 
-struct Size! { call: Call! }
-
 /// The file's length in bytes.
-fn size(&file: File!) -> Size! { Size!.{ call: Call!::new(kind_size(), 0u64, file.fd) } }
-
-instance Plan[Size! -> Outcome[u64]] {
-    fn stage(&mut task: Size!, &mut rt: Runner!) {
-        let mut { call } = task;
-        &mut call.stage(&mut rt);
-        task = Size!.{ call };
-    }
-    fn watch(&mut task: Size!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Size!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Size!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Size!, &mut rt: Runner!) -> Outcome[u64] {
-        let { call } = task;
-        match call.collect(&mut rt) {
-            Done(pair) => { let (count, word) = pair; Outcome::Done.((word as u64)) },
-            Failed(code) => Outcome::Failed.(code),
-            Cancelled => Outcome::Cancelled,
-        }
-    }
-}
+fn size(&file: File!) -> Size! { map(Call!::new(kind_size(), 0u64, file.fd), length_of) }
 
 // ------------------------------------------------------------- read and write --
 
@@ -150,29 +140,9 @@ instance Plan[WriteAt! -> (Outcome[usize], Buffer!)] {
 
 // ------------------------------------------------------------------ close --
 
-struct Close! { call: Call! }
-
 /// Closes the file, consuming its handle.
 fn close(file: File!) -> Close! {
     let { fd } = file;
-    Close!.{ call: Call!::new(kind_close(), 0u64, fd) }
+    map(Call!::new(kind_close(), 0u64, fd), unit_of)
 }
 
-instance Plan[Close! -> Outcome[()]] {
-    fn stage(&mut task: Close!, &mut rt: Runner!) {
-        let mut { call } = task;
-        &mut call.stage(&mut rt);
-        task = Close!.{ call };
-    }
-    fn watch(&mut task: Close!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Close!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Close!, &mut rt: Runner!) -> Outcome[()] {
-        let { call } = task;
-        match call.collect(&mut rt) {
-            Done(both) => Outcome::Done.(()),
-            Failed(code) => Outcome::Failed.(code),
-            Cancelled => Outcome::Cancelled,
-        }
-    }
-}

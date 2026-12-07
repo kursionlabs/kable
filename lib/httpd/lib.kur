@@ -504,7 +504,7 @@ fn serve_with(&mut runner: Runner!, listener: Listener!, config: Config,
     handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) {
     let live = unsafe new_counter();
     accept_loop(&mut runner, listener, config, live, handler);
-    &mut runner.wait();
+    &mut runner.run_until_idle();
     unsafe free_counter(live);
 }
 

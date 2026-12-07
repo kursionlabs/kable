@@ -6,7 +6,7 @@
 //! reuses, so a handle that outlives its socket finds nothing (the op fails with -9) instead of
 //! reaching freed memory. Closing consumes the handle.
 
-use runtime::{Waiter, Call!, Outcome, Plan, Runner!};
+use runtime::{map, Waiter, Call!, Mapped!, Outcome, Plan, Runner!};
 use std::buffer::Buffer!;
 use std::option::Result;
 
@@ -18,88 +18,43 @@ fn kind_write() -> u32 { 6u32 }
 fn kind_close() -> u32 { 7u32 }
 fn kind_shutdown() -> u32 { 14u32 }
 
+// Ops without a buffer are a `Call!` with the result turned into the service's own type.
+type Counts = Outcome[(usize, usize)];
+type Listen! = Mapped![Call!, Counts, Outcome[(Listener!, u16)]];
+type Accept! = Mapped![Call!, Counts, Outcome[Socket!]];
+type Connect! = Mapped![Call!, Counts, Outcome[Socket!]];
+type Close! = Mapped![Call!, Counts, Outcome[()]];
+type Shutdown! = Mapped![Call!, Counts, Outcome[()]];
+
+fn listener_of(r: Counts) -> Outcome[(Listener!, u16)] {
+    match r { Done(pair) => { let (port, handle) = pair; Outcome::Done.((Listener!.{ id: handle }, (port as u16))) }, Failed(code) => Outcome::Failed.(code), Cancelled => Outcome::Cancelled }
+}
+fn socket_of(r: Counts) -> Outcome[Socket!] {
+    match r { Done(pair) => { let (count, handle) = pair; Outcome::Done.(Socket!.{ id: handle }) }, Failed(code) => Outcome::Failed.(code), Cancelled => Outcome::Cancelled }
+}
+fn unit_of(r: Counts) -> Outcome[()] {
+    match r { Done(both) => Outcome::Done.(()), Failed(code) => Outcome::Failed.(code), Cancelled => Outcome::Cancelled }
+}
+
 /// A listening socket.
 struct Listener! { id: usize }
 
 /// A connected socket.
 struct Socket! { id: usize }
 
-struct Listen! { call: Call! }
-
 /// Binds 127.0.0.1:`port` (0 picks one) and listens. Gives the listener and the port it got.
-fn listen(port: u16) -> Listen! { Listen!.{ call: Call!::new(kind_listen(), (port as u64), 0usize) } }
+fn listen(port: u16) -> Listen! { map(Call!::new(kind_listen(), (port as u64), 0usize), listener_of) }
 
 /// Listens on an IPv4 address (`a.b.c.d` packed as `a<<24 | b<<16 | c<<8 | d`) instead of loopback.
 fn listen_at(address: u32, port: u16) -> Listen! {
-    Listen!.{ call: Call!::new(kind_listen(), (port as u64), (address as usize) | 4294967296usize) }
+    map(Call!::new(kind_listen(), (port as u64), (address as usize) | 4294967296usize), listener_of)
 }
-
-instance Plan[Listen! -> Outcome[(Listener!, u16)]] {
-    fn stage(&mut task: Listen!, &mut rt: Runner!) {
-        let mut { call } = task;
-        &mut call.stage(&mut rt);
-        task = Listen!.{ call };
-    }
-    fn watch(&mut task: Listen!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Listen!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Listen!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Listen!, &mut rt: Runner!) -> Outcome[(Listener!, u16)] {
-        let { call } = task;
-        match call.collect(&mut rt) {
-            Done(pair) => { let (port, handle) = pair; Outcome::Done.((Listener!.{ id: handle }, (port as u16))) },
-            Failed(code) => Outcome::Failed.(code),
-            Cancelled => Outcome::Cancelled,
-        }
-    }
-}
-
-struct Accept! { call: Call! }
 
 /// Takes the next connection. The listener is only named, not consumed: close it with `close_listener`.
-fn accept(&listener: Listener!) -> Accept! { Accept!.{ call: Call!::new(kind_accept(), 0u64, listener.id) } }
-
-instance Plan[Accept! -> Outcome[Socket!]] {
-    fn stage(&mut task: Accept!, &mut rt: Runner!) {
-        let mut { call } = task;
-        &mut call.stage(&mut rt);
-        task = Accept!.{ call };
-    }
-    fn watch(&mut task: Accept!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Accept!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Accept!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Accept!, &mut rt: Runner!) -> Outcome[Socket!] {
-        let { call } = task;
-        match call.collect(&mut rt) {
-            Done(pair) => { let (count, handle) = pair; Outcome::Done.(Socket!.{ id: handle }) },
-            Failed(code) => Outcome::Failed.(code),
-            Cancelled => Outcome::Cancelled,
-        }
-    }
-}
-
-struct Connect! { call: Call! }
+fn accept(&listener: Listener!) -> Accept! { map(Call!::new(kind_accept(), 0u64, listener.id), socket_of) }
 
 /// Connects to 127.0.0.1:`port`.
-fn connect(port: u16) -> Connect! { Connect!.{ call: Call!::new(kind_connect(), (port as u64), 0usize) } }
-
-instance Plan[Connect! -> Outcome[Socket!]] {
-    fn stage(&mut task: Connect!, &mut rt: Runner!) {
-        let mut { call } = task;
-        &mut call.stage(&mut rt);
-        task = Connect!.{ call };
-    }
-    fn watch(&mut task: Connect!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Connect!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Connect!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Connect!, &mut rt: Runner!) -> Outcome[Socket!] {
-        let { call } = task;
-        match call.collect(&mut rt) {
-            Done(pair) => { let (count, handle) = pair; Outcome::Done.(Socket!.{ id: handle }) },
-            Failed(code) => Outcome::Failed.(code),
-            Cancelled => Outcome::Cancelled,
-        }
-    }
-}
+fn connect(port: u16) -> Connect! { map(Call!::new(kind_connect(), (port as u64), 0usize), socket_of) }
 
 struct Read! { call: Call!, buffer: Buffer! }
 
@@ -167,59 +122,18 @@ instance Plan[Write! -> (Outcome[usize], Buffer!)] {
     }
 }
 
-struct Close! { call: Call! }
-
 /// Closes a socket, consuming its handle.
 fn close(socket: Socket!) -> Close! {
     let { id } = socket;
-    Close!.{ call: Call!::new(kind_close(), 0u64, id) }
+    map(Call!::new(kind_close(), 0u64, id), unit_of)
 }
 
 fn close_listener(listener: Listener!) -> Close! {
     let { id } = listener;
-    Close!.{ call: Call!::new(kind_close(), 0u64, id) }
+    map(Call!::new(kind_close(), 0u64, id), unit_of)
 }
-
-instance Plan[Close! -> Outcome[()]] {
-    fn stage(&mut task: Close!, &mut rt: Runner!) {
-        let mut { call } = task;
-        &mut call.stage(&mut rt);
-        task = Close!.{ call };
-    }
-    fn watch(&mut task: Close!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Close!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Close!, &mut rt: Runner!) -> Outcome[()] {
-        let { call } = task;
-        match call.collect(&mut rt) {
-            Done(both) => Outcome::Done.(()),
-            Failed(code) => Outcome::Failed.(code),
-            Cancelled => Outcome::Cancelled,
-        }
-    }
-}
-
-struct Shutdown! { call: Call! }
 
 /// Half-closes a socket: the peer reads what was sent, then end of stream. The socket stays usable
 /// for reading, so a server can let the peer finish before it closes.
-fn shutdown(&socket: Socket!) -> Shutdown! { Shutdown!.{ call: Call!::new(kind_shutdown(), 0u64, socket.id) } }
+fn shutdown(&socket: Socket!) -> Shutdown! { map(Call!::new(kind_shutdown(), 0u64, socket.id), unit_of) }
 
-instance Plan[Shutdown! -> Outcome[()]] {
-    fn stage(&mut task: Shutdown!, &mut rt: Runner!) {
-        let mut { call } = task;
-        &mut call.stage(&mut rt);
-        task = Shutdown!.{ call };
-    }
-    fn watch(&mut task: Shutdown!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Shutdown!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Shutdown!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Shutdown!, &mut rt: Runner!) -> Outcome[()] {
-        let { call } = task;
-        match call.collect(&mut rt) {
-            Done(both) => Outcome::Done.(()),
-            Failed(code) => Outcome::Failed.(code),
-            Cancelled => Outcome::Cancelled,
-        }
-    }
-}

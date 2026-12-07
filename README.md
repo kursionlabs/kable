@@ -102,7 +102,7 @@ scope.close();
 
 `Scope!['s]` and `Job![Out, 's]` share a brand and `Job!` is linear, so a job cannot outlive its scope
 or be forgotten. `spawn_detached` starts a fiber nobody collects, which the runtime frees when it
-returns; `rt.wait()` and `rt.drain(grace_ms)` wait for those.
+returns; `rt.run_until_idle()` and `rt.drain(grace_ms)` wait for those.
 
 **Stackless.** A plan can be a task of its own, written as a state machine with no stack. `scope.spawn_plan`
 returns a `Job!` and `spawn_plan_detached` returns nothing; the loop polls the plan when one of the ops it

@@ -25,7 +25,7 @@ fn fan_out(&mut runner: Runner!, counter: Shared[u32, 'k], tasks: u32) {
         spawn_detached(&mut runner, |&mut lane| bump(&mut lane, counter));
         started = started + 1;
     }
-    &mut runner.wait();
+    &mut runner.run_until_idle();
 }
 
 struct Tally { hog: u32, saw: u32 }
@@ -56,7 +56,7 @@ forall 'k.
 fn contend(&mut runner: Runner!, tally: Shared[Tally, 'k]) {
     spawn_detached(&mut runner, |&mut lane| hog(&mut lane, tally, 30));
     spawn_detached(&mut runner, |&mut lane| latecomer(&mut lane, tally));
-    &mut runner.wait();
+    &mut runner.run_until_idle();
 }
 
 fn main() -> i32 {

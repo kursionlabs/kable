@@ -25,7 +25,7 @@ fn fan_out(&mut rt: Runner!, counter: Shared[u32, 'k], tasks: u32) {
         spawn_detached(&mut rt, |&mut lane| bump(&mut lane, counter));
         started = started + 1u32;
     }
-    &mut rt.wait();
+    &mut rt.run_until_idle();
 }
 
 struct Tally { hog: u32, saw: u32 }
@@ -55,7 +55,7 @@ forall 'k.
 fn contend(&mut rt: Runner!, tally: Shared[Tally, 'k]) {
     spawn_detached(&mut rt, |&mut lane| hog(&mut lane, tally, 30u32));
     spawn_detached(&mut rt, |&mut lane| latecomer(&mut lane, tally));
-    &mut rt.wait();
+    &mut rt.run_until_idle();
 }
 
 /// A fiber holds the lock across a wait while the runner's own stack asks for it: the wait there is
@@ -72,7 +72,7 @@ fn own_stack(&mut rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
     let mut token = match cell.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
     let seen = cell.update(&mut token, |&mut n| n);
     cell.unlock(&mut rt, token);
-    &mut rt.wait();
+    &mut rt.run_until_idle();
     seen
 }
 

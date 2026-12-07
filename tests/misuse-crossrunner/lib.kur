@@ -10,7 +10,7 @@ fn main() -> i32 {
         let exists 's. scope = open_scope();
         let mut scope = scope;
         let job = spawn_fiber(&mut scope, &mut b, |&mut r| -> u32 { 7u32 });
-        &mut b.wait();
+        &mut b.run_until_idle();
         pack 's. (scope, job)
     });
     with_runner(Sim!::new(), |&mut a| -> i32 {

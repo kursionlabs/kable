@@ -10,7 +10,7 @@ fn main() -> i32 {
         });
         let b = spawn_fiber(&mut scope, &mut rt, |&mut r| -> i32 {
             // Steps the loop from inside a fiber: the loop may resume a fiber that is running.
-            &mut r.wait();
+            &mut r.run_until_idle();
             0i32
         });
         let x = &mut scope.collect(&mut rt, a);

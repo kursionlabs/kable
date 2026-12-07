@@ -148,7 +148,7 @@ fn spawn_sized(&mut scope: Scope!['s], &mut rt: Runner!, stack: usize, body: clo
 }
 
 /// Starts `body` on a fiber nobody collects: it runs until it returns, and the runtime frees it then.
-/// `Runner::wait` and `drain` wait for it.
+/// `Runner::run_until_idle` and `drain` wait for it.
 forall Env.
 fn spawn_detached(&mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> ()) {
     let ticket = reserve[()](&mut rt);

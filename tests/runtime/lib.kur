@@ -1,5 +1,5 @@
 use fiber::spawn as spawn_fiber;
-use runtime::{run, select, sleep, job_done, with_runner, open_scope, Outcome, Runner!, Scope!, Job!, Winner};
+use runtime::{run, select, sleep, job_done, spawn_plan, with_runner, open_scope, Outcome, Runner!, Scope!, Job!, Winner};
 use sim::Sim!;
 use std::io::stdout;
 use std::fmt::Write;
@@ -26,7 +26,7 @@ fn demo(&mut rt: Runner!) -> u32 {
         w
     });
     // A stackless job waiting on the fiber's end, which is just an op.
-    let watcher = &mut scope.spawn_plan(&mut rt, select(sleep(100u64), job_done(&fiber)));
+    let watcher = spawn_plan(&mut scope, &mut rt, select(sleep(100u64), job_done(&fiber)));
     let fw = &mut scope.collect(&mut rt, fiber);
     let (s, j, ww) = &mut scope.collect(&mut rt, watcher);
     let t = &mut rt.now();

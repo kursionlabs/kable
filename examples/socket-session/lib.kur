@@ -86,7 +86,7 @@ fn main() -> i32 {
         };
         f"Listening on 127.0.0.1:{port}\n".write(stdout()).dispose();
         accept_all(&mut rt, listener);
-        &mut rt.wait();
+        &mut rt.run_until_idle();
         0i32
     })
 }

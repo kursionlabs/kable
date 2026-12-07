@@ -1019,8 +1019,8 @@ impl Runner! {
         &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: after.shield, deadline: before, depth: depth - 1u32 });
     }
 
-    /// Drives every spawned task to its end, from the runner's own stack.
-    fn wait(&mut self) {
+    /// Drives the loop from the runner's own stack until every spawned task has ended (not callable from a task: it traps).
+    fn run_until_idle(&mut self) {
         while (&mut self.tasks()) > 0u64 { loop_step(&mut self); }
     }
 
@@ -1030,7 +1030,7 @@ impl Runner! {
         let end = &mut self.now() + grace;
         while (&mut self.tasks()) > 0u64 && (&mut self.now()) < end { loop_step(&mut self); }
         &mut self.cancel_all();
-        &mut self.wait();
+        &mut self.run_until_idle();
     }
 }
 
@@ -1125,6 +1125,69 @@ instance Plan[Select![A, B] -> (X, Y, Winner)] {
             Second => { &mut first.cancel(&mut rt); },
         }
         (first.collect(&mut rt), second.collect(&mut rt), winner)
+    }
+}
+
+
+/// Both plans, together: finishes when both have. Cancelling it cancels both, and each then reads as
+/// `Cancelled` (or its own result, if it finished first). Gives both outputs. Nest it for more.
+forall A, B.
+struct Both! { first: A, second: B }
+
+forall A, B.
+fn both(first: A, second: B) -> Both![A, B] { Both!.{ first, second } }
+
+forall A, B, X, Y where Plan[A -> X], Plan[B -> Y].
+instance Plan[Both![A, B] -> (X, Y)] {
+    fn stage(&mut task: Both![A, B], &mut rt: Runner!) {
+        let mut { first, second } = task;
+        &mut first.stage(&mut rt);
+        &mut second.stage(&mut rt);
+        task = Both!.{ first, second };
+    }
+    fn watch(&mut task: Both![A, B], &mut rt: Runner!, who: Waiter) {
+        let mut { first, second } = task;
+        &mut first.watch(&mut rt, who);
+        &mut second.watch(&mut rt, who);
+        task = Both!.{ first, second };
+    }
+    fn ready(&mut task: Both![A, B], &mut rt: Runner!) -> bool {
+        let mut { first, second } = task;
+        let a = &mut first.ready(&mut rt);
+        let b = &mut second.ready(&mut rt);
+        task = Both!.{ first, second };
+        a && b
+    }
+    fn cancel(&mut task: Both![A, B], &mut rt: Runner!) {
+        let mut { first, second } = task;
+        &mut first.cancel(&mut rt);
+        &mut second.cancel(&mut rt);
+        task = Both!.{ first, second };
+    }
+    fn collect(task: Both![A, B], &mut rt: Runner!) -> (X, Y) {
+        let { first, second } = task;
+        (first.collect(&mut rt), second.collect(&mut rt))
+    }
+}
+
+
+/// A plan whose result is changed by a plain function: services use it to turn a `Call!`'s counts
+/// into their own types without a plan of their own. `convert` runs once, at `collect`.
+forall P, Mid, Out.
+struct Mapped! { inner: P, convert: fn(Mid) -> Out }
+
+forall P, Mid, Out where Plan[P -> Mid].
+fn map(inner: P, convert: fn(Mid) -> Out) -> Mapped![P, Mid, Out] { Mapped!.{ inner, convert } }
+
+forall P, Mid, Out where Plan[P -> Mid].
+instance Plan[Mapped![P, Mid, Out] -> Out] {
+    fn stage(&mut task: Mapped![P, Mid, Out], &mut rt: Runner!) { &mut task.inner.stage(&mut rt) }
+    fn watch(&mut task: Mapped![P, Mid, Out], &mut rt: Runner!, who: Waiter) { &mut task.inner.watch(&mut rt, who) }
+    fn ready(&mut task: Mapped![P, Mid, Out], &mut rt: Runner!) -> bool { &mut task.inner.ready(&mut rt) }
+    fn cancel(&mut task: Mapped![P, Mid, Out], &mut rt: Runner!) { &mut task.inner.cancel(&mut rt) }
+    fn collect(task: Mapped![P, Mid, Out], &mut rt: Runner!) -> Out {
+        let { inner, convert } = task;
+        convert(inner.collect(&mut rt))
     }
 }
 
@@ -1309,7 +1372,7 @@ fn open_scope() -> exists 's. Scope!['s] {
 }
 
 /// Starts `plan` as a task nobody collects, polled by the loop: no stack. The runtime frees it when
-/// it finishes; `Runner::wait` and `drain` wait for it. This is how a plan starts a sibling.
+/// it finishes; `Runner::run_until_idle` and `drain` wait for it. This is how a plan starts a sibling.
 forall P where Plan[P -> ()].
 fn spawn_plan_detached(&mut rt: Runner!, plan: P) {
     let ticket = reserve[()](&mut rt);
@@ -1329,6 +1392,11 @@ unsafe fn install_detached(&mut rt: Runner!, ticket: Ticket![()], boxed: *u8,
     &mut rt.release(job);
     unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: child_ctl(&mut rt), detached: true, out: unsafe (out as *u8), step, park, drop, done: false, job: OpId.{ raw: 0usize } });
 }
+
+/// Starts `plan` as a task of its own in `scope`, polled by the loop: no stack. The plan twin of
+/// `fiber::spawn`, so both models start a task the same way.
+forall P, Out, 's where Plan[P -> Out].
+fn spawn_plan(&mut scope: Scope!['s], &mut rt: Runner!, plan: P) -> Job![Out, 's] { &mut scope.spawn_plan(&mut rt, plan) }
 
 forall Out, 's.
 impl Job![Out, 's] {

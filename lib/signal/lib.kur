@@ -1,29 +1,15 @@
 //! Process signals as a plan.
-use runtime::{Waiter, Call!, Outcome, Plan, Runner!};
+use runtime::{map, Call!, Mapped!, Outcome};
+
+type Termination! = Mapped![Call!, Outcome[(usize, usize)], Outcome[i32]];
+
+fn signal_of(r: Outcome[(usize, usize)]) -> Outcome[i32] {
+    match r { Done(pair) => { let (signal, word) = pair; Outcome::Done.((signal as i32)) }, Failed(code) => Outcome::Failed.(code), Cancelled => Outcome::Cancelled }
+}
 
 fn kind_signals() -> u32 { 8u32 }
 
-struct Termination! { call: Call! }
-
 /// Waits for SIGINT or SIGTERM; gives the signal number, or `Cancelled`. The signals are
 /// handled only while the wait is running.
-fn termination() -> Termination! { Termination!.{ call: Call!::new(kind_signals(), 0u64, 0usize) } }
+fn termination() -> Termination! { map(Call!::new(kind_signals(), 0u64, 0usize), signal_of) }
 
-instance Plan[Termination! -> Outcome[i32]] {
-    fn stage(&mut task: Termination!, &mut rt: Runner!) {
-        let mut { call } = task;
-        &mut call.stage(&mut rt);
-        task = Termination!.{ call };
-    }
-    fn watch(&mut task: Termination!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Termination!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Termination!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Termination!, &mut rt: Runner!) -> Outcome[i32] {
-        let { call } = task;
-        match call.collect(&mut rt) {
-            Done(pair) => { let (signal, word) = pair; Outcome::Done.((signal as i32)) },
-            Failed(code) => Outcome::Failed.(code),
-            Cancelled => Outcome::Cancelled,
-        }
-    }
-}

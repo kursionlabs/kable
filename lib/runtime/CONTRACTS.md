@@ -65,7 +65,7 @@ returns them. `within` can only tighten a bound; `shielded` holds a stop request
 only (the task still reads as cancelled afterwards). `Job::cancel` and `JobDone` (waiting for a task
 that is stopped asks that task to stop too) are safe: cancelling frees nothing. A detached task
 (`fiber::spawn_detached`) has no job; the runtime frees its stack and result when it finishes, and
-`wait` / `drain` wait for it.
+`run_until_idle` / `drain` wait for it.
 
 ## Fibers (the `fiber` package)
 
