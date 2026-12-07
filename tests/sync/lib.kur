@@ -1,13 +1,16 @@
 //! The lock on the virtual clock: exclusion across a wait, fair handoff, a plan task that waits for
 //! the lock, and the state coming back whole.
-use fiber::spawn_detached;
-use runtime::{run, sleep, with_runner, Runner!};
+use fiber::{spawn, spawn_detached};
+use runtime::{open_scope, run, sleep, with_runner, Runner!};
 use sim::Sim!;
+use std::process::trap;
+use std::cap::Exclusive!;
+use std::option::Option;
 use sync::{Shared, State!};
 
 forall 'k.
 fn bump(&mut rt: Runner!, counter: Shared[u32, 'k]) {
-    let mut token = counter.lock(&mut rt);
+    let mut token = match counter.lock(&mut rt) { Some(held) => held, None => trap() };
     let seen = counter.update(&mut token, |&mut n| n);
     // Everyone else parks on the lock while this task waits.
     run(&mut rt, sleep(1u64));
@@ -33,7 +36,7 @@ forall 'k.
 fn hog(&mut rt: Runner!, tally: Shared[Tally, 'k], rounds: u32) {
     let mut round = 0u32;
     while round < rounds {
-        let mut token = tally.lock(&mut rt);
+        let mut token = match tally.lock(&mut rt) { Some(held) => held, None => trap() };
         run(&mut rt, sleep(1u64));
         tally.update(&mut token, |&mut t| { t.hog = t.hog + 1u32; });
         tally.unlock(&mut rt, token);
@@ -60,17 +63,66 @@ fn contend(&mut rt: Runner!, tally: Shared[Tally, 'k]) {
 forall 'k.
 fn own_stack(&mut rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
     spawn_detached(&mut rt, |&mut lane| {
-        let mut token = cell.lock(&mut lane);
+        let mut token = match cell.lock(&mut lane) { Some(held) => held, None => trap() };
         run(&mut lane, sleep(10u64));
         cell.update(&mut token, |&mut n| { n = 7u32; });
         cell.unlock(&mut lane, token);
     });
     run(&mut rt, sleep(1u64));
-    let mut token = cell.lock(&mut rt);
+    let mut token = match cell.lock(&mut rt) { Some(held) => held, None => trap() };
     let seen = cell.update(&mut token, |&mut n| n);
     cell.unlock(&mut rt, token);
     &mut rt.wait();
     seen
+}
+
+/// A lock wait ends when it is cancelled, and no token is lost: a waiter still in line leaves it, a
+/// bound cuts a wait short, and a lock-order cycle (a parent holding the lock while it collects a
+/// child that waits for it) unwinds when the parent's wait is bounded.
+forall 'k.
+fn cancelling(&mut rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
+    let mut failed = 0u32;
+    let mut exists 's. scope = open_scope();
+    // 1. A queued waiter that is cancelled gets nothing; the lock stays usable.
+    let mut token = match cell.lock(&mut rt) { Some(held) => held, None => trap() };
+    let waiter = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {
+        match cell.lock(&mut lane) { Some(held) => { cell.unlock(&mut lane, held); 1u32 }, None => 0u32 }
+    });
+    run(&mut rt, sleep(5u64));
+    &waiter.cancel(&mut rt);
+    let got = &mut scope.collect(&mut rt, waiter);
+    if got != 0u32 { failed = failed + 1u32; }
+    cell.unlock(&mut rt, token);
+    // The line is empty again: the next lock is immediate.
+    let before = &mut rt.now();
+    let again = match cell.lock(&mut rt) { Some(held) => held, None => trap() };
+    cell.unlock(&mut rt, again);
+    if (&mut rt.now()) != before { failed = failed + 1u32; }
+    // 2. A bound ends a wait for a lock that stays held.
+    let held = match cell.lock(&mut rt) { Some(held) => held, None => trap() };
+    let limited = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {
+        let start = &mut lane.now();
+        let outcome: Option[Exclusive!['k]] = &mut lane.within(10u64, |&mut inner| -> Option[Exclusive!['k]] { cell.lock(&mut inner) });
+        match outcome { Some(t) => { cell.unlock(&mut lane, t); 0u32 }, None => if (&mut lane.now()) - start == 10u64 { 1u32 } else { 2u32 } }
+    });
+    let timed = &mut scope.collect(&mut rt, limited);
+    if timed != 1u32 { failed = failed + 1u32; }
+    // `try_with` ends the same way, and its closure does not run.
+    let tried: Option[u32] = &mut rt.within(10u64, |&mut inner| -> Option[u32] { cell.try_with(&mut inner, |&mut n| n) });
+    match tried { Some(v) => { failed = failed + 1u32; }, None => () }
+    cell.unlock(&mut rt, held);
+    // 3. A cycle: this task holds the lock and collects a child that waits for it. Bounded, it ends.
+    let cycle_held = match cell.lock(&mut rt) { Some(held) => held, None => trap() };
+    let child = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {
+        match cell.lock(&mut lane) { Some(t) => { cell.unlock(&mut lane, t); 1u32 }, None => 0u32 }
+    });
+    let bound = &mut rt.bound(20u64);
+    let outcome = &mut scope.collect(&mut rt, child);
+    &mut rt.unbound(bound);
+    if outcome != 0u32 { failed = failed + 1u32; }
+    cell.unlock(&mut rt, cycle_held);
+    scope.close();
+    failed
 }
 
 fn main() -> i32 {
@@ -86,6 +138,9 @@ fn main() -> i32 {
         let exists 'g. (own, cell) = State!::open(&mut rt, 0u32);
         let seen = own_stack(&mut rt, cell);
         own.into_inner(&mut rt);
-        if total == 50u32 && outcome.hog == 30u32 && outcome.saw < 10u32 && seen == 7u32 { 0i32 } else { 1i32 }
+        let exists 'h. (gone, lock) = State!::open(&mut rt, 0u32);
+        let cancelled = cancelling(&mut rt, lock);
+        gone.into_inner(&mut rt);
+        if total == 50u32 && outcome.hog == 30u32 && outcome.saw < 10u32 && seen == 7u32 && cancelled == 0u32 { 0i32 } else { 1i32 }
     })
 }

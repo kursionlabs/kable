@@ -9,8 +9,9 @@
 //!
 //! Waiting is one op per waiter (`new_flight`), which `unlock` completes for the longest waiter:
 //! the same park-and-wake every plan uses, so a lock waits in a fiber and in a plan alike.
-//! Tasks are served in the order they asked. The wait is not cancellable: a cancelled task still
-//! gets its turn (and its next wait is cancelled), so a token handed to it is never lost.
+//! Tasks are served in the order they asked. The wait can be cancelled: a waiter still in line
+//! leaves it and its `lock` answers `None`; one that `unlock` has already chosen keeps its turn and
+//! gets the token, so a token is never lost.
 use runtime::{run, CellRef, Flight!, OpId, Plan, Runner!};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
@@ -146,13 +147,41 @@ fn dequeue(&mut rt: Runner!, gate: Gate['k]) -> Option[OpId] {
     Option::Some.(first.id)
 }
 
+/// Takes the waiter whose op is `id` out of the line, if it is still there (`unlock` has not yet
+/// chosen it). True if it was removed.
+forall 'k.
+fn unqueue(&mut rt: Runner!, gate: Gate['k], id: OpId) -> bool {
+    let at = cell(&mut rt, gate);
+    let { token, reserved, head, tail } = unsafe *at;
+    let mut before = null();
+    let mut node = head;
+    while !is_null(node) {
+        let item = unsafe *(unsafe (node as *Node));
+        if item.id.same(id) {
+            if is_null(before) {
+                unsafe *at = Cell!.{ token, reserved, head: item.next, tail: if is_null(item.next) { null() } else { tail } };
+            } else {
+                let previous = unsafe *(unsafe (before as *Node));
+                unsafe *(unsafe (before as *Node)) = Node.{ id: previous.id, next: item.next };
+                unsafe *at = Cell!.{ token, reserved, head, tail: if is_null(item.next) { before } else { tail } };
+            }
+            (unsafe HeapAllocator::adopt_raw(node)).dispose();
+            return true;
+        }
+        before = node;
+        node = item.next;
+    }
+    unsafe *at = Cell!.{ token, reserved, head, tail };
+    false
+}
+
 /// Waits for the token. With the token free the plan finishes at once; otherwise it queues, and
 /// `unlock` completes its op and hands it the token.
 forall 'k.
 struct Acquire! { gate: Gate['k], op: Flight!, token: Option[Exclusive!['k]] }
 
 forall 'k.
-instance Plan[Acquire!['k] -> Exclusive!['k]] {
+instance Plan[Acquire!['k] -> Option[Exclusive!['k]]] {
     fn stage(&mut task: Acquire!['k], &mut rt: Runner!) {
         let { gate, op, token } = task;
         match token { Some(held) => trap(), None => () }
@@ -172,14 +201,24 @@ instance Plan[Acquire!['k] -> Exclusive!['k]] {
     fn ready(&mut task: Acquire!['k], &mut rt: Runner!) -> bool {
         match &task.token { Some => true, None => &mut rt.op_done((&task.op.id())) }
     }
-    // A waiter in line cannot leave it: its turn comes, and the token is handed on at `unlock`.
-    fn cancel(&mut task: Acquire!['k], &mut rt: Runner!) {}
-    fn collect(task: Acquire!['k], &mut rt: Runner!) -> Exclusive!['k] {
+    // A waiter still in line leaves it, and the wait ends as cancelled. One that `unlock` has
+    // already chosen keeps its turn: the token is reserved for it, so it gets the token and the
+    // cancel is too late. The token is never lost either way.
+    fn cancel(&mut task: Acquire!['k], &mut rt: Runner!) {
+        match &task.token {
+            Some => (),
+            None => {
+                if unqueue(&mut rt, task.gate, (&task.op.id())) { &mut rt.cancel(&task.op); }
+            },
+        }
+    }
+    fn collect(task: Acquire!['k], &mut rt: Runner!) -> Option[Exclusive!['k]] {
         let { gate, op, token } = task;
+        let status = &mut rt.op_status((&op.id()));
         &mut rt.release(op);
         match token {
-            Some(token) => token,
-            None => take_reserved(&mut rt, gate),
+            Some(token) => Option::Some.(token),
+            None => if status == 0i32 { Option::Some.(take_reserved(&mut rt, gate)) } else { Option::None },
         }
     }
 }
@@ -193,8 +232,9 @@ impl Shared[S, 'k] {
     }
 
     /// Takes the write capability, parking the task while another holds it. Tasks are served in the
-    /// order they asked.
-    fn lock(self, &mut rt: Runner!) -> Exclusive!['k] { run(&mut rt, self.acquire()) }
+    /// order they asked. The wait can be cancelled (the task was asked to stop, or its deadline
+    /// passed): then there is no token and the result is `None`, and the task is no longer in line.
+    fn lock(self, &mut rt: Runner!) -> Option[Exclusive!['k]] { run(&mut rt, self.acquire()) }
 
     /// Returns the capability, handing it to the longest waiter if there is one.
     fn unlock(self, &mut rt: Runner!, token: Exclusive!['k]) {
@@ -216,11 +256,35 @@ impl Shared[S, 'k] {
         self.value.update(&mut token, change)
     }
 
+    /// As `with`, but the wait for the lock can be cancelled: `None` if the task was asked to stop or
+    /// its deadline passed first, and then `change` did not run. `change` must be `Copy` (it captures
+    /// nothing linear), because on that path it is dropped unused; a closure that captures a linear
+    /// value uses `with`.
+    forall Output, Env where Copy[Env].
+    fn try_with(self, &mut rt: Runner!, change: closure[Env](&mut _: S) -> Output) -> Option[Output] {
+        match self.lock(&mut rt) {
+            Some(token) => {
+                let mut token = token;
+                let output = self.value.update(&mut token, change);
+                self.unlock(&mut rt, token);
+                Option::Some.(output)
+            },
+            None => Option::None,
+        }
+    }
+
     /// Runs `change` on the value under the lock. `change` cannot wait, so the lock is held only
     /// briefly, and it cannot reach this state again: the capability it would need is already lent.
+    /// The wait for the lock is not cancellable here (see `lock`).
     forall Output.
     fn with(self, &mut rt: Runner!, change: closure(&mut _: S) -> Output) -> Output {
-        let mut token = self.lock(&mut rt);
+        // The wait is shielded: `change` has to run exactly once, and it cannot wait, so the lock is
+        // held only for an instant. Use `lock` for a wait that a deadline or a cancel can end.
+        let token = match &mut rt.shielded(|&mut lane| -> Option[Exclusive!['k]] { self.lock(&mut lane) }) {
+            Some(held) => held,
+            None => trap(),
+        };
+        let mut token = token;
         let output = self.value.update(&mut token, change);
         self.unlock(&mut rt, token);
         output

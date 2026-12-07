@@ -191,6 +191,11 @@ struct Runner! { core: exists 'k. Core!['k] }
 /// harmless to observe (a stale one reads as done), so it is Copy and plans keep it freely.
 struct OpId { raw: usize }
 
+impl OpId {
+    /// Whether both name the same op.
+    fn same(self, other: OpId) -> bool { self.raw == other.raw }
+}
+
 /// An op in flight, owned. Minted by `submit_timer` (and a service's own submit); `cancel`
 /// borrows it and `release` consumes it, so only the owner can cancel or free an op. There is
 /// no `Dispose`: a plan that holds one must release it in `collect`.

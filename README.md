@@ -138,7 +138,10 @@ takes the write capability with `lock`, which parks while another task holds it 
 order they asked, and returns it with `unlock`. `update` needs the capability, so two accesses cannot
 overlap, and a nested update is a compile error. `with(&mut rt, |&mut value| ...)` holds the lock for one
 call that cannot wait. `acquire()` is the same wait as a plan, for a task that is a state machine. The
-wait is not cancellable: a cancelled task still takes its turn, so the lock never stays held.
+wait of `lock` can be cancelled (a deadline or a stop request): it then answers `None`, the task leaves the
+line, and a token `unlock` had already reserved for it is not lost. `with` shields its wait, since its
+closure must run exactly once; `try_with` is the cancellable form for a closure that captures nothing linear (`where Copy[Env]`), and answers
+`None` if the wait was cut short; use it or `lock` where a stuck lock must not hang the task.
 
 ### Backends and testing without a network
 
