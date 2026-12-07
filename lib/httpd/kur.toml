@@ -27,3 +27,6 @@ path="../net"
 
 [dependencies.reactor]
 path="../reactor"
+
+[dependencies.fs]
+path="../fs"

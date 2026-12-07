@@ -15,3 +15,6 @@ path="../async"
 
 [dependencies.task]
 path="../task"
+
+[dependencies.fs]
+path="../fs"

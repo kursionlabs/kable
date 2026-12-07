@@ -1,37 +1,40 @@
 //! Serves regular files beneath the process working directory, one straight-line
 //! handler: open the file, pick the range from the head, stream the bytes.
-use uv::Uv;
+use fs::Files;
+use reactor::Reactor;
+use net::Net;
 use std::fmt::Write;
-use async::{FileErrorKind, OpenedFile!, Runner!, file_error_kind, open_file_beneath_cwd};
+use async::{FileErrorKind, Runner!, Scope!};
+use task::driver::Plan;
 use http::{Method, Response!, ResponseHead};
 use package::{Request!, stream};
-use socket::Socket!;
 use std::buffer::Buffer!;
 use std::option::Option;
 use std::str::Str;
 use std::time::Duration;
-use task::Completion;
+use task::{Completion, Discard, Pull, StreamOutcome};
 
 /// Serves a request beneath the working directory. Keep that directory fixed while the server runs.
-fn serve_from_cwd(&mut runner: Runner![Uv], &mut request: Request![Socket!]) -> Response! {
+forall R, So, L, F, S, Read where Reactor[R], Sized[R], Net[R -> So, L], Sized[So], Files[R -> F, S],
+    Discard[S], Pull[S -> Read], Plan[Read, Scope! -> (S, StreamOutcome[Buffer!])].
+fn serve_from_cwd(&mut runner: Runner![R], &mut request: Request![So]) -> Response! {
     match &request.method() {
         Get | Head => (),
         _ => return Response!::method_not_allowed("GET, HEAD"),
     }
-    let mut path = match file_path(&mut request.target()) {
+    let path = match file_path(&mut request.target()) {
         Some(path) => path,
         None => return Response!::rejected(400),
     };
+    let mut path = path;
     let content_type = path_type(&mut path);
-    let mut exists 'k. (access, bytes, restore) = path.open();
-    let plan = open_file_beneath_cwd(&access, bytes.as_str());
-    restore.restore(access).dispose();
+    let plan = Files[R -> F, S]::open(path);
 
     match &mut runner.run_with_deadline(plan, Duration::from_secs(2)) {
         Ready(file) => file_reply(&mut runner, &mut request, file, content_type),
         TimedOut => Response!::rejected(504),
         Cancelled => Response!::rejected(408),
-        Failed(failure) => Response!::rejected(match file_error_kind(failure) {
+        Failed(failure) => Response!::rejected(match Files[R -> F, S]::error_kind(failure) {
             NotFound | NotADirectory | SymlinkLoop | CrossDevice | InvalidInput => 404,
             PermissionDenied | TooLarge => 403,
             Other => 500,
@@ -39,12 +42,14 @@ fn serve_from_cwd(&mut runner: Runner![Uv], &mut request: Request![Socket!]) -> 
     }
 }
 
-fn file_reply(&mut runner: Runner![Uv], &mut request: Request![Socket!], file: OpenedFile!, content_type: Str['static]) -> Response! {
+forall R, So, L, F, S, Read where Reactor[R], Sized[R], Net[R -> So, L], Sized[So], Files[R -> F, S],
+    Discard[S], Pull[S -> Read], Plan[Read, Scope! -> (S, StreamOutcome[Buffer!])].
+fn file_reply(&mut runner: Runner![R], &mut request: Request![So], file: F, content_type: Str['static]) -> Response! {
     let mut file = file;
-    let total = &mut file.len();
+    let total = Files[R -> F, S]::length(&mut file);
     let (status, start, count) = &mut request.select_range(total);
     let head = ResponseHead::new(200, content_type).with_range(status, start, total);
-    stream::stream(&mut runner, head, Option::Some.(count), file.chunks(start, count))
+    stream::stream(&mut runner, head, Option::Some.(count), Files[R -> F, S]::chunks(file, start, count))
 }
 
 fn hex(byte: u8) -> Option[u8] {

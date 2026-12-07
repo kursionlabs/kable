@@ -30,3 +30,6 @@ path="../../lib/http"
 
 [dependencies.httpd]
 path="../../lib/httpd"
+
+[dependencies.fs]
+path="../../lib/fs"

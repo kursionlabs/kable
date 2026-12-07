@@ -17,3 +17,6 @@ path="../net"
 
 [dependencies.task]
 path="../task"
+
+[dependencies.fs]
+path="../fs"

@@ -32,6 +32,7 @@ struct Sim {
     uint16_t next_port;
     struct SignalWait *signals;
     int terminated;
+    struct SimFile *files;
 };
 
 /* Completions of simulated I/O are posted here and delivered by the next turn. */
@@ -152,11 +153,14 @@ void kable_sim_timer_cancel(uint8_t *raw_timer) {
 }
 
 /* Lets closing callbacks finish. A timer still pending is a leak. */
+static void free_files(Sim *sim);
+
 void kable_sim_close(uint8_t *raw) {
     Sim *sim = (Sim *)raw;
     run_jobs(sim);
     drain_closing(sim);
     if (sim->timers) abort();
+    free_files(sim);
     free(sim);
 }
 
@@ -621,3 +625,126 @@ uint64_t kable_sim_advance(uint8_t *raw, uint64_t ms) {
     round_of_events(sim);
     return sim->clock;
 }
+
+/* ---- simulated files ----
+   Files are byte strings registered by name; the newest registration of a name
+   wins and older ones stay readable by handles already open. Opening and
+   reading post their completion, and cancelling one lets it arrive. */
+typedef struct SimFile {
+    char *path;
+    size_t path_len;
+    uint8_t *data;
+    size_t len;
+    struct SimFile *next;
+} SimFile;
+
+static void free_files(Sim *sim) {
+    while (sim->files) {
+        SimFile *file = sim->files;
+        sim->files = file->next;
+        free(file->path);
+        free(file->data);
+        free(file);
+    }
+}
+
+void kable_sim_file_put(uint8_t *raw, const uint8_t *path, size_t path_len, const uint8_t *data, size_t len) {
+    Sim *sim = (Sim *)raw;
+    SimFile *file = calloc(1, sizeof *file);
+    if (!file) abort();
+    file->path = malloc(path_len ? path_len : 1);
+    file->data = malloc(len ? len : 1);
+    if (!file->path || !file->data) abort();
+    memcpy(file->path, path, path_len);
+    memcpy(file->data, data, len);
+    file->path_len = path_len;
+    file->len = len;
+    file->next = sim->files;
+    sim->files = file;
+}
+
+typedef struct {
+    int reading;
+    char *path;
+    size_t path_len;
+    SimFile *file;
+    uint64_t offset;
+    size_t limit;
+    int32_t status;
+    size_t count;
+    void (*ready)(uint8_t *);
+    uint8_t *context;
+} FileRequest;
+
+uint8_t *kable_sim_file_open_new(const uint8_t *path, size_t path_len) {
+    FileRequest *request = calloc(1, sizeof *request);
+    if (!request) abort();
+    request->path = malloc(path_len ? path_len : 1);
+    if (!request->path) abort();
+    memcpy(request->path, path, path_len);
+    request->path_len = path_len;
+    return (uint8_t *)request;
+}
+
+uint8_t *kable_sim_file_read_new(uint8_t *file, uint64_t offset, size_t limit) {
+    FileRequest *request = calloc(1, sizeof *request);
+    if (!request) abort();
+    request->reading = 1;
+    request->file = (SimFile *)file;
+    request->offset = offset;
+    request->limit = limit;
+    return (uint8_t *)request;
+}
+
+static void finish_file(uint8_t *raw) {
+    FileRequest *request = (FileRequest *)raw;
+    request->ready(request->context);
+}
+
+int32_t kable_sim_file_start(uint8_t *raw, uint8_t *native, void (*ready)(uint8_t *), uint8_t *context) {
+    FileRequest *request = (FileRequest *)raw;
+    Sim *sim = (Sim *)native;
+    request->ready = ready;
+    request->context = context;
+    if (request->reading) {
+        SimFile *file = request->file;
+        if (request->offset < file->len) {
+            size_t remaining = file->len - (size_t)request->offset;
+            request->count = remaining < request->limit ? remaining : request->limit;
+        }
+    } else {
+        request->status = -2; /* ENOENT */
+        for (SimFile *file = sim->files; file; file = file->next) {
+            if (file->path_len == request->path_len && !memcmp(file->path, request->path, file->path_len)) {
+                request->file = file;
+                request->status = 0;
+                break;
+            }
+        }
+    }
+    post(sim, finish_file, raw);
+    return 0;
+}
+
+uint8_t kable_sim_file_stop(uint8_t *raw) { (void)raw; return 1; }
+
+/* Returns 0 and the file with its length, or a negative error. Frees the request. */
+int32_t kable_sim_file_open_collect(uint8_t *raw, uint8_t **file, uint64_t *len) {
+    FileRequest *request = (FileRequest *)raw;
+    int32_t status = request->status;
+    if (status == 0) { *file = (uint8_t *)request->file; *len = request->file->len; }
+    free(request->path);
+    free(request);
+    return status;
+}
+
+/* Returns the bytes read, at the pointer, valid until the request is freed. */
+size_t kable_sim_file_read_count(uint8_t *raw, uint8_t **bytes) {
+    FileRequest *request = (FileRequest *)raw;
+    *bytes = request->count ? request->file->data + request->offset : NULL;
+    return request->count;
+}
+
+void kable_sim_file_free(uint8_t *raw) { free(raw); }
+
+uint64_t kable_sim_file_length(uint8_t *file) { return ((SimFile *)file)->len; }

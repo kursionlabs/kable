@@ -6,7 +6,7 @@ use std::str::Str;
 use std::time::Duration;
 use async::{Runner!, with_runner};
 use async::event::{Waiter!, open_event};
-use httpd::{Config, Response!, serve_until_terminated_with};
+use httpd::{Config, Response!, serve_until_terminated_with, static_files};
 use net::Net;
 use std::buffer::Buffer!;
 use std::process::trap;
@@ -169,6 +169,45 @@ fn http_scenario() -> (bool, u64) {
 }
 
 
+/// Static files from the simulated filesystem: a hit, a ranged hit, and a miss.
+fn static_client(&mut runner: Runner![Sim], port: u16) -> bool {
+    // A response arrives as a head and then a body, so each request gets its own connection.
+    let first = match Sim::connect(&mut runner, port) { Ok(client) => client, Err(code) => { trap() } };
+    let (first, hit) = exchange(&mut runner, first, "GET /note.txt HTTP/1.1\r\nHost: sim\r\n\r\n");
+    let (hit, hit_ok) = shape(hit, "HTTP/1.1 200", b'\n');
+    hit.dispose();
+    Net[Sim -> SimSocket!, SimListener!]::close_socket(first);
+    let second = match Sim::connect(&mut runner, port) { Ok(client) => client, Err(code) => { trap() } };
+    let (second, ranged) = exchange(&mut runner, second,
+        "GET /note.txt HTTP/1.1\r\nHost: sim\r\nRange: bytes=0-4\r\n\r\n");
+    let (ranged, ranged_ok) = shape(ranged, "HTTP/1.1 206", b'\n');
+    ranged.dispose();
+    Net[Sim -> SimSocket!, SimListener!]::close_socket(second);
+    let third = match Sim::connect(&mut runner, port) { Ok(client) => client, Err(code) => { trap() } };
+    let (third, missing) = exchange(&mut runner, third, "GET /absent.txt HTTP/1.1\r\nHost: sim\r\n\r\n");
+    let (missing, missing_ok) = shape(missing, "HTTP/1.1 404", b'\n');
+    missing.dispose();
+    Net[Sim -> SimSocket!, SimListener!]::close_socket(third);
+    Sim::terminate(&mut runner);
+    hit_ok && ranged_ok && missing_ok
+}
+
+fn static_scenario() -> bool {
+    with_runner(Sim::new(), |&mut runner| {
+        Sim::put_file(&mut runner, "note.txt", "served from memory\n");
+        let listener = match Net[Sim -> SimSocket!, SimListener!]::listen(&mut runner, "127.0.0.1", 0) {
+            Ok(listener) => listener,
+            Err(code) => trap(),
+        };
+        let mut listener = listener;
+        let port = Net[Sim -> SimSocket!, SimListener!]::port(&mut listener);
+        let client = &mut runner.spawn(|&mut lane| static_client(&mut lane, port));
+        serve_until_terminated_with(&mut runner, listener, Config::default(),
+            |&mut lane, &mut request| static_files::serve_from_cwd(&mut lane, &mut request));
+        client.collect(&mut runner)
+    })
+}
+
 /// An application task that waits for three raises of an event, then for a timer.
 forall R where Reactor[R], Sized[R].
 fn app_task(&mut runner: Runner![R], waiter: Waiter!, then_ms: u64) -> u32 {
@@ -260,5 +299,7 @@ fn main() -> i32 {
     f"sim hosted ok={hosted}\n".write(stdout()).dispose();
     let (served, waited) = http_scenario();
     f"sim http ok={served} waited={waited}\n".write(stdout()).dispose();
-    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && threaded && hosted && served && waited == 2500 { 0i32 } else { 1i32 }
+    let files = static_scenario();
+    f"sim static ok={files}\n".write(stdout()).dispose();
+    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && threaded && hosted && served && waited == 2500 && files { 0i32 } else { 1i32 }
 }

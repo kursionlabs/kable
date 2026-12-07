@@ -2,7 +2,8 @@
 use package::{event, lock, operation};
 use package::operation::OperationPlan!;
 use package::file_request::{
-    FileRequest!, collect_chunk_count, collect_descriptor, collect_read, kable_file_chunk, kable_file_new,
+    FileRequest!, collect_chunk_count, collect_descriptor, collect_read, kable_file_chunk, kable_file_free, kable_file_new,
+    kable_file_start, kable_file_stop,
     kable_file_write_chunk,
 };
 use std::heap::HeapAllocator;
@@ -137,6 +138,30 @@ fn open_file(&cx: C, path: Str['k]) -> FilePathPlan![OpenedFile!] {
 forall C, 'k where Read[C -> 'k].
 fn open_file_beneath_cwd(&cx: C, path: Str['k]) -> FilePathPlan![OpenedFile!] {
     unsafe file_path_plan(&cx, path, 0, OPEN_BENEATH, collect_opened_file)
+}
+
+/// Plans opening a regular file beneath the working directory as one native
+/// operation, so a backend-neutral `Files` instance can hand it out.
+fn open_beneath_plan(path: Buffer!) -> OperationPlan![Buffer!, Completion[OpenedFile!]] {
+    let mut exists 'k. (access, bytes, restore) = path.open();
+    let named = c_string(&access, bytes.as_str());
+    restore.restore(access).dispose();
+    OperationPlan!.{
+        state: named, prepare: prepare_open, start: kable_file_start, stop: kable_file_stop,
+        finish: finish_open, context: null(), id: Option::None,
+    }
+}
+
+fn prepare_open(&mut path: Buffer!) -> *u8 {
+    unsafe kable_file_new(unsafe &path.as_ptr(), &path.len(), 0, OPEN_BENEATH)
+}
+
+fn finish_open(path: Buffer!, request: *u8, completion: Completion[()]) -> Completion[OpenedFile!] {
+    path.dispose();
+    if is_null(request) { return Completion::Failed.(Failure::InvalidResult); }
+    let outcome = completion.and_then(|unit| unsafe collect_opened_file(request));
+    unsafe kable_file_free(request);
+    outcome
 }
 
 /// Creates a new regular file. An existing destination causes an error.

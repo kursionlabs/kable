@@ -2,7 +2,8 @@
 //! time jumps to the next timer once every task is parked, so runs are instant
 //! and deterministic. It is the second implementation of `Reactor`, which keeps
 //! the runtime honest about what it assumes of libuv.
-use async::{OperationPlan!, Runner!};
+use async::{FileErrorKind, OperationPlan!, Runner!};
+use fs::Files;
 use net::{Net, Signals};
 use reactor::{Reactor, Turn};
 use std::buffer::Buffer!;
@@ -11,7 +12,7 @@ use std::mem::alloca;
 use std::option::{Option, Result};
 use std::ptr::{is_null, null};
 use std::str::Str;
-use task::{Completion, Failure, StreamOutcome};
+use task::{Completion, Discard, Failure, Pull, StreamOutcome};
 
 extern "C" fn kable_sim_open() -> *u8;
 extern "C" fn kable_sim_close(sim: *u8) -> ();
@@ -24,11 +25,32 @@ extern "C" fn kable_sim_timer_cancel(timer: *u8) -> ();
 extern "C" fn kable_sim_post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> ();
 extern "C" fn kable_sim_advance(sim: *u8, ms: u64) -> u64;
 
+extern "C" fn kable_sim_file_put(sim: *u8, path: *u8, path_len: usize, data: *u8, len: usize) -> ();
+extern "C" fn kable_sim_file_open_new(path: *u8, path_len: usize) -> *u8;
+extern "C" fn kable_sim_file_read_new(file: *u8, offset: u64, limit: usize) -> *u8;
+extern "C" fn kable_sim_file_start(request: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_sim_file_stop(request: *u8) -> u8;
+extern "C" fn kable_sim_file_open_collect(request: *u8, file: *(*u8), len: *u64) -> i32;
+extern "C" fn kable_sim_file_read_count(request: *u8, bytes: *(*u8)) -> usize;
+extern "C" fn kable_sim_file_free(request: *u8) -> ();
+
 /// The handle to one simulated world.
 exposed struct Sim { world: *u8 }
 
 impl Sim {
     fn new() -> Sim { Sim.{ world: unsafe kable_sim_open() } }
+
+    /// Registers a file under a path relative to the working directory, such as
+    /// "index.html". A later registration of the same path replaces it for new opens.
+    fn put_file(&mut runner: Runner![Sim], path: Str['static], contents: Str['static]) {
+        let error = unsafe alloca[i32]();
+        let world = unsafe &mut runner.event_loop(error);
+        let name = Buffer!::new().put(path);
+        let data = Buffer!::new().put(contents);
+        unsafe kable_sim_file_put(world, unsafe &name.as_ptr(), &name.len(), unsafe &data.as_ptr(), &data.len());
+        name.dispose();
+        data.dispose();
+    }
 }
 
 fn mode_code(mode: Turn) -> u8 {
@@ -284,6 +306,93 @@ instance Signals[Sim] {
         OperationPlan!.{
             state: (), prepare: prepare_signal, start: kable_sim_signal_start,
             stop: kable_sim_signal_stop, finish: finish_signal, context: null(), id: Option::None,
+        }
+    }
+}
+
+/// A file registered with `Sim::put_file`, opened for reading.
+struct SimFile! { raw: *u8, length: u64 }
+
+/// Up to length bytes of an open file, read in chunks from offset.
+struct SimChunks! { file: SimFile!, offset: u64, remaining: u64 }
+
+const SIM_CHUNK: u64 = 64 * 1024;
+
+fn prepare_open(&mut path: Buffer!) -> *u8 {
+    unsafe kable_sim_file_open_new(unsafe &path.as_ptr(), &path.len())
+}
+
+fn finish_open(path: Buffer!, request: *u8, completion: Completion[()]) -> Completion[SimFile!] {
+    path.dispose();
+    let file = unsafe alloca[*u8]();
+    let length = unsafe alloca[u64]();
+    unsafe *file = null();
+    let status = unsafe kable_sim_file_open_collect(request, file, length);
+    completion.and_then(|unit| {
+        if status < 0 { Completion::Failed.(Failure::Operation.(status)) }
+        else { Completion::Ready.(SimFile!.{ raw: unsafe *file, length: unsafe *length }) }
+    })
+}
+
+fn prepare_chunk(&mut state: SimChunks!) -> *u8 {
+    let mut { file, offset, remaining } = state;
+    let limit = if remaining < SIM_CHUNK { remaining } else { SIM_CHUNK };
+    let request = unsafe kable_sim_file_read_new(file.raw, offset, limit as usize);
+    state = SimChunks!.{ file, offset, remaining };
+    request
+}
+
+fn finish_chunk(state: SimChunks!, request: *u8, completion: Completion[()]) -> (SimChunks!, StreamOutcome[Buffer!]) {
+    let mut { file, offset, remaining } = state;
+    let bytes = unsafe alloca[*u8]();
+    let count = unsafe kable_sim_file_read_count(request, bytes);
+    let mut outcome = match completion {
+        Ready => if count == 0 { StreamOutcome::Eof }
+                 else { StreamOutcome::Item.(unsafe Buffer!::with_capacity(count).write_raw(unsafe *bytes, count)) },
+        TimedOut => StreamOutcome::TimedOut,
+        Cancelled => StreamOutcome::Cancelled,
+        Failed(failure) => StreamOutcome::Failed.(failure),
+    };
+    unsafe kable_sim_file_free(request);
+    (SimChunks!.{ file, offset: offset + count as u64, remaining: remaining - count as u64 }, outcome)
+}
+
+instance Pull[SimChunks! -> OperationPlan![SimChunks!, (SimChunks!, StreamOutcome[Buffer!])]] {
+    /// Plans a read of at most 64 KiB and advances only by the bytes read.
+    fn next(source: SimChunks!) -> OperationPlan![SimChunks!, (SimChunks!, StreamOutcome[Buffer!])] {
+        OperationPlan!.{
+            state: source, prepare: prepare_chunk, start: kable_sim_file_start,
+            stop: kable_sim_file_stop, finish: finish_chunk, context: null(), id: Option::None,
+        }
+    }
+}
+
+instance Discard[SimChunks!] {
+    fn discard(chunks: SimChunks!) {
+        let { file, offset, remaining } = chunks;
+        let { raw, length } = file;
+    }
+}
+
+instance Files[Sim -> SimFile!, SimChunks!] {
+    fn open(path: Buffer!) -> OperationPlan![Buffer!, Completion[SimFile!]] {
+        OperationPlan!.{
+            state: path, prepare: prepare_open, start: kable_sim_file_start,
+            stop: kable_sim_file_stop, finish: finish_open, context: null(), id: Option::None,
+        }
+    }
+    fn length(&mut file: SimFile!) -> u64 {
+        let mut { raw, length } = file;
+        file = SimFile!.{ raw, length };
+        length
+    }
+    fn chunks(file: SimFile!, offset: u64, length: u64) -> SimChunks! {
+        SimChunks!.{ file, offset, remaining: length }
+    }
+    fn error_kind(failure: Failure) -> FileErrorKind {
+        match failure {
+            Operation(code) => if code == -2 { FileErrorKind::NotFound } else { FileErrorKind::Other },
+            _ => FileErrorKind::Other,
         }
     }
 }

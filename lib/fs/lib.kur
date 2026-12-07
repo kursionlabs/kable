@@ -1,0 +1,20 @@
+//! Reading files as a capability of a backend.
+//!
+//! `Files[R -> F, S]` says backend `R` can open files, with open-file type `F`
+//! and chunk-source type `S`. The source is whatever `stream` can pull from, so
+//! a file server is written once and runs on libuv or on the simulator.
+use async::{FileErrorKind, OperationPlan!};
+use std::buffer::Buffer!;
+use task::{Completion, Failure};
+
+forall Self -> F, S.
+trait Files {
+    /// Plans opening a regular file beneath the working directory. The plan
+    /// takes the path, and a failure keeps the backend's raw code.
+    fn open(path: Buffer!) -> OperationPlan![Buffer!, Completion[F]];
+    fn length(&mut file: F) -> u64;
+    /// Owns the file and reads up to length bytes starting at offset.
+    fn chunks(file: F, offset: u64, length: u64) -> S;
+    /// Classifies a failure of `open` or of a chunk read.
+    fn error_kind(failure: Failure) -> FileErrorKind;
+}

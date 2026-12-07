@@ -21,3 +21,6 @@ path="../../lib/httpd"
 
 [dependencies.uv]
 path="../../lib/uv"
+
+[dependencies.fs]
+path="../../lib/fs"
