@@ -1,0 +1,123 @@
+//! A backend of your own: a virtual clock and a mailbox, written in this file and nothing else. It
+//! serves three op kinds (timers, `put`, `take`) and records completions; the runtime does the rest, so
+//! the same `run`, `select`, `within`, fibers and plans work on it unchanged. This is the whole plug-in
+//! point: `submit`, `cancel`, `poll`, `turn`, `now`, `close`.
+//!
+//! The demo: a consumer fiber takes three messages, a producer fiber puts one every 10 ms, and a
+//! `within` budget cuts a take that no message answers.
+use fiber::spawn;
+use runtime::{map, open_scope, run, sleep, with_runner, Call!, Completion, Mapped!, Op, Outcome, Runner!, Turn, timer_kind};
+use std::collections::vec::OwnedVec!;
+use std::fmt::Write;
+use std::io::stdout;
+use std::option::Option;
+
+fn kind_put() -> u32 { 200u32 }
+fn kind_take() -> u32 { 201u32 }
+
+exposed struct Due { due: u64, id: usize }
+
+/// The world: a clock, armed timers, finished completions, queued messages, and takers waiting.
+struct Mail! {
+    clock: u64, timers: OwnedVec![Due], done: OwnedVec![Completion], messages: OwnedVec![usize], takers: OwnedVec![usize],
+}
+
+fn finish(&mut m: Mail!, id: usize, value: usize) { &mut m.done.push(Completion.{ id, status: 0i32, value }); }
+
+instance runtime::Backend[Mail!] {
+    fn submit(&mut b: Mail!, id: usize, op: Op) -> i32 {
+        if op.kind == timer_kind() {
+            let due = b.clock + op.a;
+            &mut b.timers.push(Due.{ due, id });
+        } else if op.kind == kind_put() {
+            if (&mut b.takers.len()) > 0usize {
+                let taker = match &mut b.takers.remove(0usize) { Some(t) => t, None => 0usize };
+                finish(&mut b, taker, op.a as usize);
+            } else { &mut b.messages.push(op.a as usize); }
+            finish(&mut b, id, 0usize);
+        } else if op.kind == kind_take() {
+            if (&mut b.messages.len()) > 0usize {
+                let message = match &mut b.messages.remove(0usize) { Some(v) => v, None => 0usize };
+                finish(&mut b, id, message);
+            } else { &mut b.takers.push(id); }
+        } else { return -22i32; }
+        0i32
+    }
+    fn cancel(&mut b: Mail!, id: usize) -> () {
+        let mut i = 0usize;
+        while i < (&mut b.timers.len()) { if (&mut b.timers.at(i)).id == id { &mut b.timers.remove(i); } else { i = i + 1usize; } }
+        let mut j = 0usize;
+        while j < (&mut b.takers.len()) { if (&mut b.takers.at(j)) == id { &mut b.takers.remove(j); } else { j = j + 1usize; } }
+    }
+    fn poll(&mut b: Mail!) -> Option[Completion] { &mut b.done.remove(0usize) }
+    fn turn(&mut b: Mail!, mode: Turn) -> bool {
+        if (&mut b.done.len()) > 0usize { return true; }
+        if (&mut b.timers.len()) == 0usize { return false; }
+        match mode { Poll => return true, Block => () }
+        // Jump the clock to the earliest timer and fire everything due then.
+        let mut due = (&mut b.timers.at(0usize)).due;
+        let mut i = 1usize;
+        while i < (&mut b.timers.len()) { let d = (&mut b.timers.at(i)).due; if d < due { due = d; } i = i + 1usize; }
+        b.clock = due;
+        let mut k = 0usize;
+        while k < (&mut b.timers.len()) {
+            let timer = &mut b.timers.at(k);
+            if timer.due <= due { &mut b.timers.remove(k); finish(&mut b, timer.id, 0usize); } else { k = k + 1usize; }
+        }
+        true
+    }
+    fn now(&mut b: Mail!) -> u64 { b.clock }
+    fn close(b: Mail!) -> () {
+        let { clock, timers, done, messages, takers } = b;
+        timers.dispose(); done.dispose(); messages.dispose(); takers.dispose();
+    }
+}
+
+fn mail() -> Mail! {
+    Mail!.{ clock: 0u64, timers: OwnedVec![Due]::new(), done: OwnedVec![Completion]::new(), messages: OwnedVec![usize]::new(), takers: OwnedVec![usize]::new() }
+}
+
+// The plans a service would export: a `Call!` with the result turned into the service's own type.
+type Take! = Mapped![Call!, Outcome[(usize, usize)], Outcome[usize]];
+type Put! = Mapped![Call!, Outcome[(usize, usize)], Outcome[()]];
+
+fn message_of(r: Outcome[(usize, usize)]) -> Outcome[usize] {
+    match r { Done(pair) => { let (status, word) = pair; Outcome::Done.(word) }, Failed(code) => Outcome::Failed.(code), Cancelled => Outcome::Cancelled }
+}
+fn unit_of(r: Outcome[(usize, usize)]) -> Outcome[()] {
+    match r { Done(pair) => Outcome::Done.(()), Failed(code) => Outcome::Failed.(code), Cancelled => Outcome::Cancelled }
+}
+fn take() -> Take! { map(Call!::new(kind_take(), 0u64, 0usize), message_of) }
+fn put(value: u64) -> Put! { map(Call!::new(kind_put(), value, 0usize), unit_of) }
+
+fn main() -> i32 {
+    with_runner(mail(), |&mut rt| -> i32 {
+        let mut exists 's. scope = open_scope();
+        let producer = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {
+            let mut n = 1u64;
+            while n <= 3u64 { run(&mut lane, sleep(10u64)); run(&mut lane, put(n * 100u64)); n = n + 1u64; }
+            0u32
+        });
+        let consumer = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {
+            let mut sum = 0u32;
+            let mut n = 0u32;
+            while n < 3u32 {
+                match run(&mut lane, take()) {
+                    Done(message) => { let t = &mut lane.now(); f"took {message} at t={t}\n".write(stdout()).dispose(); sum = sum + (message as u32); },
+                    Failed(code) => (),
+                    Cancelled => (),
+                }
+                n = n + 1u32;
+            }
+            // Nothing more is coming: a budget cuts the take.
+            let cut = &mut lane.within(25u64, |&mut inner| -> bool { match run(&mut inner, take()) { Cancelled => true, Done(m) => false, Failed(code) => false } });
+            if cut { sum } else { 0u32 }
+        });
+        let a = &mut scope.collect(&mut rt, producer);
+        let sum = &mut scope.collect(&mut rt, consumer);
+        let end = &mut rt.now();
+        scope.close();
+        f"sum={sum}, the last take was cut at t={end}\n".write(stdout()).dispose();
+        if a == 0u32 && sum == 600u32 && end == 55u64 { 0i32 } else { 1i32 }
+    })
+}

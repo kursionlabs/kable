@@ -1257,6 +1257,8 @@ def check_sim_examples(directory):
         "fan-out": b"worker 1 ended first, at t=10\nresults: -1 7 -1, done at t=10\n",
         "bounded-channel": b"sum=36 (in order), producer's last send at t=50, consumer done at t=80, left over 0\n",
         "connection-pool": b"4 served, 1 gave up: 41 (41 = yes), done at t=40, connections back in the pool: 2\n",
+        "custom-backend": b"took 100 at t=10\ntook 200 at t=20\ntook 300 at t=30\nsum=600, the last take was cut at t=55\n",
+        "echo-pair": b"fiber echo: 11 bytes, client got 11; plan echo: 11 bytes, client got 11; sockets left open: 0\n",
         "tcp-proxy": b"client sent 12 and got 12 back; server echoed 12; proxy moved 24; sockets left open: 0\n",
     }
     for name, output in expected.items():

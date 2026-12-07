@@ -401,6 +401,16 @@ Each shows one part of the task model on its own:
 - [file-copy](examples/file-copy/lib.kur): copying with `fsio`, with an optional budget for each write.
   A write is whole or an error to the caller, so a failure reports only the bytes written whole.
 
+Written to test the design, each on the simulator with exact output (their headers say where the design
+hurts as well as where it reads well):
+
+- [retry-budget](examples/retry-budget/lib.kur): retry inside per-try and overall budgets, with injected refusals and latency.
+- [fan-out](examples/fan-out/lib.kur): the first failure cancels the other workers; `select` being binary shows.
+- [tcp-proxy](examples/tcp-proxy/lib.kur): a half-closing proxy as one task; a socket cannot be split into halves.
+- [bounded-channel](examples/bounded-channel/lib.kur) and [connection-pool](examples/connection-pool/lib.kur): built on the `sync` condition.
+- [custom-backend](examples/custom-backend/lib.kur): a clock and a mailbox as a `Backend` of your own, about 60 lines.
+- [echo-pair](examples/echo-pair/lib.kur): one echo server as a fiber and as a hand-written plan, side by side.
+
 ## Code and checks
 
 - `kable/`: command-line program and built-in routes
