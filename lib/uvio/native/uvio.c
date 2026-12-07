@@ -178,11 +178,13 @@ static void connection_arrived(uv_stream_t *server, int status) {
     }
 }
 
-static int op_listen(Uvio *state, uintptr_t id, uint64_t port, uint8_t **out) {
+/* `address` has bit 32 set when the caller names one (IPv4, host order in the low 32 bits); otherwise loopback. */
+static int op_listen(Uvio *state, uintptr_t id, uint64_t port, uint64_t address_bits, uint8_t **out) {
     Sock *sock = sock_new(state);
     if (!sock) return -12;
     struct sockaddr_in address;
     uv_ip4_addr("127.0.0.1", (int)port, &address);
+    if (address_bits >> 32) address.sin_addr.s_addr = htonl((uint32_t)address_bits);
     int status = uv_tcp_bind(&sock->tcp, (const struct sockaddr *)&address, 0);
     if (status == 0) status = uv_listen((uv_stream_t *)&sock->tcp, 128, connection_arrived);
     if (status < 0) { sock_close(sock); return status; }
@@ -355,6 +357,7 @@ typedef struct Work {
     uint8_t *target;   /* where the caller wants a read's bytes */
     int status;
     int cancelled;
+    int close_after;   /* the file was closed while this work ran: the last such work closes the fd */
     struct Work *next, *prev;
 } Work;
 
@@ -413,6 +416,11 @@ static void work_done(uv_work_t *request, int status) {
     if (work->prev) work->prev->next = work->next; else state->works = work->next;
     if (work->next) work->next->prev = work->prev;
     if (status < 0) work->status = status;
+    if (work->close_after) {
+        int busy = 0;
+        for (Work *other = state->works; other; other = other->next) if (other->fd == work->fd) busy = 1;
+        if (!busy) close(work->fd);
+    }
     if (work->cancelled) {
         if (work->kind == FILE_OPEN && work->status >= 0) close(work->status);
     } else {
@@ -451,6 +459,17 @@ static int work_submit(Uvio *state, uintptr_t id, int kind, int mode, int fd, ui
     if (state->works) state->works->prev = work;
     state->works = work;
     return 0;
+}
+
+/* Closes a file now, unless work on the pool still uses it: then the last of that work closes it, so
+   a descriptor is never closed (and reused) under a running read. Reports whether it closed now. */
+static int file_close(Uvio *state, int fd) {
+    int busy = 0;
+    for (Work *work = state->works; work; work = work->next) {
+        if (work->fd == fd && (work->kind == FILE_READ || work->kind == FILE_WRITE)) { work->close_after = 1; busy = 1; }
+    }
+    if (busy) return 0;
+    return close(fd) == 0 ? 0 : uv_translate_sys_error(errno);
 }
 
 static void work_cancel(Uvio *state, uintptr_t id) {
@@ -531,7 +550,7 @@ int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a,
     (void)b;
     switch (kind) {
     case 1: return kable_uvio_timer(raw, id, a);
-    case 2: return op_listen(state, id, a, (uint8_t **)buffer);
+    case 2: return op_listen(state, id, a, (uint64_t)(uintptr_t)handle, (uint8_t **)buffer);
     case 3: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_accept(sock, id, (uint8_t **)buffer) : -9; }
     case 4: return op_connect(state, id, a, (uint8_t **)buffer);
     case 5: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_read(sock, id, buffer, len) : -9; }
@@ -549,7 +568,7 @@ int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a,
     case FILE_READ: return work_submit(state, id, FILE_READ, 0, (int)(uintptr_t)handle, a, NULL, len, buffer);
     case FILE_WRITE: return work_submit(state, id, FILE_WRITE, 0, (int)(uintptr_t)handle, a, buffer, len, NULL);
     case FILE_CLOSE: {
-        int status = close((int)(uintptr_t)handle) == 0 ? 0 : uv_translate_sys_error(errno);
+        int status = file_close(state, (int)(uintptr_t)handle);
         record(state, id, status);
         return 0;
     }

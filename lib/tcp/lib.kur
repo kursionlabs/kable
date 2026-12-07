@@ -29,6 +29,11 @@ struct Listen! { call: Call! }
 /// Binds 127.0.0.1:`port` (0 picks one) and listens. Gives the listener and the port it got.
 fn listen(port: u16) -> Listen! { Listen!.{ call: call_new(kind_listen(), (port as u64), 0usize) } }
 
+/// Listens on an IPv4 address (`a.b.c.d` packed as `a<<24 | b<<16 | c<<8 | d`) instead of loopback.
+fn listen_at(address: u32, port: u16) -> Listen! {
+    Listen!.{ call: call_new(kind_listen(), (port as u64), (address as usize) | 4294967296usize) }
+}
+
 instance Plan[Listen! -> Result[(Listener!, u16), i32]] {
     fn stage(&mut task: Listen!, &mut rt: Runner!) {
         let mut { call } = task;
