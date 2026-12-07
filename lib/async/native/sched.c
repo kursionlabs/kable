@@ -30,6 +30,7 @@ typedef struct Task {
     struct Task *all_next;
     struct Task *all_prev;
     int swept;
+    int woken_inline; /* done ran while the task itself was running */
 } Task;
 
 typedef struct Runner {
@@ -90,6 +91,9 @@ static void start_ready(Runner *runner) {
 static void wake_task(void *context) {
     Task *task = context;
     Runner *runner = task->runner;
+    /* A scope can join while its own task is still running, when the task cancels it before
+       parking. There is nothing to resume: the task just must not park. */
+    if (runner->current == task) { task->woken_inline = 1; return; }
     resume_task(task);
     start_ready(runner);
 }
@@ -108,21 +112,23 @@ int kable_runner_run(uint8_t *raw_runner, uint8_t *scope, size_t root, uint64_t 
     uint8_t *native, KableTimerStart timer_start, KableTimerCancel timer_cancel, uint64_t now) {
     Runner *runner = (Runner *)raw_runner;
     uint64_t *own = runner->current ? &runner->current->deadline : &runner->deadline;
-    if (*own && (!timed || *own < end_ms)) { end_ms = *own; timed = 1; }
+    /* A bound is stored as its time plus one, so that zero can mean "none". */
+    if (*own && (!timed || *own - 1 < end_ms)) { end_ms = *own - 1; timed = 1; }
     if (runner->current) {
         Task *task = runner->current;
         if (kable_scope_start(scope, root, native, timer_start, timer_cancel, now, end_ms, timed,
                 wake_task, task)) {
             task->scope = scope;
             /* A cancelled task cancels whatever it starts next. */
+            task->woken_inline = 0;
             if (task->cancelled && !task->shield) kable_scope_cancel(task->scope);
-            park_task(task);
+            if (!task->woken_inline) park_task(task);
+            task->woken_inline = 0;
             task->scope = NULL;
         }
         return 0;
     }
-    kable_scope_start(scope, root, native, timer_start, timer_cancel, now, end_ms, timed, NULL, NULL);
-    return 1;
+    return kable_scope_start(scope, root, native, timer_start, timer_cancel, now, end_ms, timed, NULL, NULL);
 }
 
 uint8_t *kable_runner_new(void) {
@@ -170,9 +176,14 @@ void kable_task_cancel(uint8_t *raw) {
     task->cancelled = 1;
     /* A shielded task is marked cancelled but keeps its plans running. */
     if (task->shield) return;
-    if (task->scope) kable_scope_cancel(task->scope);
+    /* Cancelling a scope can run the task to its end, and a detached task frees itself
+       there, so nothing may touch the task afterwards. A task is parked in a scope or in
+       a join, never both. */
+    uint8_t *scope = task->scope;
+    Task *waiting_on = task->waiting_on;
+    if (scope) kable_scope_cancel(scope);
     /* A task parked in collect asks the task it waits for to stop too. */
-    if (task->waiting_on) kable_task_cancel((uint8_t *)task->waiting_on);
+    else if (waiting_on) kable_task_cancel((uint8_t *)waiting_on);
 }
 
 /* Waits for a task to end. From another task this parks and returns 0. From outside
@@ -198,13 +209,13 @@ uint8_t kable_task_finished(uint8_t *raw) { return ((Task *)raw)->finished != 0;
 void kable_task_release(uint8_t *raw) { free(raw); }
 
 /* Bounds every plan the current task, or the code outside any task, starts
-   from now on, until the absolute time end_ms. Returns the previous bound for
+   from now on, until the absolute time end_ms. Returns the previous bound, opaque, for
    kable_runner_restore_deadline. A bound can only tighten inside another one. */
 uint64_t kable_runner_deadline(uint8_t *raw, uint64_t end) {
     Runner *runner = (Runner *)raw;
     uint64_t *own = runner->current ? &runner->current->deadline : &runner->deadline;
     uint64_t previous = *own;
-    if (!previous || end < previous) *own = end;
+    if (!previous || end + 1 < previous) *own = end + 1;
     return previous;
 }
 

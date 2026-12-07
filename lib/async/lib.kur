@@ -48,6 +48,7 @@ extern "C" fn kable_scope_startable(scope: *u8) -> i32;
 extern "C" fn kable_scope_fail(scope: *u8, error: i32) -> ();
 extern "C" fn kable_scope_expired(scope: *u8) -> u8;
 extern "C" fn kable_scope_require_joined(scope: *u8) -> ();
+extern "C" fn kable_scope_joined(scope: *u8) -> u8;
 extern "C" fn kable_runner_free(loop: *u8) -> ();
 extern "C" fn kable_runner_spawn(runner: *u8, entry: unsafe fn(*u8, *u8) -> (), argument: *u8, detached: u8) -> *u8;
 extern "C" fn kable_runner_deadline(runner: *u8, end_ms: u64) -> u64;
@@ -536,7 +537,7 @@ impl Scope! {
         let outside = unsafe kable_runner_run(runner, raw, root, end_ms, timed, native,
             timer_start_for[R], timer_cancel_for[R], now);
         if outside != 0 {
-            if unsafe reactor_turn(reactor, Turn::Until) { trap(); }
+            unsafe turn_until_joined(raw, reactor);
             unsafe kable_scope_require_joined(raw);
             unsafe reactor_require_idle(reactor);
         }
@@ -776,10 +777,21 @@ unsafe fn wait_all(runner: *u8, reactor: *R) -> () {
     unsafe wait_loop(runner, reactor)
 }
 
+/// Turns the backend until the scope has joined. Each turn waits for one round of events, so a
+/// handle that is held for the outside world (an open event) cannot keep this waiting after
+/// the scope is done.
+forall R where Backend[R].
+unsafe fn turn_until_joined(scope: *u8, reactor: *R) -> () {
+    if unsafe kable_scope_joined(scope) != 0u8 { return; }
+    unsafe reactor_turn(reactor, Turn::Once);
+    if unsafe kable_scope_joined(scope) == 0u8 && !unsafe reactor_alive(reactor) { trap(); }
+    unsafe turn_until_joined(scope, reactor)
+}
+
 forall R where Backend[R].
 unsafe fn wait_loop(runner: *u8, reactor: *R) -> () {
     if unsafe kable_runner_tasks(runner) == 0u64 { return; }
-    unsafe reactor_turn(reactor, Turn::Until);
+    unsafe reactor_turn(reactor, Turn::Once);
     unsafe kable_runner_start_ready(runner);
     if unsafe kable_runner_tasks(runner) != 0u64 && !unsafe reactor_alive(reactor) { trap(); }
     unsafe wait_loop(runner, reactor)
@@ -817,7 +829,9 @@ unsafe fn drain_loop(runner: *u8, reactor: *R, end: u64, swept: bool) -> () {
     }
     unsafe reactor_turn(reactor, Turn::Once);
     unsafe kable_runner_start_ready(runner);
-    if unsafe kable_runner_tasks(runner) != 0u64 && !unsafe reactor_alive(reactor) { trap(); }
+    // With nothing left to wake it, the sweep at the end of the grace period is what ends the tasks.
+    let sweep_due = !swept && unsafe reactor_now(reactor) >= end;
+    if unsafe kable_runner_tasks(runner) != 0u64 && !unsafe reactor_alive(reactor) && !sweep_due { trap(); }
     unsafe drain_loop(runner, reactor, end, swept)
 }
 

@@ -38,5 +38,6 @@ int kable_scope_startable(uint8_t *scope);
 void kable_scope_fail(uint8_t *scope, int32_t error);
 uint8_t kable_scope_expired(uint8_t *scope);
 void kable_scope_require_joined(uint8_t *scope);
+uint8_t kable_scope_joined(uint8_t *scope);
 
 #endif

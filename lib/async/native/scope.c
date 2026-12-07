@@ -294,6 +294,8 @@ void kable_scope_fail(uint8_t *raw, int32_t error) { ((Scope *)raw)->start_error
 
 uint8_t kable_scope_expired(uint8_t *raw) { return ((Scope *)raw)->deadline_expired; }
 
+uint8_t kable_scope_joined(uint8_t *raw) { return report((Scope *)raw, JOINED, 0) != 0; }
+
 /* Aborts if the scope still has work in flight. */
 void kable_scope_require_joined(uint8_t *raw) {
     if (report((Scope *)raw, PENDING, 0)) abort();

@@ -297,6 +297,70 @@ fn file_scenario(&mut runner: Runner![R], path: Str['static]) -> bool {
     wrote && again && length == 11
 }
 
+/// Waits for an event nobody raises, after a first wait that the task's cancellation cuts short.
+/// Returns 1 for a cancelled sleep plus 10 for a cancelled event wait.
+forall R where Backend[R].
+fn parked_victim(&mut runner: Runner![R], waiter: Waiter!) -> u32 {
+    let slept = nap(&mut runner, 30000);
+    let (waiter, outcome) = &mut runner.run(waiter.wait());
+    waiter.close();
+    let extra = match outcome { Cancelled => 10u32, _ => 0u32 };
+    slept + extra
+}
+
+/// An event wait retires the moment it is cancelled, so a cancelled task that starts one must not
+/// be resumed by its own cancellation. Also drains a detached task parked on an event.
+forall R where Backend[R].
+fn cancel_scenario(&mut runner: Runner![R]) -> bool {
+    let (trigger, waiter) = open_event(&mut runner);
+    let (other, spare) = open_event(&mut runner);
+    let mut early = &mut runner.spawn(|&mut lane| parked_victim(&mut lane, waiter));
+    &mut early.cancel();
+    let first = early.collect(&mut runner);
+
+    // Cancelled while asleep, then the next wait starts cancelled.
+    let mut late = &mut runner.spawn(|&mut lane| parked_victim(&mut lane, spare));
+    let watcher = &mut runner.spawn(|&mut lane| {
+        &mut lane.run(sleep(Duration::from_millis(5)));
+        0u32
+    });
+    watcher.collect(&mut runner);
+    &mut late.cancel();
+    let second = late.collect(&mut runner);
+
+    // Waiting for a task the cancel_all of a drain ends while it frees itself.
+    let (third, spare_waiter) = open_event(&mut runner);
+    &mut runner.spawn_detached(|&mut lane| {
+        let (waiter, outcome) = &mut lane.run(spare_waiter.wait());
+        waiter.close();
+    });
+    &mut runner.drain(Duration::from_millis(5));
+    trigger.release();
+    other.release();
+    third.release();
+    first == 11 && second == 11 && &mut runner.tasks() == 0
+}
+
+/// A trigger held for the outside world must not keep a finished run, wait or deadline waiting,
+/// and a bound that is already spent ends the wait it covers.
+forall R where Backend[R].
+fn held_scenario(&mut runner: Runner![R]) -> bool {
+    let (trigger, waiter) = open_event(&mut runner);
+    let before = &mut runner.now();
+    &mut runner.run(sleep(Duration::from_millis(5)));
+    let ran = &mut runner.now() - before >= 5;
+    &mut runner.spawn_detached(|&mut lane| { &mut lane.run(sleep(Duration::from_millis(5))); });
+    &mut runner.wait();
+    let spent = match &mut runner.run_with_deadline(sleep(Duration::from_millis(50)), Duration::from_millis(0)) {
+        Ready => false,
+        _ => true,
+    };
+    let bounded = &mut runner.within(Duration::from_millis(0), |&mut lane| nap(&mut lane, 100));
+    trigger.release();
+    waiter.close();
+    ran && spent && bounded == 1
+}
+
 /// An application task that waits for three raises of an event, then for a timer.
 forall R where Backend[R].
 fn app_task(&mut runner: Runner![R], waiter: Waiter!, then_ms: u64) -> u32 {
@@ -367,6 +431,8 @@ fn run_all(&mut runner: Runner![R]) -> u32 {
     if !cancellation(&mut runner) { failed = failed + 1; }
     if !stress(&mut runner) { failed = failed + 2; }
     if !ordering(&mut runner) { failed = failed + 4; }
+    if !cancel_scenario(&mut runner) { failed = failed + 8; }
+    if !held_scenario(&mut runner) { failed = failed + 16; }
     failed
 }
 
