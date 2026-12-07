@@ -1,0 +1,17 @@
+[package]
+name="retry_budget"
+source_root="."
+kind="executable"
+entry="main"
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.runtime]
+path="../../lib/runtime"
+
+[dependencies.sim]
+path="../../lib/sim"
+
+[dependencies.tcp]
+path="../../lib/tcp"

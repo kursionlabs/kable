@@ -1,0 +1,88 @@
+//! Retry inside budgets, on the simulator's virtual clock. Each try is bounded (`within`), the whole
+//! effort is bounded by an outer budget, and the pause between tries is just a `sleep` that the outer
+//! budget can cut. The simulator refuses the first connections and delays the rest, so every number
+//! printed here is exact.
+//!
+//! What this shows: nesting budgets needs no extra machinery, and `Cancelled` is the one case a retry
+//! loop must not retry: it is the outer budget (or a stop request) speaking.
+use runtime::{run, sleep, with_runner, Outcome, Runner!};
+use sim::{fail_next, latency, open_sockets, Sim!};
+use std::fmt::Write;
+use std::io::stdout;
+use std::process::trap;
+use std::option::Result;
+use tcp::{close, close_listener, connect, listen};
+
+fn kind_connect() -> u32 { 4u32 }
+
+/// How one try ended.
+exposed enum Try { Connected, Refused(i32), TimedOut }
+
+fn attempt(&mut rt: Runner!, port: u16) -> Try {
+    match run(&mut rt, connect(port)) {
+        Done(socket) => {
+            // Closing consumes the handle, so a cut here would leak the socket: finish it under a shield.
+            let closed = &mut rt.shielded(|&mut inner| -> Outcome[()] { run(&mut inner, close(socket)) });
+            Try::Connected
+        },
+        Failed(code) => Try::Refused.(code),
+        Cancelled => Try::TimedOut,
+    }
+}
+
+/// Tries up to `tries` times, each bounded to `per_try` ms, pausing `pause` ms (doubling) between
+/// them. Gives the number of the try that connected, or 0 when it gave up or was cut.
+fn retry(&mut rt: Runner!, port: u16, tries: u32, per_try: u64, overall: u64) -> u32 {
+    let start = &mut rt.now();
+    let mut number = 1u32;
+    let mut pause = 10u64;
+    let mut won = 0u32;
+    let mut live = true;
+    while live && number <= tries {
+        let result = &mut rt.within(per_try, |&mut lane| -> Try { attempt(&mut lane, port) });
+        let t = &mut rt.now() - start;
+        match result {
+            Connected => { f"  try {number}: connected at t={t}\n".write(stdout()).dispose(); won = number; live = false; },
+            Refused(code) => { f"  try {number}: refused ({code}) at t={t}\n".write(stdout()).dispose(); },
+            TimedOut => {
+                // A try cut by the outer budget reads the same as one cut by its own: the time tells which.
+                if t >= overall { f"  try {number}: cut by the overall budget at t={t}\n".write(stdout()).dispose(); }
+                else { f"  try {number}: timed out at t={t}\n".write(stdout()).dispose(); }
+            },
+        }
+        if live {
+            // The pause is an ordinary wait. If the outer budget (or a stop) cuts it, stop retrying.
+            match run(&mut rt, sleep(pause)) {
+                Done(unit) => (),
+                Failed(code) => { live = false; },
+                Cancelled => { live = false; },
+            }
+            pause = pause * 2u64;
+            number = number + 1u32;
+        }
+    }
+    won
+}
+
+fn main() -> i32 {
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
+        let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+        // 1. Two refusals, then a slow but good connect: the third try wins.
+        f"refused twice, then 15 ms of latency:\n".write(stdout()).dispose();
+        run(&mut rt, fail_next(kind_connect(), -111i32, 2u32));
+        run(&mut rt, latency(15u64));
+        let first = &mut rt.within(400u64, |&mut lane| -> u32 { retry(&mut lane, port, 4u32, 20u64, 400u64) });
+        // 2. Every connect takes 100 ms and each try is cut at 20: the outer 70 ms budget ends the effort.
+        f"100 ms of latency, 70 ms overall:\n".write(stdout()).dispose();
+        run(&mut rt, latency(100u64));
+        let start = &mut rt.now();
+        let second = &mut rt.within(70u64, |&mut lane| -> u32 { retry(&mut lane, port, 4u32, 20u64, 70u64) });
+        let spent = &mut rt.now() - start;
+        f"  gave up after {spent} ms\n".write(stdout()).dispose();
+        run(&mut rt, latency(0u64));
+        run(&mut rt, close_listener(listener));
+        let open = match run(&mut rt, open_sockets()) { Done(n) => n, Failed(code) => 99usize, Cancelled => 99usize };
+        f"  sockets left open: {open}\n".write(stdout()).dispose();
+        if first == 3u32 && second == 0u32 && spent == 70u64 && open == 0usize { 0i32 } else { 1i32 }
+    })
+}

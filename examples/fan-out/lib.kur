@@ -1,0 +1,51 @@
+//! Fan-out, fan-in where the first failure cancels the rest, on the virtual clock. Three workers run
+//! as fibers; the parent finds out which ended first, and if it failed, cancels the others and still
+//! collects them (a cancelled task has to be collected to give its stack back).
+//!
+//! What this shows, honestly: `select` is binary, so "whichever of three ends first" is a nest of
+//! two selects and a match on two winners. It works, and every result is accounted for, but it does
+//! not scale to a dynamic number of workers. That is the missing piece (a `select` over a set).
+use fiber::spawn;
+use runtime::{job_done, open_scope, run, select, sleep, with_runner, Job!, Runner!, Winner};
+use sim::Sim!;
+use std::fmt::Write;
+use std::io::stdout;
+
+/// Works for `ms`, then reports `code` (0 is success). A cancelled worker reports -1.
+fn work(&mut rt: Runner!, ms: u64, code: i32) -> i32 {
+    match run(&mut rt, sleep(ms)) { Done(unit) => code, Failed(e) => e, Cancelled => -1i32 }
+}
+
+/// Which of three jobs ends first: 0, 1 or 2.
+forall 's.
+fn first_of(&mut rt: Runner!, &a: Job![i32, 's], &b: Job![i32, 's], &c: Job![i32, 's]) -> u32 {
+    let (x, rest, outer) = run(&mut rt, select(job_done(&a), select(job_done(&b), job_done(&c))));
+    let (y, z, inner) = rest;
+    match outer {
+        First => 0u32,
+        Second => match inner { First => 1u32, Second => 2u32 },
+    }
+}
+
+fn main() -> i32 {
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
+        let mut exists 's. scope = open_scope();
+        let a = spawn(&mut scope, &mut rt, |&mut lane| -> i32 { work(&mut lane, 30u64, 0i32) });
+        let b = spawn(&mut scope, &mut rt, |&mut lane| -> i32 { work(&mut lane, 10u64, 7i32) });
+        let c = spawn(&mut scope, &mut rt, |&mut lane| -> i32 { work(&mut lane, 50u64, 0i32) });
+        let first = first_of(&mut rt, &a, &b, &c);
+        let t = &mut rt.now();
+        f"worker {first} ended first, at t={t}\n".write(stdout()).dispose();
+        // Cancel the two that were not first (all three are asked; one already ended, so asking is a no-op).
+        &a.cancel(&mut rt);
+        &b.cancel(&mut rt);
+        &c.cancel(&mut rt);
+        let ra = &mut scope.collect(&mut rt, a);
+        let rb = &mut scope.collect(&mut rt, b);
+        let rc = &mut scope.collect(&mut rt, c);
+        let end = &mut rt.now();
+        f"results: {ra} {rb} {rc}, done at t={end}\n".write(stdout()).dispose();
+        scope.close();
+        if first == 1u32 && t == 10u64 && ra == -1i32 && rb == 7i32 && rc == -1i32 && end == 10u64 { 0i32 } else { 1i32 }
+    })
+}

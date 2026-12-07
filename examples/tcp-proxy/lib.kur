@@ -1,0 +1,155 @@
+//! A TCP proxy with half-close, entirely in the simulator: a client, the proxy and an echo server,
+//! three fibers on one thread. The proxy pumps both directions in one task with `select` over the two
+//! reads. End of stream on one side becomes a `shutdown` of the other, so the peer sees the half-close
+//! and can still finish sending.
+//!
+//! What this shows, honestly: a socket is one linear value, so it cannot be split into a read half and
+//! a write half for two relay tasks, and the proxy is one task that selects instead. It reads fine, but
+//! it is a design pressure: a duplex split (or a `Socket!` that lends out `&read` and `&write`) would
+//! let the two directions be independent tasks.
+use fiber::spawn;
+use runtime::{open_scope, run, select, with_runner, Outcome, Runner!};
+use sim::{open_sockets, Sim!};
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::io::stdout;
+use std::option::Result;
+use std::process::trap;
+use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write, Socket!};
+
+fn socket_of(r: Result[Socket!, i32]) -> Socket! { match r { Ok(s) => s, Err(e) => trap() } }
+
+/// Passes what one read produced on to `to`. Gives whether this direction is still open and how many
+/// bytes moved. End of stream shuts `to` down (the half-close); a failure or a cut just ends it,
+/// except for `spared`, the read that `select` cancelled because the other side won: that one is still
+/// open and simply asks again. (A loser can also have finished with bytes just as it was cancelled, so
+/// its result is forwarded like any other, never thrown away.)
+fn forward(&mut rt: Runner!, count: Outcome[usize], data: Buffer!, &to: Socket!, spared: bool) -> (bool, usize) {
+    match count {
+        Done(n) => {
+            if n == 0usize {
+                data.dispose();
+                run(&mut rt, shutdown(&to));
+                (false, 0usize)
+            } else {
+                let (sent, back) = run(&mut rt, write(&to, data));
+                back.dispose();
+                (true, n)
+            }
+        },
+        Failed(code) => { data.dispose(); (false, 0usize) },
+        Cancelled => { data.dispose(); (spared, 0usize) },
+    }
+}
+
+/// Moves bytes both ways until both directions have ended. Gives the byte total.
+fn pump(&mut rt: Runner!, &client: Socket!, &upstream: Socket!) -> usize {
+    let mut client_open = true;
+    let mut upstream_open = true;
+    let mut moved = 0usize;
+    while client_open || upstream_open {
+        if client_open && upstream_open {
+            let (from_client, from_upstream, who) = run(&mut rt, select(
+                read(&client, Buffer!::with_capacity(64usize)),
+                read(&upstream, Buffer!::with_capacity(64usize)),
+            ));
+            let (nc, bc) = from_client;
+            let (nu, bu) = from_upstream;
+            // Both results are used: one may be the winner, and the other may have finished anyway.
+            let (live_c, n1) = forward(&mut rt, nc, bc, &upstream, match who { First => false, Second => true });
+            let (live_u, n2) = forward(&mut rt, nu, bu, &client, match who { First => true, Second => false });
+            client_open = live_c;
+            upstream_open = live_u;
+            moved = moved + n1 + n2;
+        } else if client_open {
+            let (n, data) = run(&mut rt, read(&client, Buffer!::with_capacity(64usize)));
+            let (live, m) = forward(&mut rt, n, data, &upstream, false);
+            client_open = live;
+            moved = moved + m;
+        } else {
+            let (n, data) = run(&mut rt, read(&upstream, Buffer!::with_capacity(64usize)));
+            let (live, m) = forward(&mut rt, n, data, &client, false);
+            upstream_open = live;
+            moved = moved + m;
+        }
+    }
+    moved
+}
+
+/// Accepts one connection, dials the upstream, and pumps until both sides are done.
+fn proxy(&mut rt: Runner!, front: tcp::Listener!, upstream_port: u16) -> usize {
+    let client = socket_of(run(&mut rt, accept(&front)).result());
+    let upstream = socket_of(run(&mut rt, connect(upstream_port)).result());
+    let moved = pump(&mut rt, &client, &upstream);
+    run(&mut rt, close(client));
+    run(&mut rt, close(upstream));
+    run(&mut rt, close_listener(front));
+    moved
+}
+
+/// Echoes until the peer's end of stream, then closes.
+fn echo_server(&mut rt: Runner!, listener: tcp::Listener!) -> u32 {
+    let socket = socket_of(run(&mut rt, accept(&listener)).result());
+    let mut echoed = 0u32;
+    let mut live = true;
+    while live {
+        let (n, data) = run(&mut rt, read(&socket, Buffer!::with_capacity(64usize)));
+        match n {
+            Done(count) => {
+                if count == 0usize { data.dispose(); live = false; }
+                else {
+                    echoed = echoed + (count as u32);
+                    let (sent, back) = run(&mut rt, write(&socket, data));
+                    back.dispose();
+                }
+            },
+            Failed(code) => { data.dispose(); live = false; },
+            Cancelled => { data.dispose(); live = false; },
+        }
+    }
+    run(&mut rt, close(socket));
+    run(&mut rt, close_listener(listener));
+    echoed
+}
+
+/// Says hello, half-closes, and reads the echo to the end. Gives the bytes it got back.
+fn client(&mut rt: Runner!, port: u16) -> u32 {
+    let socket = socket_of(run(&mut rt, connect(port)).result());
+    let (sent, back) = run(&mut rt, write(&socket, Buffer!::new().write_static("hello, proxy")));
+    back.dispose();
+    run(&mut rt, shutdown(&socket));
+    let mut collected = Buffer!::with_capacity(64usize);
+    let mut live = true;
+    while live {
+        let (n, grown) = run(&mut rt, read(&socket, collected));
+        collected = grown;
+        match n {
+            Done(count) => { if count == 0usize { live = false; } },
+            Failed(code) => { live = false; },
+            Cancelled => { live = false; },
+        }
+    }
+    let ok = &collected.starts_with(&(), "hello, proxy");
+    let got = &collected.len();
+    collected.dispose();
+    run(&mut rt, close(socket));
+    if ok { got as u32 } else { 0u32 }
+}
+
+fn main() -> i32 {
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
+        let (upstream, upstream_port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+        let (front, front_port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+        let mut exists 's. scope = open_scope();
+        let echo = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { echo_server(&mut lane, upstream) });
+        let relay = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { proxy(&mut lane, front, upstream_port) as u32 });
+        let user = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, front_port) });
+        let echoed = &mut scope.collect(&mut rt, echo);
+        let moved = &mut scope.collect(&mut rt, relay);
+        let got = &mut scope.collect(&mut rt, user);
+        scope.close();
+        let open = match run(&mut rt, open_sockets()) { Done(n) => n, Failed(code) => 99usize, Cancelled => 99usize };
+        f"client sent 12 and got {got} back; server echoed {echoed}; proxy moved {moved}; sockets left open: {open}\n".write(stdout()).dispose();
+        if got == 12u32 && echoed == 12u32 && moved == 24u32 && open == 0usize { 0i32 } else { 1i32 }
+    })
+}

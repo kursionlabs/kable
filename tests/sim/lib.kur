@@ -196,8 +196,11 @@ fn faults(&mut rt: Runner!) -> u32 {
     let (first, timer, who) = run(&mut rt, select(connect(port), sleep(10u64)));
     failed = expect(failed, side(who) == 2u8);
     match first { Done(s) => { run(&mut rt, close(s)); }, Failed(e) => (), Cancelled => () }
-    run(&mut rt, latency(0u64));
+    // Closing is local: it takes no virtual time even under latency, so it cannot be left half done.
+    let before_close = &mut rt.now();
     run(&mut rt, close(late));
+    failed = expect(failed, (&mut rt.now()) == before_close);
+    run(&mut rt, latency(0u64));
     run(&mut rt, close(client));
     run(&mut rt, close(server));
     run(&mut rt, close_listener(listener));

@@ -129,7 +129,9 @@ fn submit(&mut s: State!, id: usize, op: Op) -> i32 {
         state::record(&mut s, id, status);
         return 0i32;
     }
-    if outside && s.latency > 0u64 {
+    // Closing is local work: it takes no virtual time, so latency cannot leave a handle half closed.
+    let local = kind == kind_close() || kind == kind_file_close();
+    if outside && !local && s.latency > 0u64 {
         &mut s.held.push(Held.{ id, op });
         let due = s.clock + s.latency;
         &mut s.timers.push(Due.{ due, id });

@@ -1247,6 +1247,23 @@ def check_task_examples(cancel, stress):
     print("Kable task cancel and stress checks passed")
 
 
+def check_sim_examples(directory):
+    """The examples that run on the simulator are exact: same output every run, and exit 0."""
+    expected = {
+        "retry-budget": b"refused twice, then 15 ms of latency:\n  try 1: refused (-111) at t=0\n  try 2: refused (-111) at t=10\n"
+                        b"  try 3: connected at t=45\n100 ms of latency, 70 ms overall:\n  try 1: timed out at t=20\n"
+                        b"  try 2: timed out at t=50\n  try 3: cut by the overall budget at t=70\n  gave up after 70 ms\n"
+                        b"  sockets left open: 0\n",
+        "fan-out": b"worker 1 ended first, at t=10\nresults: -1 7 -1, done at t=10\n",
+        "tcp-proxy": b"client sent 12 and got 12 back; server echoed 12; proxy moved 24; sockets left open: 0\n",
+    }
+    for name, output in expected.items():
+        binary = build(f"examples/{name}", Path(directory) / name)
+        result = subprocess.run([str(binary)], timeout=10, capture_output=True)
+        assert result.returncode == 0 and result.stdout == output, (name, result)
+    print("Kable simulator example checks passed")
+
+
 def run_checks(command, check_request_timeout):
     with subprocess.Popen([*command, "0"], stdout=subprocess.PIPE) as process:
         try:
@@ -1291,6 +1308,7 @@ def main():
             httpd_static.mkdir()
             check_static_files([str(build("examples/httpd-static", Path(directory) / "httpd-static"))],
                                httpd_static, args.check_timeout)
+            check_sim_examples(directory)
             check_task_examples(build("examples/task-cancel", Path(directory) / "task-cancel"),
                                 build("examples/task-stress", Path(directory) / "task-stress"))
             check_server_config(binary)
