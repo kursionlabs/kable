@@ -1,0 +1,109 @@
+//! Termination. The simulated world never gets a signal by itself. A test raises one with
+//! `terminate`, which ends every wait for it, now and later.
+use package::world::{SignalWait, World, call, no_ready, post_job, world_of};
+use slot::Slot;
+use std::ptr::null;
+
+fn signal_at(raw: *u8) -> Slot[SignalWait] { unsafe Slot[SignalWait]::at(raw) }
+
+fn signal_new() -> *u8 {
+    Slot::new(SignalWait.{ world: Slot::none(), ready: no_ready, context: null(), active: false, posted: false,
+        orphaned: false, next: Slot::none() }).address()
+}
+
+unsafe fn deliver_signal(raw: *u8) {
+    let slot = signal_at(raw);
+    let mut wait = slot.read();
+    wait.posted = false;
+    if wait.orphaned {
+        slot.free();
+        return;
+    }
+    if wait.active {
+        wait.active = false;
+        slot.write(wait);
+        call(wait.ready, wait.context);
+    } else {
+        slot.write(wait);
+    }
+}
+
+fn post_signal(slot: Slot[SignalWait]) {
+    let mut wait = slot.read();
+    if wait.posted { return; }
+    wait.posted = true;
+    slot.write(wait);
+    post_job(wait.world, deliver_signal, slot.address());
+}
+
+unsafe fn signal_start(raw: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32 {
+    let slot = signal_at(raw);
+    let world = world_of(native);
+    let mut w = world.read();
+    let mut wait = slot.read();
+    wait.world = world;
+    wait.ready = ready;
+    wait.context = context;
+    wait.active = true;
+    wait.next = w.signals;
+    slot.write(wait);
+    w.signals = slot;
+    world.write(w);
+    if w.terminated { post_signal(slot); }
+    0
+}
+
+unsafe fn signal_stop(raw: *u8) -> u8 {
+    let slot = signal_at(raw);
+    let mut wait = slot.read();
+    wait.active = false;
+    slot.write(wait);
+    0u8
+}
+
+fn unlink_signal(world: Slot[World], slot: Slot[SignalWait]) {
+    let mut w = world.read();
+    let mut previous: Slot[SignalWait] = Slot::none();
+    let mut at = w.signals;
+    while !at.is_none() && !at.same(slot) {
+        previous = at;
+        at = at.read().next;
+    }
+    if at.is_none() { return; }
+    if previous.is_none() {
+        w.signals = slot.read().next;
+        world.write(w);
+    } else {
+        let mut p = previous.read();
+        p.next = slot.read().next;
+        previous.write(p);
+    }
+}
+
+fn signal_free(raw: *u8) {
+    let slot = signal_at(raw);
+    let mut wait = slot.read();
+    if !wait.world.is_none() { unlink_signal(wait.world, slot); }
+    if wait.posted {
+        wait.orphaned = true;
+        wait.active = false;
+        slot.write(wait);
+        return;
+    }
+    slot.free();
+}
+
+fn post_waiting(slot: Slot[SignalWait]) {
+    if slot.is_none() { return; }
+    let wait = slot.read();
+    if wait.active { post_signal(slot); }
+    post_waiting(wait.next)
+}
+
+fn terminate(native: *u8) {
+    let world = world_of(native);
+    let mut w = world.read();
+    w.terminated = true;
+    world.write(w);
+    post_waiting(w.signals)
+}
