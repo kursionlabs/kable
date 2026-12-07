@@ -10,20 +10,23 @@ path="../../../kursal/lib/std"
 [dependencies.http]
 path="../../lib/http"
 
-[dependencies.task]
-path="../../lib/task"
-
 [dependencies.json]
 path="../../lib/json"
 
-[dependencies.async]
-path="../../lib/async"
+[dependencies.runtime]
+path="../../lib/runtime"
 
-[dependencies.socket]
-path="../../lib/socket"
+[dependencies.tcp]
+path="../../lib/tcp"
+
+[dependencies.uvio]
+path="../../lib/uvio"
+
+[dependencies.fiber]
+path="../../lib/fiber"
+
+[dependencies.sync]
+path="../../lib/sync"
 
 [dependencies.httpd]
 path="../../lib/httpd"
-
-[dependencies.uv]
-path="../../lib/uv"

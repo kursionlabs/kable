@@ -1,0 +1,213 @@
+//! State shared by tasks on one runner, reached only by holding its capability.
+//!
+//! `State!::open` seals a fresh brand `'k`. The value's write capability, `Exclusive!['k]`, is a
+//! linear token kept in a gate. A task takes the token with `lock` (or the plan `acquire`, for a
+//! task that is a state machine), which parks the task while another holds it, and returns it with
+//! `unlock`. Reading or writing the value needs `&mut` of that token, so two accesses to one value
+//! cannot overlap, and a task cannot forget to unlock. `Shared` is a copyable reference any task
+//! may hold; without the token it is just a name.
+//!
+//! Waiting is one op per waiter (`new_flight`), which `unlock` completes for the longest waiter:
+//! the same park-and-wake every plan uses, so a lock waits in a fiber and in a plan alike.
+//! Tasks are served in the order they asked. The wait is not cancellable: a cancelled task still
+//! gets its turn (and its next wait is cancelled), so a token handed to it is never lost.
+use runtime::{flight_id, run, Flight!, OpId, Plan, Runner!};
+use std::heap::HeapAllocator;
+use std::mem::sizeof;
+use std::option::Option;
+use std::process::trap;
+use std::ptr::{is_null, null};
+use std::cap::Exclusive!;
+use std::mem::Ref;
+use std::owned::{Allocation!, Owned!};
+
+/// One waiter in line: the op `unlock` completes for it, and the next in line.
+struct Node { id: OpId, next: *u8 }
+
+/// The token while nobody holds the lock. `reserved` means `unlock` has already promised it to the
+/// longest waiter, so a newcomer must queue behind it. `head` and `tail` are the line of waiters.
+forall 'k.
+struct Cell! { token: Option[Exclusive!['k]], reserved: bool, head: *u8, tail: *u8 }
+
+/// Where the token waits. A copyable raw handle: only `lock`, `unlock` and `acquire` touch it, each
+/// in one step that no other task can interrupt.
+forall 'k.
+struct Gate { cell: *Cell!['k] }
+
+/// The owner of shared state. It can end only once every task is done with it.
+forall S, 'k.
+struct State! { allocation: Allocation![S, 'k], gate: Gate['k] }
+
+/// A copyable reference to shared state.
+forall S, 'k.
+struct Shared { value: Ref[S, 'k], gate: Gate['k] }
+
+forall S where Sized[S].
+impl State![S] {
+    /// Moves `value` onto the heap under a fresh brand and returns its owner and a reference. The
+    /// brand is sealed, so only a function generic over `'k` can pass the reference on, which is
+    /// what ties it to this state.
+    fn open(value: S) -> exists 'k. (State![S, 'k], Shared[S, 'k]) {
+        let exists 'k. (allocation, token, value) = Owned!::new(value).open();
+        let cell = HeapAllocator::alloc(sizeof[Cell!['k]]()).into_raw();
+        let cell = unsafe (cell as *Cell!['k]);
+        unsafe *cell = Cell!.{ token: Option::Some.(token), reserved: false, head: null(), tail: null() };
+        let gate = Gate.{ cell };
+        pack 'k. (State!.{ allocation, gate }, Shared.{ value, gate })
+    }
+}
+
+forall S, 'k where Sized[S].
+impl State![S, 'k] {
+    /// Returns the state. Traps if a task still holds the lock or waits for it, which the caller
+    /// avoids by ending every task first (`runner.drain`).
+    fn into_inner(self) -> S {
+        let { allocation, gate } = self;
+        let { token, reserved, head, tail } = unsafe *gate.cell;
+        if !is_null(head) || reserved { trap(); }
+        let token = match token {
+            Some(token) => token,
+            None => trap(),
+        };
+        (unsafe HeapAllocator::adopt_raw(unsafe (gate.cell as *u8))).dispose();
+        allocation.discharge(token).into_value()
+    }
+}
+
+/// Takes the token if it is free and not promised to a waiter.
+forall 'k.
+fn take_free(gate: Gate['k]) -> Option[Exclusive!['k]] {
+    let { token, reserved, head, tail } = unsafe *gate.cell;
+    if reserved {
+        unsafe *gate.cell = Cell!.{ token, reserved, head, tail };
+        return Option::None;
+    }
+    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail };
+    token
+}
+
+/// Takes the token `unlock` promised to this task.
+forall 'k.
+fn take_reserved(gate: Gate['k]) -> Exclusive!['k] {
+    let { token, reserved, head, tail } = unsafe *gate.cell;
+    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail };
+    token.unwrap()
+}
+
+/// Puts the token back. The cell must be empty: a held lock's token is out with its holder.
+forall 'k.
+fn store(gate: Gate['k], token: Exclusive!['k], reserved: bool) {
+    let { token: old, reserved: was, head, tail } = unsafe *gate.cell;
+    match old { Some(extra) => trap(), None => () }
+    unsafe *gate.cell = Cell!.{ token: Option::Some.(token), reserved, head, tail };
+}
+
+/// Puts a waiter at the end of the line.
+forall 'k.
+fn enqueue(gate: Gate['k], id: OpId) {
+    let node = HeapAllocator::alloc(sizeof[Node]()).into_raw();
+    unsafe *(unsafe (node as *Node)) = Node.{ id, next: null() };
+    let { token, reserved, head, tail } = unsafe *gate.cell;
+    if is_null(tail) {
+        unsafe *gate.cell = Cell!.{ token, reserved, head: node, tail: node };
+    } else {
+        let last = unsafe *(unsafe (tail as *Node));
+        unsafe *(unsafe (tail as *Node)) = Node.{ id: last.id, next: node };
+        unsafe *gate.cell = Cell!.{ token, reserved, head, tail: node };
+    }
+}
+
+/// Takes the longest waiter off the line, if there is one.
+forall 'k.
+fn dequeue(gate: Gate['k]) -> Option[OpId] {
+    let { token, reserved, head, tail } = unsafe *gate.cell;
+    if is_null(head) {
+        unsafe *gate.cell = Cell!.{ token, reserved, head, tail };
+        return Option::None;
+    }
+    let first = unsafe *(unsafe (head as *Node));
+    (unsafe HeapAllocator::adopt_raw(head)).dispose();
+    unsafe *gate.cell = Cell!.{ token, reserved, head: first.next, tail: if is_null(first.next) { null() } else { tail } };
+    Option::Some.(first.id)
+}
+
+/// Waits for the token. With the token free the plan finishes at once; otherwise it queues, and
+/// `unlock` completes its op and hands it the token.
+forall 'k.
+struct Acquire! { gate: Gate['k], op: Flight!, token: Option[Exclusive!['k]] }
+
+forall 'k.
+instance Plan[Acquire!['k] -> Exclusive!['k]] {
+    fn stage(&mut task: Acquire!['k], &mut rt: Runner!) {
+        let { gate, op, token } = task;
+        match token { Some(held) => trap(), None => () }
+        &mut rt.release(op);
+        match take_free(gate) {
+            Some(free) => { task = Acquire!.{ gate, op: Flight!::empty(), token: Option::Some.(free) }; },
+            None => {
+                let op = &mut rt.new_flight();
+                enqueue(gate, flight_id(&op));
+                task = Acquire!.{ gate, op, token: Option::None };
+            },
+        }
+    }
+    fn watch(&mut task: Acquire!['k], &mut rt: Runner!, who: usize) {
+        match &task.token { Some => (), None => { &mut rt.watch(flight_id(&task.op), who); } }
+    }
+    fn ready(&mut task: Acquire!['k], &mut rt: Runner!) -> bool {
+        match &task.token { Some => true, None => &mut rt.op_done(flight_id(&task.op)) }
+    }
+    // A waiter in line cannot leave it: its turn comes, and the token is handed on at `unlock`.
+    fn cancel(&mut task: Acquire!['k], &mut rt: Runner!) {}
+    fn collect(task: Acquire!['k], &mut rt: Runner!) -> Exclusive!['k] {
+        let { gate, op, token } = task;
+        &mut rt.release(op);
+        match token {
+            Some(token) => token,
+            None => take_reserved(gate),
+        }
+    }
+}
+
+forall S, 'k where Sized[S].
+impl Shared[S, 'k] {
+    /// The plan that takes the write capability, parking while another task holds it.
+    fn acquire(self) -> Acquire!['k] {
+        let { value, gate } = self;
+        Acquire!.{ gate, op: Flight!::empty(), token: Option::None }
+    }
+
+    /// Takes the write capability, parking the task while another holds it. Tasks are served in the
+    /// order they asked.
+    fn lock(self, &mut rt: Runner!) -> Exclusive!['k] { run(&mut rt, self.acquire()) }
+
+    /// Returns the capability, handing it to the longest waiter if there is one.
+    fn unlock(self, &mut rt: Runner!, token: Exclusive!['k]) {
+        let { value, gate } = self;
+        match dequeue(gate) {
+            Some(id) => {
+                store(gate, token, true);
+                // Caller: `id` is a waiter's op from `acquire`, completed here once, never released before.
+                unsafe &mut rt.complete(id);
+            },
+            None => { store(gate, token, false); },
+        }
+    }
+
+    /// Runs `change` on the value through a token from `lock`. The task may wait between calls while
+    /// holding it; the others park.
+    forall Output.
+    fn update(self, &mut token: Exclusive!['k], change: closure(&mut _: S) -> Output) -> Output {
+        self.value.update(&mut token, change)
+    }
+
+    /// Runs `change` on the value under the lock. `change` cannot wait, so the lock is held only
+    /// briefly, and it cannot reach this state again: the capability it would need is already lent.
+    forall Output.
+    fn with(self, &mut rt: Runner!, change: closure(&mut _: S) -> Output) -> Output {
+        let mut token = self.lock(&mut rt);
+        let output = self.value.update(&mut token, change);
+        self.unlock(&mut rt, token);
+        output
+    }
+}

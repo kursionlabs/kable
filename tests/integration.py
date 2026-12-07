@@ -1305,19 +1305,22 @@ entry="main"
 [dependencies.std]
 path="{(ROOT / '../kursal/lib/std').resolve()}"
 
-[dependencies.async]
-path="{ROOT / 'lib/async'}"
+[dependencies.runtime]
+path="{ROOT / 'lib/runtime'}"
 
-[dependencies.uv]
-path="{ROOT / 'lib/uv'}"
+[dependencies.uvio]
+path="{ROOT / 'lib/uvio'}"
+
+[dependencies.sync]
+path="{ROOT / 'lib/sync'}"
 """)
     (package / "lib.kur").write_text("""
-use async::{Runner!, with_runner};
-use async::lock::{Shared, State!};
-use uv::Uv;
+use runtime::{with_runner, Runner!};
+use sync::{Shared, State!};
+use uvio::Uvio;
 
 forall 'k.
-fn nested(&mut runner: Runner![Uv], shared: Shared[u32, 'k]) -> u32 {
+fn nested(&mut runner: Runner!, shared: Shared[u32, 'k]) -> u32 {
     shared.with(&mut runner, |&mut outer| {
         outer = 10;
         shared.with(&mut runner, |&mut inner| { inner = 99; 0 })
@@ -1325,7 +1328,7 @@ fn nested(&mut runner: Runner![Uv], shared: Shared[u32, 'k]) -> u32 {
 }
 
 fn main() -> i32 {
-    with_runner(Uv::new(), |&mut runner| {
+    with_runner(Uvio::new(), |&mut runner| -> i32 {
         let exists 'k. (state, shared) = State!::open(1u32);
         nested(&mut runner, shared);
         let end = state.into_inner();
@@ -1411,9 +1414,8 @@ def main():
             check_hello_server(httpd_hello)
             check_buffered_write(httpd_hello, Path(directory))
             check_httpd_body(httpd_hello)
-            # Pending the port to the new runtime (they need the `sync` lock): the todo API and task-lock.
-            # check_todo_pipeline(build("examples/httpd-todos", Path(directory) / "httpd-todos"))
-            # check_shared_state(build("examples/task-lock", Path(directory) / "task-lock"), Path(directory))
+            check_todo_pipeline(build("examples/httpd-todos", Path(directory) / "httpd-todos"))
+            check_shared_state(build("examples/task-lock", Path(directory) / "task-lock"), Path(directory))
             httpd_static = Path(directory) / "httpd-static-files"
             httpd_static.mkdir()
             check_static_files([str(build("examples/httpd-static", Path(directory) / "httpd-static"))],
@@ -1602,6 +1604,7 @@ def check_timer_engines(directory):
     symbols = subprocess.run(["nm", str(plan_only)], capture_output=True, text=True).stdout
     assert "kable_ctx" not in symbols, "a stackless-only program linked the fiber shim"
     check(build("tests/runtime-control", directory / "runtime-control"))
+    check(build("tests/sync", directory / "sync"))
     check(build("tests/uvio", directory / "uvio"))
     check(build("tests/tcp", directory / "tcp"))
     (ROOT / "fsio-write.tmp").unlink(missing_ok=True)

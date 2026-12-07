@@ -17,7 +17,7 @@ buffers are its callers. One row per function.
 | `Runner::put_task(i, task)` | as `add_task`; `i` is an existing task |
 | `Runner::set_current(c)` | only the loop calls it, around one `step`, restoring the previous value |
 | `Runner::finish_task(i)` | only the loop calls it, once a `step` has reported the task ended (it is idempotent) |
-| `Runner::complete(id)` | only the runtime ends a job op, at `finish_task` |
+| `Runner::complete(id)` | `id` is an op from `new_flight` that has not been completed or released: the runtime ends a job op at `finish_task`; `sync` ends a waiter's op once, at `unlock` |
 | `Runner::set_ext(p, f)` | one task model owns `ext`: it reads `p` only as its own type, `f` frees `p`, and the slot is empty (checked) |
 | `Scope::install(ticket, boxed, step, park, drop)` | `ticket` came from `reserve` on this runner and is used once; `boxed` is what `step`, `park` and `drop` expect; `drop` frees `boxed` once the task has finished |
 | `leave(out, value)` | `out` is the `JobResult` of the ticket the calling task was installed with, and is written once |

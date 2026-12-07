@@ -1,25 +1,18 @@
 //! The todo API as straight-line handlers: each reads its input, updates the shared list, and replies.
-use uv::Uv;
-use async::{Runner!, with_runner};
+use uvio::Uvio;
+use runtime::{run, with_runner, Runner!};
 use http::path::parse_usize;
-use async::lock::{Shared, State!};
+use sync::{Shared, State!};
 use httpd::{Request!, Response!};
 use httpd::router::{Router!, serve_routes};
-use socket::{Listener!, Socket!};
+use tcp::listen;
 use std::collections::vec::OwnedVec!;
 use json::{Array!, Json!, Object!, Text!, Serialize, Deserialize, decode_as};
 use std::fmt::Write;
 use std::io::{stderr, stdout};
 use std::option::{Option, Result};
-use task::Discard;
 
 struct Todos! { items: OwnedVec![Todo!] }
-
-instance Discard[Todos!] {
-    fn discard(todos: Todos!) {
-        todos.items.dispose();
-    }
-}
 
 struct NewTodo! { title: Text! }
 struct Todo! { id: usize, title: Text!, done: bool }
@@ -40,18 +33,12 @@ instance Deserialize[Change] {
     }
 }
 
-instance Discard[Change] { fn discard(change: Change) {} }
-
 instance Deserialize[NewTodo!] {
     fn deserialize(doc: Json!) -> Option[NewTodo!] {
         let mut title = doc.take_field("title")?.into_string()?;
         if &mut title.len() == 0 { title.destroy(); return Option::None; }
         Option::Some.(NewTodo!.{ title })
     }
-}
-
-instance Discard[NewTodo!] {
-    fn discard(todo: NewTodo!) { todo.title.destroy(); }
 }
 
 instance Serialize[Todo!] {
@@ -88,7 +75,7 @@ fn item_response(todo: Option[Todo!]) -> Response! {
 }
 
 forall 'k.
-fn list(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request![Socket!]) -> Response! {
+fn list(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     let items = todos.with(&mut runner, |&mut todos| {
         let mut items = Array!::new();
         let mut index = 0usize;
@@ -102,7 +89,7 @@ fn list(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Reque
 }
 
 forall 'k.
-fn create(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request![Socket!]) -> Response! {
+fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     match &mut request.json(&mut runner, decode_as[NewTodo!]) {
         Ok(todo) => {
             let id = todos.with(&mut runner, |&mut todos| insert(&mut todos, todo));
@@ -113,7 +100,7 @@ fn create(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Req
 }
 
 forall 'k.
-fn show(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request![Socket!]) -> Response! {
+fn show(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     let found = match &mut request.path_param("id", |&bytes| parse_usize(&bytes)) {
         Some(id) => todos.with(&mut runner, |&mut todos| lookup(&mut todos, id)),
         None => Option::None,
@@ -122,7 +109,7 @@ fn show(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Reque
 }
 
 forall 'k.
-fn patch(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request![Socket!]) -> Response! {
+fn patch(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     let id = &mut request.path_param("id", |&bytes| parse_usize(&bytes)).unwrap_or(0);
     if id == 0 { return Response!::rejected(404); }
     match &mut request.json(&mut runner, decode_as[Change]) {
@@ -132,12 +119,11 @@ fn patch(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Requ
 }
 
 fn main() -> i32 {
-    with_runner(Uv::new(), |&mut runner| {
-        let mut listener = match Listener!::open(&mut runner, 0) {
-            Ok(listener) => listener,
+    with_runner(Uvio::new(), |&mut runner| -> i32 {
+        let (listener, port) = match run(&mut runner, listen(0u16)) {
+            Ok(opened) => opened,
             Err(code) => { f"todos: bind failed ({code})\n".write(stderr()).dispose(); return 1; },
         };
-        let port = &mut listener.port();
         f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose();
         let exists 'k. (state, todos) = State!::open(Todos!.{ items: OwnedVec!::new[Todo!]() });
         let router = Router!::new()
@@ -146,7 +132,8 @@ fn main() -> i32 {
             .get("/todos/:id", show)
             .patch("/todos/:id", patch);
         serve_routes(&mut runner, listener, todos, router);
-        state.into_inner().discard();
+        let todos = state.into_inner();
+        todos.items.dispose();
         0
     })
 }
