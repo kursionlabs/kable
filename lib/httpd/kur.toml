@@ -13,14 +13,8 @@ path="../http"
 [dependencies.async]
 path="../async"
 
-[dependencies.socket]
-path="../socket"
-
 [dependencies.task]
 path="../task"
-
-[dependencies.uv]
-path="../uv"
 
 [dependencies.net]
 path="../net"

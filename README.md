@@ -8,7 +8,7 @@ request parsing.
 
 ## Build and run
 
-Kable needs a Kursal with named premises (`premise`, kursal PR "Named premises"). Point `KURSAL` at its `bin/kursal` to run `tests/integration.py` with a compiler other than `../kursal/bin/kursal`.
+Kable needs a Kursal with named premises (`premise`), which landed in revision `ba7b181`. `tests/integration.py` builds with `../kursal/bin/kursal`; set `KURSAL` to use another compiler.
 Build the adjacent `../kursal` checkout with `scripts/bootstrap.sh` and
 install the libuv and llhttp development packages. Rebuild the compiler
 after updating Kursal so format strings use the same standard-library

@@ -1548,6 +1548,8 @@ def check_timer_engines(directory):
     )
     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
     assert b"files uv=true sim=true" in result.stdout, result.stdout
+    assert b"confined=true" in result.stdout, result.stdout
+    assert b"accept cancel uv=true sim=true" in result.stdout, result.stdout
     assert b"sim failed=0 elapsed=30000" in result.stdout, result.stdout
     assert b"sim http ok=true waited=2500" in result.stdout, result.stdout
     assert b"sim static ok=true" in result.stdout, result.stdout
