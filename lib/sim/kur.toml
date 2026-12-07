@@ -1,10 +1,12 @@
 [package]
 name="sim"
 source_root="."
-c_sources=["native/post.c"]
 
 [dependencies.std]
 path="../../../kursal/lib/std"
+
+[dependencies.libc]
+path="../../../kursal/lib/libc"
 
 [dependencies.reactor]
 path="../reactor"

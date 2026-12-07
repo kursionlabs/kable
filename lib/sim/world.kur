@@ -5,19 +5,12 @@
 //! and its closed runs later in the same round, as a closing handle's callback does.
 //!
 //! All state lives in `Slot`s and is read and written in short steps, with nothing held across a
-//! callback, because a callback can come straight back into any of these. Only the post queue,
-//! which other threads reach, is native.
+//! callback, because a callback can come straight back into any of these. The post queue, which
+//! other threads reach, is in `inbox`.
+use package::inbox;
 use slot::Slot;
 use std::process::trap;
 use std::ptr::{is_null, null};
-
-extern "C" fn kable_post_open() -> *u8;
-extern "C" fn kable_post_close(post: *u8) -> ();
-extern "C" fn kable_post_push(post: *u8, value: *u8) -> ();
-extern "C" fn kable_post_pop(post: *u8) -> *u8;
-extern "C" fn kable_post_pending(post: *u8) -> u8;
-extern "C" fn kable_post_hold(post: *u8, delta: i32) -> i32;
-extern "C" fn kable_post_wait(post: *u8) -> ();
 
 exposed struct Timer {
     world: Slot[World],
@@ -142,9 +135,6 @@ exposed struct FileRequest {
     context: *u8,
 }
 
-/// A completion of simulated work, run by the next turn.
-exposed struct Job { run: unsafe fn(*u8) -> (), arg: *u8 }
-
 unsafe fn no_ready(context: *u8) {}
 
 /// Calls a backend's callback.
@@ -161,7 +151,7 @@ fn world_of(native: *u8) -> Slot[World] { native_of(native).world }
 
 /// Opens a world and returns its native handle.
 fn open() -> *u8 {
-    let queue = unsafe kable_post_open();
+    let queue = inbox::open();
     let world = Slot::new(World.{ clock: 0u64, seq: 0u64, timers: Slot::none(), closing_head: Slot::none(),
         closing_tail: Slot::none(), listeners: Slot::none(), next_port: 0u32, signals: Slot::none(),
         terminated: false, files: Slot::none(), endpoints: Slot::none(), queue });
@@ -171,7 +161,7 @@ fn open() -> *u8 {
 /// Releases the world once everything else in it is gone.
 fn destroy(native: *u8) {
     let n = native_of(native);
-    unsafe kable_post_close(n.queue);
+    inbox::close(n.queue);
     n.world.free();
     let slot = unsafe Slot[Native]::at(native);
     slot.free();
@@ -181,28 +171,27 @@ fn destroy(native: *u8) {
 fn post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) { post_to(native_of(native).queue, run, arg); }
 
 fn post_to(queue: *u8, run: unsafe fn(*u8) -> (), arg: *u8) {
-    let job = Slot::new(Job.{ run, arg });
-    unsafe kable_post_push(queue, job.address());
+    inbox::push(queue, run, arg);
 }
 
 /// Completions of simulated I/O are posted here and delivered by the next turn.
 fn post_job(world: Slot[World], run: unsafe fn(*u8) -> (), arg: *u8) { post_to(world.read().queue, run, arg); }
 
-fn jobs_pending(world: Slot[World]) -> bool { unsafe kable_post_pending(world.read().queue) != 0u8 }
+fn jobs_pending(world: Slot[World]) -> bool { inbox::pending(world.read().queue) }
 
 fn run_jobs(world: Slot[World]) {
-    let raw = unsafe kable_post_pop(world.read().queue);
+    let raw = inbox::pop(world.read().queue);
     if is_null(raw) { return; }
-    let slot = unsafe Slot[Job]::at(raw);
+    let slot = unsafe Slot[inbox::Job]::at(raw);
     let job = slot.free();
     call(job.run, job.arg);
     run_jobs(world)
 }
 
 /// A held world waits for a post from another thread when it has nothing else to do.
-fn hold(native: *u8, delta: i32) { unsafe kable_post_hold(native_of(native).queue, delta); }
+fn hold(native: *u8, delta: i32) { inbox::hold(native_of(native).queue, delta); }
 
-fn held(world: Slot[World]) -> bool { unsafe kable_post_hold(world.read().queue, 0) > 0 }
+fn held(world: Slot[World]) -> bool { inbox::hold(world.read().queue, 0i32) > 0i32 }
 
 // Timers.
 
@@ -273,7 +262,7 @@ fn round_of_events(world: Slot[World]) {
 /// so wait for it to post, as a real loop would block.
 fn wait_for_external(world: Slot[World]) {
     let w = world.read();
-    if w.timers.is_none() && w.closing_head.is_none() { unsafe kable_post_wait(w.queue); }
+    if w.timers.is_none() && w.closing_head.is_none() { inbox::wait(w.queue); }
 }
 
 fn step(world: Slot[World]) {
