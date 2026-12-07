@@ -93,7 +93,7 @@ which event source it is.
 | Suspension | `thunk`, `task` | Resumable computations and plans. No loop, no I/O. |
 | Backend contract | `reactor` | The `Reactor` trait: native handle, `turn`, clock, timers, `post`, `hold`. |
 | Runtime | `async` | `Runner![R]`: tasks, cancellation, shields, budgets, locks, events. Written once against `Reactor`. |
-| Capabilities | `net`, `fs`, `async` | `Net`, `Signals` and `Files` traits. `Files` reads files for `httpd::static_files` on libuv and the simulator; writing and the other file operations are still libuv-only. |
+| Capabilities | `net`, `fs`, `async` | `Net` (listen, accept, connect, read, write), `Signals` and `Files` traits. `Files` reads files for `httpd::static_files` on libuv and the simulator; writing and the other file operations are still libuv-only. |
 | Backends | `uv`, `sim` | libuv, and a simulator with virtual time and in-memory sockets. |
 | Applications | `httpd`, `http`, `json` | Written against `Reactor`, `Net` and `Signals`, never a backend. |
 

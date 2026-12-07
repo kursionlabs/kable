@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <uv.h>
 
 enum { READ_SIZE = 16384 };
@@ -361,6 +362,78 @@ int32_t kable_accept_collect(uint8_t *raw, uint8_t **socket) {
     int status = accept->status;
     *socket = (uint8_t *)accept->accepted;
     free(accept);
+    return status;
+}
+
+/* ---- outbound connections ----
+   The endpoint is made when the connect starts, because only then is the loop
+   known. Cancelling closes it, and libuv reports the connect as cancelled. */
+
+typedef struct {
+    char *host;
+    uint16_t port;
+    Endpoint *socket;
+    uv_connect_t request;
+    void (*ready)(uint8_t *);
+    uint8_t *context;
+    int status;
+} Connect;
+
+uint8_t *kable_connect_new(const char *host, uint16_t port) {
+    Connect *connect = calloc(1, sizeof *connect);
+    if (!connect) return NULL;
+    size_t length = strlen(host) + 1;
+    connect->host = malloc(length);
+    if (!connect->host) { free(connect); return NULL; }
+    memcpy(connect->host, host, length);
+    connect->port = port;
+    return (uint8_t *)connect;
+}
+
+static void connected(uv_connect_t *request, int status) {
+    Connect *connect = request->data;
+    connect->status = status;
+    connect->ready(connect->context);
+}
+
+int32_t kable_connect_start(uint8_t *raw, uint8_t *loop, void (*ready)(uint8_t *), uint8_t *context) {
+    Connect *connect = (Connect *)raw;
+    if (!connect) return UV_ENOMEM;
+    struct sockaddr_in address;
+    int status = uv_ip4_addr(connect->host, connect->port, &address);
+    if (status < 0) return status;
+    int32_t error = 0;
+    connect->socket = new_endpoint((uv_loop_t *)loop, &error);
+    if (!connect->socket) return error;
+    connect->ready = ready;
+    connect->context = context;
+    connect->request.data = connect;
+    status = uv_tcp_connect(&connect->request, &connect->socket->handle, (const struct sockaddr *)&address, connected);
+    if (status < 0) {
+        kable_socket_close((uint8_t *)connect->socket);
+        connect->socket = NULL;
+    }
+    return status;
+}
+
+uint8_t kable_connect_stop(uint8_t *raw) {
+    Connect *connect = (Connect *)raw;
+    close_endpoint(connect->socket);
+    return 1;
+}
+
+/* Returns the connected socket, or a negative error; frees the request. */
+int32_t kable_connect_collect(uint8_t *raw, uint8_t **socket) {
+    Connect *connect = (Connect *)raw;
+    *socket = NULL;
+    if (!connect) return UV_ENOMEM;
+    int status = connect->status;
+    if (connect->socket) {
+        if (status < 0) kable_socket_close((uint8_t *)connect->socket);
+        else *socket = (uint8_t *)connect->socket;
+    }
+    free(connect->host);
+    free(connect);
     return status;
 }
 

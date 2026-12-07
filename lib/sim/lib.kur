@@ -25,6 +25,10 @@ extern "C" fn kable_sim_timer_cancel(timer: *u8) -> ();
 extern "C" fn kable_sim_post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> ();
 extern "C" fn kable_sim_advance(sim: *u8, ms: u64) -> u64;
 
+extern "C" fn kable_sim_connect_new(port: u16) -> *u8;
+extern "C" fn kable_sim_connect_start(request: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_sim_connect_stop(request: *u8) -> u8;
+extern "C" fn kable_sim_connect_collect(request: *u8, socket: *(*u8)) -> i32;
 extern "C" fn kable_sim_file_put(sim: *u8, path: *u8, path_len: usize, data: *u8, len: usize) -> ();
 extern "C" fn kable_sim_file_open_new(path: *u8, path_len: usize) -> *u8;
 extern "C" fn kable_sim_file_read_new(file: *u8, offset: u64, limit: usize) -> *u8;
@@ -245,7 +249,39 @@ fn finish_signal(state: (), request: *u8, completion: Completion[()]) -> Complet
     completion
 }
 
+fn prepare_connect(&mut state: (Buffer!, u16)) -> *u8 {
+    let mut (host, port) = state;
+    state = (host, port);
+    unsafe kable_sim_connect_new(port)
+}
+
+fn finish_connect(state: (Buffer!, u16), request: *u8, completion: Completion[()]) -> Completion[SimSocket!] {
+    let (host, port) = state;
+    host.dispose();
+    let socket = unsafe alloca[*u8]();
+    let status = unsafe kable_sim_connect_collect(request, socket);
+    let connected = status >= 0 && !is_null(unsafe *socket);
+    match completion {
+        Ready => if connected { Completion::Ready.(SimSocket!.{ raw: unsafe *socket }) }
+                 else { Completion::Failed.(Failure::Operation.(status)) },
+        TimedOut | Cancelled => {
+            if connected { unsafe kable_sim_socket_close(unsafe *socket); }
+            Completion::Cancelled
+        },
+        Failed(failure) => {
+            if connected { unsafe kable_sim_socket_close(unsafe *socket); }
+            Completion::Failed.(failure)
+        },
+    }
+}
+
 instance Net[Sim -> SimSocket!, SimListener!] {
+    fn connect(host: Str['static], port: u16) -> OperationPlan![(Buffer!, u16), Completion[SimSocket!]] {
+        OperationPlan!.{
+            state: (Buffer!::new().put(host), port), prepare: prepare_connect, start: kable_sim_connect_start,
+            stop: kable_sim_connect_stop, finish: finish_connect, context: null(), id: Option::None,
+        }
+    }
     fn listen(&mut runner: Runner![Sim], host: Str['static], port: u16) -> Result[SimListener!, i32] {
         let error = unsafe alloca[i32]();
         let world = unsafe &mut runner.event_loop(error);

@@ -19,6 +19,8 @@ trait Net {
     /// Listens on one IPv4 address. Port zero lets the system choose.
     fn listen(&mut runner: Runner![Self], host: Str['static], port: u16) -> Result[L, i32];
     fn port(&mut listener: L) -> u16;
+    /// Plans an outbound connection to an IPv4 address. Cancelling it abandons the attempt.
+    fn connect(host: Str['static], port: u16) -> OperationPlan![(Buffer!, u16), Completion[So]];
     /// Plans one accept. The listener returns with the connection on success.
     fn accept(listener: L) -> OperationPlan![L, (L, Completion[So])];
     /// Plans one read. End of stream hands the socket back with its write side usable.

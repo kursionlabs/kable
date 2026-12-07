@@ -34,6 +34,10 @@ extern "C" fn kable_termination_new() -> *u8;
 extern "C" fn kable_termination_start(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
 extern "C" fn kable_termination_stop(request: *u8) -> u8;
 extern "C" fn kable_termination_free(request: *u8) -> ();
+extern "C" fn kable_connect_new(host: *u8, port: u16) -> *u8;
+extern "C" fn kable_connect_start(request: *u8, loop: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_connect_stop(request: *u8) -> u8;
+extern "C" fn kable_connect_collect(request: *u8, socket: *(*u8)) -> i32;
 extern "C" fn kable_accept_collect(request: *u8, socket: *(*u8)) -> i32;
 
 /// A connected socket registered on the runner that accepted it.
@@ -223,7 +227,40 @@ fn terminated() -> OperationPlan![(), Completion[()]] {
     }
 }
 
+fn prepare_connect(&mut state: (Buffer!, u16)) -> *u8 {
+    let mut (host, port) = state;
+    let request = unsafe kable_connect_new(unsafe &host.as_ptr(), port);
+    state = (host, port);
+    request
+}
+
+fn finish_connect(state: (Buffer!, u16), request: *u8, completion: Completion[()]) -> Completion[Socket!] {
+    let (host, port) = state;
+    host.dispose();
+    let socket = unsafe alloca[*u8]();
+    let status = unsafe kable_connect_collect(request, socket);
+    let connected = status >= 0 && !is_null(unsafe *socket);
+    match completion {
+        Ready => if connected { Completion::Ready.(Socket!.{ raw: unsafe *socket }) }
+                 else { Completion::Failed.(Failure::Operation.(status)) },
+        TimedOut | Cancelled => {
+            if connected { unsafe kable_socket_close(unsafe *socket); }
+            Completion::Cancelled
+        },
+        Failed(failure) => {
+            if connected { unsafe kable_socket_close(unsafe *socket); }
+            Completion::Failed.(failure)
+        },
+    }
+}
+
 instance Net[Uv -> Socket!, Listener!] {
+    fn connect(host: Str['static], port: u16) -> OperationPlan![(Buffer!, u16), Completion[Socket!]] {
+        OperationPlan!.{
+            state: (c_string(&(), host), port), prepare: prepare_connect, start: kable_connect_start,
+            stop: kable_connect_stop, finish: finish_connect, context: null(), id: Option::None,
+        }
+    }
     fn listen(&mut runner: Runner![Uv], host: Str['static], port: u16) -> Result[Listener!, i32] {
         Listener!::open_at(&mut runner, host, port)
     }

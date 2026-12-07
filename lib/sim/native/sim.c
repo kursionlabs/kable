@@ -748,3 +748,43 @@ size_t kable_sim_file_read_count(uint8_t *raw, uint8_t **bytes) {
 void kable_sim_file_free(uint8_t *raw) { free(raw); }
 
 uint64_t kable_sim_file_length(uint8_t *file) { return ((SimFile *)file)->len; }
+
+/* ---- outbound connections ---- */
+typedef struct {
+    uint16_t port;
+    Endpoint *client;
+    void (*ready)(uint8_t *);
+    uint8_t *context;
+} ConnectRequest;
+
+uint8_t *kable_sim_connect_new(uint16_t port) {
+    ConnectRequest *request = calloc(1, sizeof *request);
+    if (!request) abort();
+    request->port = port;
+    return (uint8_t *)request;
+}
+
+static void finish_connect(uint8_t *raw) {
+    ConnectRequest *request = (ConnectRequest *)raw;
+    request->ready(request->context);
+}
+
+int32_t kable_sim_connect_start(uint8_t *raw, uint8_t *native, void (*ready)(uint8_t *), uint8_t *context) {
+    ConnectRequest *request = (ConnectRequest *)raw;
+    request->ready = ready;
+    request->context = context;
+    request->client = (Endpoint *)kable_sim_connect(native, request->port);
+    post((Sim *)native, finish_connect, raw);
+    return 0;
+}
+
+uint8_t kable_sim_connect_stop(uint8_t *raw) { (void)raw; return 1; }
+
+/* Returns the client end, or a negative error (ECONNREFUSED); frees the request. */
+int32_t kable_sim_connect_collect(uint8_t *raw, uint8_t **socket) {
+    ConnectRequest *request = (ConnectRequest *)raw;
+    *socket = (uint8_t *)request->client;
+    int32_t status = request->client ? 0 : -111;
+    free(request);
+    return status;
+}

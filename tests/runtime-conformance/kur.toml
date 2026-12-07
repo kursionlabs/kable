@@ -33,3 +33,6 @@ path="../../lib/httpd"
 
 [dependencies.fs]
 path="../../lib/fs"
+
+[dependencies.socket]
+path="../../lib/socket"

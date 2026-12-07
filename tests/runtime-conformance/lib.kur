@@ -16,6 +16,7 @@ use reactor::Reactor;
 use sim::{Sim, SimListener!, SimSocket!};
 use task::{Completion, sleep};
 use uv::Uv;
+use socket::{Listener!, Socket!};
 
 /// 0 when the sleep ran its course, 1 when it was cancelled.
 forall R where Reactor[R], Sized[R].
@@ -208,6 +209,60 @@ fn static_scenario() -> bool {
     })
 }
 
+/// Accepts one connection and sends back what the peer sends first.
+forall R, So, L where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+fn echo_once(&mut runner: Runner![R], listener: L) -> bool {
+    let (listener, accepted) = &mut runner.run(Net[R -> So, L]::accept(listener));
+    Net[R -> So, L]::close_listener(listener);
+    let socket = match accepted { Ready(socket) => socket, _ => return false };
+    let (socket, outcome) = &mut runner.run(Net[R -> So, L]::read(socket));
+    let (socket, ok) = match outcome {
+        Item(bytes) => {
+            let (socket, bytes, status) = &mut runner.run(Net[R -> So, L]::write(socket, bytes));
+            bytes.dispose();
+            (socket, true)
+        },
+        _ => (socket, false),
+    };
+    Net[R -> So, L]::close_socket(socket);
+    ok
+}
+
+/// Connects out, sends "ping", expects it back; then a connect to a closed port must fail.
+forall R, So, L where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+fn connect_scenario(&mut runner: Runner![R]) -> bool {
+    let mut listener = match Net[R -> So, L]::listen(&mut runner, "127.0.0.1", 0) {
+        Ok(listener) => listener,
+        Err(code) => trap(),
+    };
+    let port = Net[R -> So, L]::port(&mut listener);
+    let server = &mut runner.spawn(|&mut lane| echo_once(&mut lane, listener));
+    let client = match &mut runner.run(Net[R -> So, L]::connect("127.0.0.1", port)) {
+        Ready(socket) => socket,
+        _ => trap(),
+    };
+    let (client, sent, status) = &mut runner.run(Net[R -> So, L]::write(client, Buffer!::new().put("ping!")));
+    sent.dispose();
+    let (client, outcome) = &mut runner.run(Net[R -> So, L]::read(client));
+    let echoed = match outcome {
+        Item(bytes) => {
+            let (bytes, good) = shape(bytes, "ping", b'!');
+            bytes.dispose();
+            good
+        },
+        _ => false,
+    };
+    Net[R -> So, L]::close_socket(client);
+    let served = server.collect(&mut runner);
+    // The listener is gone now, so the port refuses.
+    let refused = match &mut runner.run(Net[R -> So, L]::connect("127.0.0.1", port)) {
+        Failed(failure) => true,
+        Ready(socket) => { Net[R -> So, L]::close_socket(socket); false },
+        _ => false,
+    };
+    echoed && served && refused
+}
+
 /// An application task that waits for three raises of an event, then for a timer.
 forall R where Reactor[R], Sized[R].
 fn app_task(&mut runner: Runner![R], waiter: Waiter!, then_ms: u64) -> u32 {
@@ -299,7 +354,16 @@ fn main() -> i32 {
     f"sim hosted ok={hosted}\n".write(stdout()).dispose();
     let (served, waited) = http_scenario();
     f"sim http ok={served} waited={waited}\n".write(stdout()).dispose();
+    let connect_uv = with_runner(Uv::new(), |&mut runner| {
+        let root = &mut runner.spawn(|&mut lane| connect_scenario[Uv, Socket!, Listener!](&mut lane));
+        root.collect(&mut runner)
+    });
+    let connect_sim = with_runner(Sim::new(), |&mut runner| {
+        let root = &mut runner.spawn(|&mut lane| connect_scenario[Sim, SimSocket!, SimListener!](&mut lane));
+        root.collect(&mut runner)
+    });
+    f"connect uv={connect_uv} sim={connect_sim}\n".write(stdout()).dispose();
     let files = static_scenario();
     f"sim static ok={files}\n".write(stdout()).dispose();
-    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && threaded && hosted && served && waited == 2500 && files { 0i32 } else { 1i32 }
+    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && threaded && hosted && served && waited == 2500 && files && connect_uv && connect_sim { 0i32 } else { 1i32 }
 }
