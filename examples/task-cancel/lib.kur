@@ -1,60 +1,63 @@
-use uv::Uv;
+//! Cancellation, nesting and budgets across fibers: a cancelled wait ends at once, a cancelled
+//! task is cancelled again by each wait it starts, cancelling a task parked in `collect` cancels the
+//! task it waits for, and one budget covers every wait inside it.
+use fiber::spawn;
+use runtime::{open_scope, run, sleep, with_runner, Runner!};
 use std::fmt::Write;
 use std::io::stdout;
-use std::time::Duration;
-use async::{Runner!, with_runner};
-use task::{Completion, sleep};
+use uvio::Uvio;
 
 /// 0 when the sleep ran its course, 1 when it was cancelled.
-fn nap(&mut runner: Runner![Uv], ms: u64) -> u32 {
-    match &mut runner.run(sleep(Duration::from_millis(ms))) {
-        Ready => 0,
-        _ => 1,
-    }
+fn nap(&mut rt: Runner!, ms: u64) -> u32 { if run(&mut rt, sleep(ms)) == 0i32 { 0u32 } else { 1u32 } }
+
+/// Starts a task for `nap`, waits for it, and adds ten.
+fn nested(&mut rt: Runner!, ms: u64) -> u32 {
+    let exists 's. scope = open_scope();
+    let mut scope = scope;
+    let inner = spawn(&mut scope, &mut rt, |&mut deeper| -> u32 { nap(&mut deeper, ms) });
+    let result = &mut scope.collect(&mut rt, inner) + 10u32;
+    scope.close();
+    result
 }
 
 fn main() -> i32 {
-    with_runner(Uv::new(), |&mut runner| {
-        let quick = &mut runner.spawn(|&mut lane| nap(&mut lane, 20));
-        let mut slow = &mut runner.spawn(|&mut lane| nap(&mut lane, 30000));
-        let first = quick.collect(&mut runner);
+    with_runner(Uvio::new(), |&mut rt| -> i32 {
+        let exists 's. scope = open_scope();
+        let mut scope = scope;
+        let quick = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { nap(&mut lane, 20u64) });
+        let slow = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { nap(&mut lane, 30000u64) });
+        let first = &mut scope.collect(&mut rt, quick);
         // The slow task is parked on a 30 second sleep; cancel ends it now.
-        &mut slow.cancel();
-        let second = slow.collect(&mut runner);
+        &slow.cancel(&mut rt);
+        let second = &mut scope.collect(&mut rt, slow);
         f"quick={first} slow={second}\n".write(stdout()).dispose();
 
-        // A task that joins another from inside, and a cancelled task that
-        // is cancelled again by each later wait it starts.
-        let outer = &mut runner.spawn(|&mut lane| {
-            let inner = &mut lane.spawn(|&mut deeper| nap(&mut deeper, 10));
-            inner.collect(&mut lane) + 10
-        });
-        let mut stubborn = &mut runner.spawn(|&mut lane| nap(&mut lane, 30000) + nap(&mut lane, 30000));
-        &mut stubborn.cancel();
-        let total = stubborn.collect(&mut runner);
-        let nested = outer.collect(&mut runner);
-        f"nested={nested} stubborn={total}\n".write(stdout()).dispose();
+        // A task that waits on another from inside, and a cancelled task that is cancelled again by
+        // each later wait it starts.
+        let outer = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { nested(&mut lane, 10u64) });
+        let stubborn = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { nap(&mut lane, 30000u64) + nap(&mut lane, 30000u64) });
+        &stubborn.cancel(&mut rt);
+        let total = &mut scope.collect(&mut rt, stubborn);
+        let inside = &mut scope.collect(&mut rt, outer);
+        f"nested={inside} stubborn={total}\n".write(stdout()).dispose();
 
         // Cancelling a task parked in collect cancels the task it waits for.
-        let parent = &mut runner.spawn(|&mut lane| {
-            let child = &mut lane.spawn(|&mut deeper| nap(&mut deeper, 30000));
-            child.collect(&mut lane) + 10
-        });
-        let mut parent = parent;
+        let parent = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { nested(&mut lane, 30000u64) });
         // Let both start and park first, then cancel only the parent.
-        &mut runner.run(sleep(Duration::from_millis(20)));
-        &mut parent.cancel();
-        let propagated = parent.collect(&mut runner);
+        run(&mut rt, sleep(20u64));
+        &parent.cancel(&mut rt);
+        let propagated = &mut scope.collect(&mut rt, parent);
         f"propagated={propagated}\n".write(stdout()).dispose();
 
         // One budget covers every wait inside it.
-        let budget = &mut runner.spawn(|&mut lane| &mut lane.within(Duration::from_millis(50), |&mut lane| {
-            nap(&mut lane, 30000) + nap(&mut lane, 30000)
-        }));
-        let spent = budget.collect(&mut runner);
-        let roomy = &mut runner.within(Duration::from_secs(5), |&mut lane| nap(&mut lane, 10));
+        let budget = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {
+            &mut lane.within(50u64, |&mut inner| -> u32 { nap(&mut inner, 30000u64) + nap(&mut inner, 30000u64) })
+        });
+        let spent = &mut scope.collect(&mut rt, budget);
+        let roomy = &mut rt.within(5000u64, |&mut lane| -> u32 { nap(&mut lane, 10u64) });
         f"spent={spent} roomy={roomy}\n".write(stdout()).dispose();
-        if first == 0 && second == 1 && nested == 10 && total == 2 && propagated == 11 && spent == 2 && roomy == 0 {
+        scope.close();
+        if first == 0u32 && second == 1u32 && inside == 10u32 && total == 2u32 && propagated == 11u32 && spent == 2u32 && roomy == 0u32 {
             0i32
         } else { 1i32 }
     })

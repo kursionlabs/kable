@@ -1,6 +1,0 @@
-[package]
-name="reactor"
-source_root="."
-
-[dependencies.std]
-path="../../../kursal/lib/std"

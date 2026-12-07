@@ -7,14 +7,14 @@ entry="main"
 [dependencies.std]
 path="../../../kursal/lib/std"
 
-[dependencies.task]
-path="../../lib/task"
+[dependencies.runtime]
+path="../../lib/runtime"
 
-[dependencies.async]
-path="../../lib/async"
+[dependencies.tcp]
+path="../../lib/tcp"
 
-[dependencies.socket]
-path="../../lib/socket"
+[dependencies.uvio]
+path="../../lib/uvio"
 
-[dependencies.uv]
-path="../../lib/uv"
+[dependencies.fiber]
+path="../../lib/fiber"

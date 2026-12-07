@@ -380,7 +380,7 @@ static int open_path(Work *work) {
 
 static void work_run(uv_work_t *request) {
     Work *work = request->data;
-    if (work->cancelled) { work->status = UV_ECANCELED; return; }
+    if (__atomic_load_n(&work->cancelled, __ATOMIC_ACQUIRE)) { work->status = UV_ECANCELED; return; }
     if (work->kind == FILE_OPEN) {
         /* Reject anything but a regular file before a read could block on it. */
         int fd = open_path(work);
@@ -400,6 +400,8 @@ static void work_run(uv_work_t *request) {
         size_t done = 0;
         work->status = 0;
         while (done < work->len) {
+            /* A cancelled write stops between chunks: what already reached the file stays. */
+            if (__atomic_load_n(&work->cancelled, __ATOMIC_ACQUIRE)) { work->status = UV_ECANCELED; break; }
             ssize_t count = pwrite(work->fd, work->data + done, work->len - done, (off_t)(work->offset + done));
             if (count < 0 && errno == EINTR) continue;
             if (count < 0) { work->status = uv_translate_sys_error(errno); break; }
@@ -474,7 +476,7 @@ static int file_close(Uvio *state, int fd) {
 
 static void work_cancel(Uvio *state, uintptr_t id) {
     for (Work *work = state->works; work; work = work->next) {
-        if (work->id == id) { work->cancelled = 1; uv_cancel((uv_req_t *)&work->request); return; }
+        if (work->id == id) { __atomic_store_n(&work->cancelled, 1, __ATOMIC_RELEASE); uv_cancel((uv_req_t *)&work->request); return; }
     }
 }
 

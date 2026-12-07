@@ -1,95 +1,88 @@
-//! The tcp-session behaviour as straight-line code: echo complete lines, retry
-//! one idle second, close on a second timeout or an oversized line.
-use uv::Uv;
-use std::fmt::Write;
+//! A line echo as straight-line code: echo complete lines, retry one idle second, close on a second
+//! timeout or an oversized line. Each connection is a fiber, so a session waiting mid-line never
+//! holds up another.
+use fiber::spawn_detached;
+use runtime::{run, select, sleep, with_runner, Runner!};
 use std::buffer::Buffer!;
+use std::fmt::Write;
 use std::io::{eprint, stderr, stdout};
-use std::option::Option;
-use std::time::Duration;
-use async::{Runner!, with_runner};
-use socket::{Listener!, Socket!};
-use task::{Completion, StreamOutcome, Pull, WriteItem};
+use std::option::Result;
+use tcp::{accept, close, close_listener, listen, read, write, Listener!, Socket!};
+use uvio::Uvio;
 
 /// Serves one connection. Every value has one owner at every line.
-fn serve(&mut runner: Runner![Uv], socket: Socket!) {
-    let mut socket = socket;
+fn serve(&mut rt: Runner!, socket: Socket!) {
     let mut pending = Buffer!::new();
     let mut retried = false;
     let mut open = true;
     while open {
-        let (next, outcome) = &mut runner.run(socket.next_within(Duration::from_secs(1)));
-        socket = next;
-        match outcome {
-            Item(bytes) => {
-                pending = pending.put(bytes);
-                let exists 'k. (access, text, restore) = pending.open();
-                let span = text.as_str();
-                match span.rfind_byte(&access, b'\n') {
-                    None => {
-                        pending = restore.discharge(access);
-                        if &pending.len() > 16384 { open = false; }
-                    },
-                    Some(index) => {
-                        let end = index + 1;
-                        let line = f"{span.take(end)}".write(&access, Buffer!::with_capacity(end));
-                        let rest = span.skip(end);
-                        let tail = f"{rest}".write(&access, Buffer!::with_capacity(rest.len()));
-                        restore.discharge(access).dispose();
-                        pending = tail;
-                        let (next, status) = &mut runner.run(socket.send(line));
-                        socket = next;
-                        match status {
-                            Ready => (),
-                            _ => { open = false; },
-                        }
-                    },
-                }
-            },
-            TimedOut => {
+        let (done, timer, winner) = run(&mut rt, select(read(&socket, Buffer!::with_capacity(4096usize)), sleep(1000u64)));
+        let (count, bytes) = done;
+        if count > 0i32 {
+            pending = pending.put(bytes);
+            let mut exists 'k. (access, text, restore) = pending.open();
+            let span = text.as_str();
+            match span.rfind_byte(&access, b'\n') {
+                None => {
+                    pending = restore.discharge(access);
+                    if &pending.len() > 16384usize { open = false; }
+                },
+                Some(index) => {
+                    let end = index + 1usize;
+                    let line = f"{span.take(end)}".write(&access, Buffer!::with_capacity(end));
+                    let rest = span.skip(end);
+                    let tail = f"{rest}".write(&access, Buffer!::with_capacity(rest.len()));
+                    restore.discharge(access).dispose();
+                    pending = tail;
+                    let total = &line.len() as i32;
+                    let (sent, echoed) = run(&mut rt, write(&socket, line));
+                    echoed.dispose();
+                    if sent != total { open = false; }
+                },
+            }
+        } else {
+            bytes.dispose();
+            if count < 0i32 && winner == 2u8 {
+                // Nothing arrived in a second: once is forgiven.
                 if retried { open = false; } else {
                     retried = true;
                     eprint("Retrying idle read.\n");
                 }
-            },
-            _ => { open = false; },
+            } else {
+                open = false;
+            }
         }
     }
     let length = &pending.len();
     f"Closed session with {length} buffered bytes.\n".write(stderr()).dispose();
     pending.dispose();
-    socket.close();
+    run(&mut rt, close(socket));
 }
 
-/// Accepts connections and serves each as its own task, so a slow client
-/// never holds up another.
-fn accept_all(&mut runner: Runner![Uv], listener: Listener!) {
-    let mut listener = listener;
+/// Accepts connections and serves each as its own task.
+fn accept_all(&mut rt: Runner!, listener: Listener!) {
     let mut serving = true;
     while serving {
-        let (next, accepted) = &mut runner.run(listener.accept());
-        listener = next;
-        match accepted {
-            Ready(socket) => &mut runner.spawn_detached(|&mut lane| serve(&mut lane, socket)),
-            _ => { serving = false; },
+        match run(&mut rt, accept(&listener)) {
+            Ok(socket) => { spawn_detached(&mut rt, |&mut lane| serve(&mut lane, socket)); },
+            Err(code) => { serving = false; },
         }
     }
-    listener.close();
+    run(&mut rt, close_listener(listener));
 }
 
 fn main() -> i32 {
-    with_runner(Uv::new(), |&mut runner| {
-        let mut listener = match Listener!::open(&mut runner, 0) {
-            Ok(listener) => listener,
+    with_runner(Uvio::new(), |&mut rt| -> i32 {
+        let (listener, port) = match run(&mut rt, listen(0u16)) {
+            Ok(opened) => opened,
             Err(code) => {
-                f"socket-session: cannot listen (libuv error {code})\n".write(stderr()).dispose();
+                f"socket-session: cannot listen (error {code})\n".write(stderr()).dispose();
                 return 1i32;
             },
         };
-        let port = &mut listener.port();
         f"Listening on 127.0.0.1:{port}\n".write(stdout()).dispose();
-        let accepting = &mut runner.spawn(|&mut lane| accept_all(&mut lane, listener));
-        accepting.collect(&mut runner);
-        &mut runner.wait();
+        accept_all(&mut rt, listener);
+        &mut rt.wait();
         0i32
     })
 }

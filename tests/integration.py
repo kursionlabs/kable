@@ -850,76 +850,6 @@ def check_timeout(port):
         assert_response(read_response(body), 408, b"Request Timeout\n")
 
 
-def check_thunk_message(binary):
-    message = b"hello\n\nworld\n.\n"
-    cases = (
-        ([], message, 0, b"Message (13 bytes)\nhello\n\nworld\n", b""),
-        (["--check"], message, 0, b"", b""),
-        ([], b".", 0, b"Message (0 bytes)\n", b""),
-        ([], b"unfinished\n", 1, b"", b"thunk-message: expected a line containing only '.'\n"),
-    )
-    for args, data, status, stdout, stderr in cases:
-        result = subprocess.run([binary, *args], input=data, capture_output=True, timeout=5)
-        assert (result.returncode, result.stdout, result.stderr) == (status, stdout, stderr), result
-    print("Kable thunk message checks passed")
-
-
-def check_async_read(command, directory):
-    first = directory / "first.bin"
-    second = directory / "a second file.bin"
-    empty = directory / "empty"
-    oversized = directory / "oversized"
-    fifo = directory / "fifo"
-    payload = bytes(range(256)) * 256
-    first.write_bytes(payload)
-    second.write_bytes(b"Kable\x00file read\n")
-    empty.touch()
-    oversized.write_bytes(payload + b"!")
-    os.mkfifo(fifo)
-
-    def run(*args):
-        result = subprocess.run([*command, *args], capture_output=True, timeout=10)
-        assert result.returncode in (0, 1), result
-        return result
-
-    result = run(first, second)
-    assert result.returncode == 0 and result.stdout == payload + second.read_bytes(), result.stderr
-    result = run(empty, empty)
-    assert result.returncode == 0 and result.stdout == b"", result.stderr
-    failures = [((oversized, second), b"first file failed"),
-                ((first, directory / "missing"), b"second file failed"),
-                ((fifo, second), b"first file failed"),
-                ((first, second, "0"), b"deadline expired")]
-    for args, expected in failures:
-        result = run(*args)
-        assert result.returncode == 1 and result.stdout == b"" and expected in result.stderr, result
-
-    library = build_file_gate(directory)
-    growing = directory / "example.txt"
-    too_large = f"async-read: first file failed (operation error {-errno.EFBIG})\n".encode()
-    growth_cases = (
-        (payload[:6], payload[6:16 * 1024 + 1], 0),
-        (payload[:6], payload[6:], 0),
-        (payload, b"!", 1),
-    )
-    for prefix, tail, expected in growth_cases:
-        growing.write_bytes(prefix)
-        with gated_file_process([*command, str(growing), str(empty)], directory, library) as (
-            process, started, permit
-        ):
-            wait_for_held_read(started)
-            with growing.open("ab") as output:
-                output.write(tail)
-            assert os.write(permit, b"R") == 1
-            stdout, stderr = process.communicate(timeout=5)
-            assert process.returncode == expected, stderr
-            if expected == 0:
-                assert stdout == prefix + tail, stderr
-            else:
-                assert stdout == b"" and stderr == too_large, stderr
-    print("Kable async file checks passed")
-
-
 def check_file_copy(command, directory):
     library = directory / "short-file-write.so"
     subprocess.run(["cc", "-shared", "-fPIC", str(ROOT / "tests/short_file_write.c"),
@@ -946,7 +876,8 @@ def check_file_copy(command, directory):
 
     failed = directory / "failed copy"
     result = copy(source, failed, env=env | {"KABLE_TEST_WRITE_FAIL": "1"})
-    assert result.returncode == 1 and b"write failed after 4093 bytes" in result.stderr, result.stderr
+    # A write is whole or an error to the caller: the 4093 bytes that did reach the file are not counted.
+    assert result.returncode == 1 and b"write failed after 0 bytes" in result.stderr, result.stderr
     assert failed.read_bytes() == payload[:4093]
 
     cancelled = directory / "cancelled copy"
@@ -968,7 +899,7 @@ def check_file_copy(command, directory):
                 assert partial.read_bytes() == payload[:4093]
                 assert os.write(permit, b"R") == 1
                 assert process.wait(timeout=5) == 1
-                assert b"write timed out after 4093 bytes" in process.stderr.read()
+                assert b"write timed out after 0 bytes" in process.stderr.read()
                 assert partial.read_bytes() == payload[:4093]
             finally:
                 if process.poll() is None:
@@ -1026,47 +957,6 @@ def gated_file_server(command, directory, library, gates=1, reset_notify=None):
     with gated_file_process(command, directory, library, gates, reset_notify) as (process, started, permit):
         port = listening_port(process, b"Listening on http://127.0.0.1:")
         yield process, port, started, permit
-
-
-def check_file_collection(binary, directory):
-    root = directory / "file collection"
-    root.mkdir()
-    path = root / "large.bin"
-    payload = bytes(range(256)) * 257
-    for data, limit, budget, code, error in (
-        (b"", 0, [], 0, b""),
-        (payload, len(payload), [], 0, b""),
-        (payload, len(payload) - 1, [], 1, f"collect-file: exceeds {len(payload) - 1} bytes\n".encode()),
-        (payload, len(payload), ["0"], 1, b"collect-file: deadline expired\n"),
-    ):
-        path.write_bytes(data)
-        result = subprocess.run([binary, path, str(limit), *budget], capture_output=True, timeout=5)
-        assert (result.returncode, result.stderr) == (code, error), result
-        assert result.stdout == (data if code == 0 else b"")
-    command = [binary, path, str(len(payload)), "500"]
-    with gated_file_process(command, root, build_file_gate(directory), gates=8) as (process, started, permit):
-        wait_for_held_read(started, b"D")
-        assert not select.select([process.stderr], [], [], 0.75)[0], "collection returned before its read joined"
-        os.write(permit, b"R")
-        stdout, stderr = process.communicate(timeout=5)
-        assert (process.returncode, stdout, stderr) == (1, b"", b"collect-file: deadline expired\n")
-    print("Kable file collection checks passed")
-
-
-def check_timed_file_read(command, directory):
-    root = directory / "timed read"
-    root.mkdir()
-    payload = b"file position survives the deadline\x00\n"
-    (root / "large.bin").write_bytes(payload)
-    library = build_file_gate(directory)
-    with gated_file_process([*command, "--timed-read"], root, library, gates=8) as (process, started, permit):
-        wait_for_held_read(started, b"D")
-        assert not select.select([process.stdout], [], [], 0.75)[0], "timed read returned before the worker joined"
-        assert os.write(permit, b"R") == 1
-        stdout, stderr = process.communicate(timeout=5)
-        assert process.returncode == 0, stderr
-        assert stdout == b"timed out\n" + payload, (stdout, stderr)
-    print("Kable timed file read and retry checks passed")
 
 
 def wait_for_held_read(started, expected=b"A"):
@@ -1377,38 +1267,19 @@ def run_checks(command, check_request_timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-timeout", action="store_true", help="also run the longer deadline checks")
-    example_checks = parser.add_mutually_exclusive_group()
-    example_checks.add_argument("--async-read", action="store_true", help="run file checks against the given command")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="use a prebuilt server with an optional runner")
     args = parser.parse_args()
-    if args.async_read:
-        if not args.command:
-            parser.error("file checks require an example command")
-        command = [str(Path(arg).resolve()) if Path(arg).is_file() else arg for arg in args.command]
-        with tempfile.TemporaryDirectory() as directory:
-            check_async_read(command, Path(directory))
-    elif args.command:
+    if args.command:
         run_checks(args.command, args.check_timeout)
     else:
         with tempfile.TemporaryDirectory() as directory:
             check_http_parser(Path(directory))
             binary = build("kable", Path(directory) / "kable")
-            thunk = build("tests/thunk", Path(directory) / "thunk")
-            subprocess.run([thunk], check=True, timeout=5)
-            check_thunk_message(build("examples/thunk-message", Path(directory) / "thunk-message"))
-            check_timer_engines(Path(directory))
-            async_read = build("examples/async-read", Path(directory) / "async-read")
-            collect_file = build("examples/collect-file", Path(directory) / "collect-file")
-            check_file_collection(collect_file, Path(directory))
+            check_runtime(Path(directory))
             file_copy = build("examples/file-copy", Path(directory) / "file-copy")
-            file_position = build("tests/file-position", Path(directory) / "file-position")
             subprocess.run([build("tests/http-path", Path(directory) / "http-path")], check=True, timeout=5)
             check_json_codec(build("tests/json", Path(directory) / "json-codec"))
-            check_async_read([str(async_read)], Path(directory))
             check_file_copy([str(file_copy)], Path(directory))
-            subprocess.run([file_position], cwd=directory, check=True, timeout=10)
-            assert (Path(directory) / "mixed-writes").read_bytes() == b"aXcd"
-            check_timed_file_read([str(file_position)], Path(directory))
             check_socket_session([build("examples/socket-session", Path(directory) / "socket-session")])
             httpd_hello = build("examples/httpd-hello", Path(directory) / "httpd-hello")
             check_hello_server(httpd_hello)
@@ -1435,33 +1306,6 @@ def build(package, binary):
         check=True,
     )
     return binary
-
-
-def build_virtual(package, directory):
-    name = Path(package).name
-    virtual_package = directory / f"virtual-{name}-source"
-    virtual_package.mkdir()
-    (virtual_package / "lib.kur").write_bytes((ROOT / package / "lib.kur").read_bytes())
-    (virtual_package / "kur.toml").write_text(f"""
-[package]
-name="virtual_task_test"
-source_root="."
-kind="executable"
-entry="main"
-
-[dependencies.std]
-path="{(ROOT / '../kursal/lib/std').resolve()}"
-
-[dependencies.async]
-path="{ROOT / 'lib/virtual_clock'}"
-
-[dependencies.uv]
-path="{ROOT / 'lib/virtual_clock'}"
-
-[dependencies.task]
-path="{ROOT / 'lib/task'}"
-""")
-    return build(str(virtual_package), directory / f"virtual-{name}")
 
 
 def check_termination_signal(binary):
@@ -1537,47 +1381,6 @@ fn main() -> i32 {{
         assert result.returncode != 0 and message in result.stderr, (name, result)
 
 
-def check_virtual_file_rejected(directory):
-    package = directory / "virtual-file-source"
-    package.mkdir()
-    (package / "kur.toml").write_text(f"""
-[package]
-name="virtual_file_test"
-source_root="."
-kind="executable"
-entry="main"
-
-[dependencies.std]
-path="{(ROOT / '../kursal/lib/std').resolve()}"
-
-[dependencies.async]
-path="{ROOT / 'lib/async'}"
-
-[dependencies.task]
-path="{ROOT / 'lib/task'}"
-
-[dependencies.virtual_clock]
-path="{ROOT / 'lib/virtual_clock'}"
-""")
-    (package / "lib.kur").write_text("""
-use async::read_file;
-use task::PlanOutput;
-
-fn main() {
-    let file = read_file(&(), "README.md", 65_536usize).map(|outcome| outcome);
-    let result = virtual_clock::run(file);
-}
-""")
-    result = subprocess.run(
-        [KURSAL, "build", str(package), "-o", str(directory / "virtual-file")],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode != 0, result
-    assert "no instance of" in result.stderr and "Plan[FilePathPlan![Buffer!], Virtual!, Completion[Buffer!]]" in result.stderr, result
-
-
 def check_http_parser(directory):
     binary = directory / "http-parser"
     subprocess.run([
@@ -1588,15 +1391,11 @@ def check_http_parser(directory):
     print("Kable HTTP parser memory checks passed")
 
 
-def check_timer_engines(directory):
+def check_runtime(directory):
     def check(binary):
         result = subprocess.run([str(binary)], capture_output=True, timeout=5)
         assert result.returncode == 0, (binary, result.returncode, result.stdout, result.stderr)
 
-    check(build("tests/task-scope", directory / "task-scope"))
-    check(build("tests/task-collection", directory / "task-collection"))
-    check(build_virtual("tests/task-collection", directory))
-    check(build("tests/virtual-clock", directory / "virtual-clock"))
     check(build("tests/slot", directory / "slot"))
     check(build("tests/runtime", directory / "runtime"))
     plan_only = build("tests/runtime-plan", directory / "runtime-plan")
@@ -1614,17 +1413,9 @@ def check_timer_engines(directory):
     (ROOT / "fsio-write.tmp").unlink(missing_ok=True)
     check_termination_signal(build("tests/signal", directory / "signal"))
     check_runtime_boundary_rejected(directory)
-    check_virtual_file_rejected(directory)
-    print("Kable task driver contract checks passed")
-
-    for name in ("timer-race",):
-        package = f"examples/{name}"
-        check(build(package, directory / name))
-        check(build_virtual(package, directory))
-    print("Kable timer examples passed on both drivers")
-
-    # The old conformance scenarios live on as tests/tcp and tests/fsio (each on libuv and on `sim`),
-    # tests/sim (what only the simulator offers) and tests/httpd-sim (the HTTP server in virtual time).
+    print("Kable runtime checks passed")
+    # tests/tcp and tests/fsio run each scenario on libuv and on `sim`; tests/sim covers what only the
+    # simulator offers, and tests/httpd-sim runs the HTTP server in virtual time.
 
 
 if __name__ == "__main__":

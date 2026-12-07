@@ -1,78 +1,89 @@
-use uv::Uv;
-use async::{FileChunks!, OutputFile!, Runner!, create_file, open_file, with_runner};
+//! Copies a file in chunks with the `fsio` plans: read a chunk at its offset, write it at the same
+//! offset, with an optional budget in milliseconds for each write. A write that is cut leaves the
+//! destination as it was; the count reported is what had been written whole.
+use fsio::{close, open, read_at, size, write_at, File!, Mode};
+use runtime::{run, with_runner, Runner!};
+use std::buffer::Buffer!;
+use std::cmp::min;
+use std::fmt::Write;
 use std::io::{eprint, stderr};
 use std::option::{Option, Result};
 use std::parse::parse_all;
 use std::process::Args;
 use std::str::Str;
-use std::time::Duration;
-use task::{Completion, WriteItem, Pull, TransferStep};
+use uvio::Uvio;
 
-fn transfer(&mut runner: Runner![Uv], &mut source: FileChunks!, &mut destination: OutputFile!, deadline: Option[Duration]) -> bool {
-    while &mut source.remaining() != 0 {
-        let (next, step) = &mut runner.run(source.forward_next(destination));
-        source = next;
-        let write = match step {
-            Send(write) => write,
-            End(file, outcome) => {
-                destination = file;
-                match outcome {
-                    Ready => eprint("file-copy: source ended early\n"),
-                    TimedOut => eprint("file-copy: read timed out\n"),
-                    Cancelled => eprint("file-copy: read cancelled\n"),
-                    Failed(failure) => f"file-copy: read failed ({failure})\n".write(stderr()).dispose(),
-                };
-                return false;
-            },
-        };
-        let mut (file, outcome) = match deadline {
-            Some(duration) => &mut runner.run_with_deadline(write, duration),
-            None => &mut runner.run(write),
-        };
-        let count = &mut file.position();
-        destination = file;
-        match outcome {
-            Ready => (),
-            TimedOut | Cancelled => {
-                f"file-copy: write timed out after {count} bytes\n".write(stderr()).dispose();
-                return false;
-            },
-            Failed(failure) => {
-                f"file-copy: write failed after {count} bytes ({failure})\n".write(stderr()).dispose();
-                return false;
-            },
+fn path(text: Str['static]) -> Buffer! { Buffer!::new().write_static(text).write_byte(0u8) }
+
+/// Copies `length` bytes; true when all of them were written.
+fn transfer(&mut rt: Runner!, &input: File!, &output: File!, length: u64, budget: Option[u64]) -> bool {
+    let mut offset = 0u64;
+    while offset < length {
+        let want = min(length - offset, 65536u64) as usize;
+        let (count, chunk) = run(&mut rt, read_at(&input, offset, Buffer!::with_capacity(want)));
+        if count <= 0i32 {
+            chunk.dispose();
+            if count == 0i32 { eprint("file-copy: source ended early\n"); }
+            else { f"file-copy: read failed ({count})\n".write(stderr()).dispose(); }
+            return false;
         }
+        match budget {
+            Some(ms) => if ms == 0u64 {
+                // A budget of nothing is spent before the write could start.
+                chunk.dispose();
+                f"file-copy: write timed out after {offset} bytes\n".write(stderr()).dispose();
+                return false;
+            },
+            None => (),
+        }
+        let limit = match budget { Some(ms) => Option::Some.(&mut rt.bound(ms)), None => Option::None };
+        let (sent, back) = run(&mut rt, write_at(&output, offset, chunk));
+        match limit { Some(guard) => { &mut rt.unbound(guard); }, None => (), }
+        back.dispose();
+        if sent != count {
+            if sent == -1i32 && !(&mut rt.cancelled()) {
+                f"file-copy: write timed out after {offset} bytes\n".write(stderr()).dispose();
+            } else {
+                f"file-copy: write failed after {offset} bytes ({sent})\n".write(stderr()).dispose();
+            }
+            return false;
+        }
+        offset = offset + count as u64;
     }
     true
 }
 
-fn copy(&mut runner: Runner![Uv], source: Str['static], destination: Str['static], deadline: Option[Duration]) -> i32 {
-    let mut input = match &mut runner.run(open_file(&(), source)) {
-        Ready(file) => file,
-        TimedOut | Cancelled => { eprint("file-copy: source open cancelled\n"); return 1; },
-        Failed(failure) => { f"file-copy: opening source failed ({failure})\n".write(stderr()).dispose(); return 1; },
+fn copy(&mut rt: Runner!, source: Str['static], destination: Str['static], budget: Option[u64]) -> i32 {
+    let (opened, named) = run(&mut rt, open(path(source), Mode::Read));
+    named.dispose();
+    let input = match opened {
+        Ok(file) => file,
+        Err(code) => { f"file-copy: opening source failed ({code})\n".write(stderr()).dispose(); return 1; },
     };
-    let mut destination = match &mut runner.run(create_file(&(), destination)) {
-        Ready(file) => file,
-        TimedOut | Cancelled => {
-            input.close();
-            eprint("file-copy: destination creation cancelled\n");
-            return 1;
-        },
-        Failed(failure) => {
-            input.close();
-            f"file-copy: creating destination failed ({failure})\n".write(stderr()).dispose();
+    let (created, named) = run(&mut rt, open(path(destination), Mode::Create));
+    named.dispose();
+    let output = match created {
+        Ok(file) => file,
+        Err(code) => {
+            run(&mut rt, close(input));
+            f"file-copy: creating destination failed ({code})\n".write(stderr()).dispose();
             return 1;
         },
     };
-    let size = &mut input.len();
-    let mut source = input.chunks(0, size);
-    let copied = transfer(&mut runner, &mut source, &mut destination, deadline);
-    source.close();
-    match destination.close() {
-        Ok(unit) => if copied { 0 } else { 1 },
-        Err(code) => { f"file-copy: closing destination failed ({code})\n".write(stderr()).dispose(); 1 },
-    }
+    let length = match run(&mut rt, size(&input)) {
+        Ok(length) => length,
+        Err(code) => {
+            run(&mut rt, close(input));
+            run(&mut rt, close(output));
+            f"file-copy: sizing source failed ({code})\n".write(stderr()).dispose();
+            return 1;
+        },
+    };
+    let copied = transfer(&mut rt, &input, &output, length, budget);
+    run(&mut rt, close(input));
+    let closed = run(&mut rt, close(output));
+    if closed < 0i32 { f"file-copy: closing destination failed ({closed})\n".write(stderr()).dispose(); return 1; }
+    if copied { 0 } else { 1 }
 }
 
 fn usage() -> i32 {
@@ -84,12 +95,12 @@ fn main(args: Args) -> i32 {
     if args.len() < 3 || args.len() > 4 { return usage(); }
     let source = args.bytes(1).unwrap();
     let destination = args.bytes(2).unwrap();
-    let deadline = match args.bytes(3) {
+    let budget = match args.bytes(3) {
         None => Option::None,
         Some(value) => match parse_all(&(), value).ok() {
-            Some(ms) => Option::Some.(Duration::from_millis(ms)),
+            Some(ms) => Option::Some.(ms),
             None => return usage(),
         },
     };
-    with_runner(Uv::new(), |&mut runner| copy(&mut runner, source, destination, deadline))
+    with_runner(Uvio::new(), |&mut rt| -> i32 { copy(&mut rt, source, destination, budget) })
 }
