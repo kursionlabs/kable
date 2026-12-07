@@ -1,0 +1,41 @@
+//! Stream sockets as a capability of a backend.
+//!
+//! `Net[R -> So, L]` says backend `R` can listen and carry byte streams, with
+//! socket type `So` and listener type `L`. Applications are written against it,
+//! so the same server runs on libuv, on a simulator, or on whatever else
+//! implements it. Every operation that waits is a plan, so it composes with
+//! `runner.run`, `select` and deadlines like any other.
+//!
+//! Cancelling a read or an accept retires at once. A write cannot be taken back,
+//! so cancelling one closes the socket.
+use async::{OperationPlan!, Runner!};
+use std::buffer::Buffer!;
+use std::option::Result;
+use std::str::Str;
+use task::{Completion, StreamOutcome};
+
+forall Self -> So, L.
+trait Net {
+    /// Listens on one IPv4 address. Port zero lets the system choose.
+    fn listen(&mut runner: Runner![Self], host: Str['static], port: u16) -> Result[L, i32];
+    fn port(&mut listener: L) -> u16;
+    /// Plans one accept. The listener returns with the connection on success.
+    fn accept(listener: L) -> OperationPlan![L, (L, Completion[So])];
+    /// Plans one read. End of stream hands the socket back with its write side usable.
+    fn read(socket: So) -> OperationPlan![So, (So, StreamOutcome[Buffer!])];
+    /// Returns the socket and buffer after the write joins. The write may be partial.
+    fn write(socket: So, bytes: Buffer!)
+        -> OperationPlan![(So, Buffer!), (So, Buffer!, Completion[()])];
+    /// Plans a lingering close: end the write side, then discard what the peer
+    /// still sends until it hangs up or a limit passes. Bound it with a deadline.
+    fn linger(socket: So) -> OperationPlan![So, (So, Completion[()])];
+    fn close_socket(socket: So) -> ();
+    fn close_listener(listener: L) -> ();
+}
+
+/// Process signals as a capability of a backend.
+forall Self.
+trait Signals {
+    /// Plans a wait that is ready once the process is asked to terminate.
+    fn terminated() -> OperationPlan![(), Completion[()]];
+}

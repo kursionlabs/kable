@@ -21,3 +21,9 @@ path="../task"
 
 [dependencies.uv]
 path="../uv"
+
+[dependencies.net]
+path="../net"
+
+[dependencies.reactor]
+path="../reactor"

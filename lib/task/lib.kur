@@ -141,6 +141,24 @@ instance Pull[MappedStream![Source, Item, Output, Env] -> Map![Next, (Source, St
     }
 }
 
+/// Races a read plan against a local deadline and returns the source after both plans join.
+/// An interrupted read discards any item it produced.
+forall Source, Next, Item where PlanOutput[Next -> (Source, StreamOutcome[Item])], Discard[Item].
+fn pull_within(plan: Next, duration: Duration) -> Map![PairPlan![Sleep!, Next, Side],
+    (Completion[()], (Source, StreamOutcome[Item]), Completion[Side]), (Source, StreamOutcome[Item]), ()] {
+    deadline::race(plan, duration).map(|result| {
+        let ((source, read), status) = deadline::resolve(result);
+        let interrupted = match status {
+            Completed => return (source, read),
+            TimedOut => StreamOutcome::TimedOut,
+            Cancelled => StreamOutcome::Cancelled,
+            Failed(failure) => StreamOutcome::Failed.(failure),
+        };
+        read.discard();
+        (source, interrupted)
+    })
+}
+
 forall Source, Next, Item where Pull[Source -> Next],
     PlanOutput[Next -> (Source, StreamOutcome[Item])], Discard[Item].
 impl Source {
@@ -148,17 +166,7 @@ impl Source {
     /// An interrupted read discards any item it produced.
     fn next_within(self, duration: Duration) -> Map![PairPlan![Sleep!, Next, Side],
         (Completion[()], (Source, StreamOutcome[Item]), Completion[Side]), (Source, StreamOutcome[Item]), ()] {
-        deadline::race(self.next(), duration).map(|result| {
-            let ((source, read), status) = deadline::resolve(result);
-            let interrupted = match status {
-                Completed => return (source, read),
-                TimedOut => StreamOutcome::TimedOut,
-                Cancelled => StreamOutcome::Cancelled,
-                Failed(failure) => StreamOutcome::Failed.(failure),
-            };
-            read.discard();
-            (source, interrupted)
-        })
+        pull_within(self.next(), duration)
     }
 }
 
@@ -185,12 +193,19 @@ impl Writer {
     /// Sends under a local deadline, returning the writer and one completion after join.
     fn send_within(self, item: Item, duration: Duration) -> Map![PairPlan![Sleep!, Write, Side],
         (Completion[()], (Writer, Item, Completion[()]), Completion[Side]), (Writer, Completion[()]), ()] {
-        deadline::race(WriteItem[Writer -> Item, Write]::write(self, item), duration).map(|result| {
-            let ((writer, item, completion), status) = deadline::resolve(result);
-            item.discard();
-            (writer, deadline::finish(completion, status))
-        })
+        push_within(WriteItem[Writer -> Item, Write]::write(self, item), duration)
     }
+}
+
+/// Races a write plan against a local deadline, returning the writer and one completion after join.
+forall Writer, Item, Write where PlanOutput[Write -> (Writer, Item, Completion[()])], Discard[Item].
+fn push_within(plan: Write, duration: Duration) -> Map![PairPlan![Sleep!, Write, Side],
+    (Completion[()], (Writer, Item, Completion[()]), Completion[Side]), (Writer, Completion[()]), ()] {
+    deadline::race(plan, duration).map(|result| {
+        let ((writer, item, completion), status) = deadline::resolve(result);
+        item.discard();
+        (writer, deadline::finish(completion, status))
+    })
 }
 
 /// The result of pulling one item for a sink.

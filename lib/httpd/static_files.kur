@@ -5,6 +5,7 @@ use std::fmt::Write;
 use async::{FileErrorKind, OpenedFile!, Runner!, file_error_kind, open_file_beneath_cwd};
 use http::{Method, Response!, ResponseHead};
 use package::{Request!, stream};
+use socket::Socket!;
 use std::buffer::Buffer!;
 use std::option::Option;
 use std::str::Str;
@@ -12,7 +13,7 @@ use std::time::Duration;
 use task::Completion;
 
 /// Serves a request beneath the working directory. Keep that directory fixed while the server runs.
-fn serve_from_cwd(&mut runner: Runner![Uv], &mut request: Request!) -> Response! {
+fn serve_from_cwd(&mut runner: Runner![Uv], &mut request: Request![Socket!]) -> Response! {
     match &request.method() {
         Get | Head => (),
         _ => return Response!::method_not_allowed("GET, HEAD"),
@@ -27,7 +28,7 @@ fn serve_from_cwd(&mut runner: Runner![Uv], &mut request: Request!) -> Response!
     restore.restore(access).dispose();
 
     match &mut runner.run_with_deadline(plan, Duration::from_secs(2)) {
-        Ready(file) => file_reply(&mut request, file, content_type),
+        Ready(file) => file_reply(&mut runner, &mut request, file, content_type),
         TimedOut => Response!::rejected(504),
         Cancelled => Response!::rejected(408),
         Failed(failure) => Response!::rejected(match file_error_kind(failure) {
@@ -38,12 +39,12 @@ fn serve_from_cwd(&mut runner: Runner![Uv], &mut request: Request!) -> Response!
     }
 }
 
-fn file_reply(&mut request: Request!, file: OpenedFile!, content_type: Str['static]) -> Response! {
+fn file_reply(&mut runner: Runner![Uv], &mut request: Request![Socket!], file: OpenedFile!, content_type: Str['static]) -> Response! {
     let mut file = file;
     let total = &mut file.len();
     let (status, start, count) = &mut request.select_range(total);
     let head = ResponseHead::new(200, content_type).with_range(status, start, total);
-    stream::stream(head, Option::Some.(count), file.chunks(start, count))
+    stream::stream(&mut runner, head, Option::Some.(count), file.chunks(start, count))
 }
 
 fn hex(byte: u8) -> Option[u8] {

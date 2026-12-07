@@ -2,7 +2,7 @@ use uv::Uv;
 use async::{Runner!, with_runner};
 use httpd::{Config, Metrics, Request!, Response!};
 use httpd::router::{Router!, serve_routes_with};
-use socket::Listener!;
+use socket::{Listener!, Socket!};
 use std::io::{eprint, stderr, stdout};
 use std::fmt::Write;
 use std::option::{Option, Result};
@@ -12,24 +12,24 @@ use std::parse::parse_all;
 use std::time::Duration;
 use task::sleep;
 
-fn home(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request!) -> Response! {
+fn home(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
     Response!::text(200, "Kable\n")
 }
 
-fn health(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request!) -> Response! {
+fn health(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
     Response!::text(200, "ok\n")
 }
 
-fn delay(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request!) -> Response! {
+fn delay(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
     &mut runner.run(sleep(Duration::from_secs(1)));
     Response!::text(200, "done\n")
 }
 
-fn show_metrics(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request!) -> Response! {
+fn show_metrics(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
     Response!::buffered(200, "text/plain; version=0.0.4", metrics.render())
 }
 
-fn echo(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request!) -> Response! {
+fn echo(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
     match &mut request.body(&mut runner, 1024 * 1024) {
         Ok(bytes) => Response!::ok(bytes),
         Err(status) => Response!::rejected(status),

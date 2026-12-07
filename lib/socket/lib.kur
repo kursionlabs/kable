@@ -4,6 +4,7 @@
 use uv::Uv;
 use std::fmt::Write;
 use async::{OperationPlan!, Runner!};
+use net::{Net, Signals};
 use std::buffer::Buffer!;
 use std::io::c_string;
 use std::str::Str;
@@ -220,4 +221,28 @@ fn terminated() -> OperationPlan![(), Completion[()]] {
         state: (), prepare: prepare_termination, start: kable_termination_start,
         stop: kable_termination_stop, finish: finish_termination, context: null(), id: Option::None,
     }
+}
+
+instance Net[Uv -> Socket!, Listener!] {
+    fn listen(&mut runner: Runner![Uv], host: Str['static], port: u16) -> Result[Listener!, i32] {
+        Listener!::open_at(&mut runner, host, port)
+    }
+    fn port(&mut listener: Listener!) -> u16 { &mut listener.port() }
+    fn accept(listener: Listener!) -> OperationPlan![Listener!, (Listener!, Completion[Socket!])] {
+        listener.accept()
+    }
+    fn read(socket: Socket!) -> OperationPlan![Socket!, (Socket!, StreamOutcome[Buffer!])] {
+        Pull[Socket! -> OperationPlan![Socket!, (Socket!, StreamOutcome[Buffer!])]]::next(socket)
+    }
+    fn write(socket: Socket!, bytes: Buffer!)
+        -> OperationPlan![(Socket!, Buffer!), (Socket!, Buffer!, Completion[()])] {
+        WriteItem[Socket! -> Buffer!, OperationPlan![(Socket!, Buffer!), (Socket!, Buffer!, Completion[()])]]::write(socket, bytes)
+    }
+    fn linger(socket: Socket!) -> OperationPlan![Socket!, (Socket!, Completion[()])] { socket.linger() }
+    fn close_socket(socket: Socket!) -> () { socket.close() }
+    fn close_listener(listener: Listener!) -> () { listener.close() }
+}
+
+instance Signals[Uv] {
+    fn terminated() -> OperationPlan![(), Completion[()]] { terminated() }
 }

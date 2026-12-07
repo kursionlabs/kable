@@ -1,0 +1,15 @@
+[package]
+name="net"
+source_root="."
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.async]
+path="../async"
+
+[dependencies.reactor]
+path="../reactor"
+
+[dependencies.task]
+path="../task"

@@ -2,11 +2,11 @@
 //! the handler, serves HEAD with the GET handler, and answers 405 with an Allow
 //! header or 404 when nothing fits. Every handler is given the same context, so
 //! shared state, or `()` when there is none, is just a copyable value.
-use uv::Uv;
 use async::Runner!;
 use http::{Method, Response!};
 use package::{Config, Request!, serve_until_terminated_with};
-use socket::Listener!;
+use net::{Net, Signals};
+use reactor::Reactor;
 use std::collections::vec::OwnedVec!;
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
@@ -14,30 +14,30 @@ use std::option::Option;
 use std::str::Str;
 
 /// A handler waits with the runner, reads the request, and returns the response.
-forall C.
-struct Route { path: Str['static], method: Method, handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response! }
+forall R, So, C.
+struct Route { path: Str['static], method: Method, handler: fn(&mut _: Runner![R], C, &mut _: Request![So]) -> Response! }
 
-forall C.
-struct Router! { routes: OwnedVec![Route[C]] }
+forall R, So, C.
+struct Router! { routes: OwnedVec![Route[R, So, C]] }
 
-forall C.
-impl Router![C] {
-    fn new() -> Router![C] { Router!.{ routes: OwnedVec!::new[Route[C]]() } }
+forall R, So, C.
+impl Router![R, So, C] {
+    fn new() -> Router![R, So, C] { Router!.{ routes: OwnedVec!::new[Route[R, So, C]]() } }
 
-    fn get(self, path: Str['static], handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response!) -> Router![C] {
+    fn get(self, path: Str['static], handler: fn(&mut _: Runner![R], C, &mut _: Request![So]) -> Response!) -> Router![R, So, C] {
         self.add(path, Method::Get, handler)
     }
 
-    fn post(self, path: Str['static], handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response!) -> Router![C] {
+    fn post(self, path: Str['static], handler: fn(&mut _: Runner![R], C, &mut _: Request![So]) -> Response!) -> Router![R, So, C] {
         self.add(path, Method::Post, handler)
     }
 
-    fn patch(self, path: Str['static], handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response!) -> Router![C] {
+    fn patch(self, path: Str['static], handler: fn(&mut _: Runner![R], C, &mut _: Request![So]) -> Response!) -> Router![R, So, C] {
         self.add(path, Method::Patch, handler)
     }
 
     fn add(self, path: Str['static], method: Method,
-        handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response!) -> Router![C] {
+        handler: fn(&mut _: Runner![R], C, &mut _: Request![So]) -> Response!) -> Router![R, So, C] {
         let mut { routes } = self;
         &mut routes.push(Route.{ path, method, handler });
         Router!.{ routes }
@@ -69,9 +69,9 @@ struct Table { cell: *u8 }
 
 /// Finds the handler for the request and calls it. The table is read without
 /// waiting, so no other task can be using it at the same moment.
-forall C where Copy[C].
-fn dispatch(table: Table[C], &mut runner: Runner![Uv], context: C, &mut request: Request!) -> Response! {
-    let mut routes = unsafe *(unsafe (table.cell as *OwnedVec![Route[C]]));
+forall R, So, C where Copy[C].
+fn dispatch(table: Table[C], &mut runner: Runner![R], context: C, &mut request: Request![So]) -> Response! {
+    let mut routes = unsafe *(unsafe (table.cell as *OwnedVec![Route[R, So, C]]));
     let requested = method_bit(&request.method());
     let mut allowed = 0u8;
     let mut selected = Option::None;
@@ -85,7 +85,7 @@ fn dispatch(table: Table[C], &mut runner: Runner![Uv], context: C, &mut request:
         }
         index = index + 1;
     }
-    unsafe *(unsafe (table.cell as *OwnedVec![Route[C]])) = routes;
+    unsafe *(unsafe (table.cell as *OwnedVec![Route[R, So, C]])) = routes;
     match selected {
         Some(handler) => handler(&mut runner, context, &mut request),
         None => unavailable(allowed),
@@ -93,21 +93,21 @@ fn dispatch(table: Table[C], &mut runner: Runner![Uv], context: C, &mut request:
 }
 
 /// Serves the routes until SIGINT or SIGTERM, as `serve_until_terminated_with` does.
-forall C where Copy[C].
-fn serve_routes_with(&mut runner: Runner![Uv], listener: Listener!, config: Config, context: C, router: Router![C]) {
+forall R, So, L, C where Reactor[R], Sized[R], Net[R -> So, L], Signals[R], Sized[So], Copy[C].
+fn serve_routes_with(&mut runner: Runner![R], listener: L, config: Config, context: C, router: Router![R, So, C]) {
     let { routes } = router;
-    let cell = HeapAllocator::alloc(sizeof[OwnedVec![Route[C]]]()).into_raw();
-    unsafe *(unsafe (cell as *OwnedVec![Route[C]])) = routes;
+    let cell = HeapAllocator::alloc(sizeof[OwnedVec![Route[R, So, C]]]()).into_raw();
+    unsafe *(unsafe (cell as *OwnedVec![Route[R, So, C]])) = routes;
     let table = Table.{ cell };
     serve_until_terminated_with(&mut runner, listener, config,
         |&mut lane, &mut request| dispatch(table, &mut lane, context, &mut request));
-    let routes = unsafe *(unsafe (cell as *OwnedVec![Route[C]]));
+    let routes = unsafe *(unsafe (cell as *OwnedVec![Route[R, So, C]]));
     routes.dispose();
     (unsafe HeapAllocator::adopt_raw(cell)).dispose();
 }
 
 /// Serves the routes with the default `Config`.
-forall C where Copy[C].
-fn serve_routes(&mut runner: Runner![Uv], listener: Listener!, context: C, router: Router![C]) {
+forall R, So, L, C where Reactor[R], Sized[R], Net[R -> So, L], Signals[R], Sized[So], Copy[C].
+fn serve_routes(&mut runner: Runner![R], listener: L, context: C, router: Router![R, So, C]) {
     serve_routes_with(&mut runner, listener, Config::default(), context, router)
 }

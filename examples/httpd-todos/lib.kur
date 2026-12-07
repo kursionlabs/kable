@@ -5,7 +5,7 @@ use http::path::parse_usize;
 use async::lock::{Shared, State!};
 use httpd::{Request!, Response!};
 use httpd::router::{Router!, serve_routes};
-use socket::Listener!;
+use socket::{Listener!, Socket!};
 use std::collections::vec::OwnedVec!;
 use json::{Array!, Json!, Object!, Text!, Serialize, Deserialize, decode_as};
 use std::fmt::Write;
@@ -88,7 +88,7 @@ fn item_response(todo: Option[Todo!]) -> Response! {
 }
 
 forall 'k.
-fn list(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+fn list(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request![Socket!]) -> Response! {
     let items = todos.with(&mut runner, |&mut todos| {
         let mut items = Array!::new();
         let mut index = 0usize;
@@ -102,7 +102,7 @@ fn list(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Reque
 }
 
 forall 'k.
-fn create(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+fn create(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request![Socket!]) -> Response! {
     match &mut request.json(&mut runner, decode_as[NewTodo!]) {
         Ok(todo) => {
             let id = todos.with(&mut runner, |&mut todos| insert(&mut todos, todo));
@@ -113,7 +113,7 @@ fn create(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Req
 }
 
 forall 'k.
-fn show(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+fn show(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request![Socket!]) -> Response! {
     let found = match &mut request.path_param("id", |&bytes| parse_usize(&bytes)) {
         Some(id) => todos.with(&mut runner, |&mut todos| lookup(&mut todos, id)),
         None => Option::None,
@@ -122,7 +122,7 @@ fn show(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Reque
 }
 
 forall 'k.
-fn patch(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+fn patch(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request![Socket!]) -> Response! {
     let id = &mut request.path_param("id", |&bytes| parse_usize(&bytes)).unwrap_or(0);
     if id == 0 { return Response!::rejected(404); }
     match &mut request.json(&mut runner, decode_as[Change]) {

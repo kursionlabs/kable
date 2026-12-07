@@ -8,19 +8,19 @@ use std::time::Duration;
 use async::{Runner!, with_runner};
 use httpd::{Request!, Response!};
 use httpd::router::{Router!, serve_routes};
-use socket::Listener!;
+use socket::{Listener!, Socket!};
 use task::sleep;
 
-fn hello(&mut runner: Runner![Uv], nothing: (), &mut request: Request!) -> Response! {
+fn hello(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
     Response!::text(200, "Hello from Kable!\n")
 }
 
-fn delay(&mut runner: Runner![Uv], nothing: (), &mut request: Request!) -> Response! {
+fn delay(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
     &mut runner.run(sleep(Duration::from_secs(1)));
     Response!::text(200, "done\n")
 }
 
-fn echo(&mut runner: Runner![Uv], nothing: (), &mut request: Request!) -> Response! {
+fn echo(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
     match &mut request.body(&mut runner, 1048576) {
         Ok(bytes) => Response!::bytes(bytes, "application/octet-stream"),
         Err(status) => Response!::rejected(status),
@@ -28,7 +28,7 @@ fn echo(&mut runner: Runner![Uv], nothing: (), &mut request: Request!) -> Respon
 }
 
 /// Sums the bytes of a body as they arrive, without ever holding the whole body.
-fn upload(&mut runner: Runner![Uv], nothing: (), &mut request: Request!) -> Response! {
+fn upload(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
     let mut total = 0u64;
     let mut sum = 0u64;
     let mut failure = 0u16;
