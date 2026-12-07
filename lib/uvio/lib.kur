@@ -1,0 +1,45 @@
+//! The libuv backend for the runtime. The C shim only records completions; the runtime takes
+//! them with `poll`, so nothing in libuv's callbacks touches runtime state.
+
+use runtime::{Backend, Completion, Op, Turn, timer_kind};
+use std::mem::alloca;
+
+extern "C" fn kable_uvio_open(error: *i32) -> *u8;
+extern "C" fn kable_uvio_timer(loop: *u8, id: usize, ms: u64) -> i32;
+extern "C" fn kable_uvio_cancel(loop: *u8, id: usize) -> ();
+extern "C" fn kable_uvio_poll(loop: *u8, out: *Completion) -> u8;
+extern "C" fn kable_uvio_turn(loop: *u8, block: u8) -> u8;
+extern "C" fn kable_uvio_now(loop: *u8) -> u64;
+extern "C" fn kable_uvio_close(loop: *u8) -> ();
+
+/// A libuv loop. `loop` is null when it could not start; `error` is then why, and every submit
+/// fails with it, so a plan sees the failure as an outcome.
+exposed struct Uvio { loop: *u8, error: i32 }
+
+impl Uvio {
+    fn new() -> Uvio {
+        let code = unsafe alloca[i32]();
+        let loop = unsafe kable_uvio_open(code);
+        Uvio.{ loop, error: unsafe *code }
+    }
+}
+
+instance Backend[Uvio] {
+    fn submit(&mut b: Uvio, id: usize, op: Op) -> i32 {
+        if b.error != 0i32 { return b.error; }
+        if op.kind == timer_kind() { return unsafe kable_uvio_timer(b.loop, id, op.a); }
+        -22i32
+    }
+    fn cancel(&mut b: Uvio, id: usize) -> () { if b.error == 0i32 { unsafe kable_uvio_cancel(b.loop, id); } }
+    fn poll(&mut b: Uvio, out: *Completion) -> bool { b.error == 0i32 && unsafe kable_uvio_poll(b.loop, out) != 0u8 }
+    fn turn(&mut b: Uvio, mode: Turn) -> bool {
+        if b.error != 0i32 { return false; }
+        let block = match mode { Block => 1u8, Poll => 0u8 };
+        unsafe kable_uvio_turn(b.loop, block) != 0u8
+    }
+    fn now(&mut b: Uvio) -> u64 { if b.error == 0i32 { unsafe kable_uvio_now(b.loop) } else { 0u64 } }
+    fn close(b: Uvio) -> () {
+        let { loop, error } = b;
+        if error == 0i32 { unsafe kable_uvio_close(loop); }
+    }
+}

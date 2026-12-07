@@ -128,6 +128,7 @@ kursal's own libraries. `c_sources` and `link_flags` are per package.
 | `fiber` | stackful tasks: `spawn`, the one switch | `context.c` only here |
 | `simtime` | virtual-clock timer backend (becomes part of `sim`) | none |
 | `sim` | deterministic backend | none |
+| `uvio` | libuv backend for the runtime: timers so far; the shim only records completions | `uvio.c`, `-luv` |
 | `uv` | libuv backend | `-luv` only here |
 | `sync` | lock, channel (as plans) | none |
 | `net`, `fs` | capability traits returning plans | none |

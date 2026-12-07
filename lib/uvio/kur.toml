@@ -1,0 +1,11 @@
+[package]
+name="uvio"
+source_root="."
+c_sources=["native/uvio.c"]
+link_flags=["-luv"]
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.runtime]
+path="../runtime"
