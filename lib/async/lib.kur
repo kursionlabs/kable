@@ -323,7 +323,10 @@ forall R where Reactor[R], Sized[R].
 unsafe fn timer_cancel_for(timer: *u8) -> () { Reactor[R]::timer_cancel(timer) }
 
 unsafe fn ignore_ready(context: *u8) -> () {}
-unsafe fn ignore_closed(context: *u8, fired: i32) -> () {}
+/// The grace timer's handle is gone once it closes, so its slot must not be cancelled.
+unsafe fn forget_timer(context: *u8, fired: i32) -> () {
+    unsafe *(unsafe (context as *(*u8))) = null();
+}
 
 fn deadline_after(now: u64, budget: Duration) -> Duration { Duration::from_millis(now).add(budget) }
 
@@ -675,6 +678,16 @@ unsafe fn task_entry(runner: *u8, raw: *u8) -> () {
     unsafe *(unsafe (out as *JobResult[Output])) = JobResult.{ value: Option::Some.(value) };
 }
 
+/// Like `task_entry` for a task nobody joins: there is no result box to fill or free.
+forall R, Env.
+unsafe fn detached_entry(runner: *u8, raw: *u8) -> () {
+    let { f, out, reactor } = unsafe *(unsafe (raw as *TaskPayload[R, Env, ()]));
+    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
+    let mut lane = Runner!.{ raw: runner, reactor };
+    f(&mut lane);
+    let { raw, reactor } = lane;
+}
+
 /// Drives every spawned task to its end.
 forall R where Reactor[R], Sized[R].
 unsafe fn wait_all(runner: *u8, reactor: *R) -> () {
@@ -704,11 +717,12 @@ unsafe fn drain_all(runner: *u8, reactor: *R, grace_ms: u64) -> () {
     // A timer with no work keeps the backend waking at the end of the grace period.
     let slot = unsafe alloca[*u8]();
     unsafe *slot = null();
-    if unsafe Reactor[R]::timer_start(native, grace_ms, ignore_ready, ignore_closed, null(), slot) < 0 {
+    if unsafe Reactor[R]::timer_start(native, grace_ms, ignore_ready, forget_timer,
+        unsafe (slot as *u8), slot) < 0 {
         trap();
     }
     unsafe drain_loop(runner, reactor, end, false);
-    unsafe Reactor[R]::timer_cancel(unsafe *slot);
+    if !is_null(unsafe *slot) { unsafe Reactor[R]::timer_cancel(unsafe *slot); }
     unsafe reactor_turn(reactor, Turn::Poll);
 }
 
@@ -773,14 +787,11 @@ impl Runner![R] {
     forall Env.
     fn spawn_detached(&mut self, body: closure[Env](&mut _: Runner![R]) -> ()) {
         let (raw, reactor) = &mut self.parts();
-        let out = HeapAllocator::alloc(sizeof[JobResult[()]]()).into_raw();
-        unsafe *(unsafe (out as *JobResult[()])) = JobResult.{ value: Option::None };
         let payload = HeapAllocator::alloc(sizeof[TaskPayload[R, Env, ()]]()).into_raw();
-        unsafe *(unsafe (payload as *TaskPayload[R, Env, ()])) = TaskPayload.{ f: body, out, reactor };
+        unsafe *(unsafe (payload as *TaskPayload[R, Env, ()])) = TaskPayload.{ f: body, out: null(), reactor };
         let error = unsafe alloca[i32]();
         if is_null(unsafe reactor_native(reactor, error)) { trap(); }
-        let task = unsafe kable_runner_spawn(raw, task_entry[R, Env, ()], payload, 1u8);
-        // The detached task writes its unit result into a box nobody reads.
+        let task = unsafe kable_runner_spawn(raw, detached_entry[R, Env], payload, 1u8);
     }
 
     /// Bounds all the plans `body` starts, across any number of waits, by one
