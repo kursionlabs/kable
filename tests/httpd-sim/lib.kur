@@ -196,8 +196,7 @@ fn scenario(which: u32) -> u32 {
     with_runner(sim, |&mut rt| -> u32 {
         let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
         let config = Config::default().with_read_ms(2500u64).with_idle_ms(3000u64);
-        let exists 's. scope = open_scope();
-        let mut scope = scope;
+        let mut exists 's. scope = open_scope();
         let client = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {
             let failed = if which == 0u32 { timing(&mut lane, port) }
                 else if which == 1u32 { files(&mut lane, port) }

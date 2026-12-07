@@ -47,8 +47,7 @@ fn cancel_paths(&mut rt: Runner!) -> u32 {
         Ok(socket) => { run(&mut rt, close(socket)); },
         Err(e) => (),
     }
-    let exists 's. scope = open_scope();
-    let mut scope = scope;
+    let mut exists 's. scope = open_scope();
     let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 {
         let socket = match run(&mut r, connect(port)) { Ok(s) => s, Err(e) => trap() };
         run(&mut r, sleep(40u64));
@@ -74,8 +73,7 @@ fn cancel_paths(&mut rt: Runner!) -> u32 {
 
 fn many(&mut rt: Runner!) -> u32 {
     let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
-    let exists 's. scope = open_scope();
-    let mut scope = scope;
+    let mut exists 's. scope = open_scope();
     let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 {
         let mut ok = 0u32;
         let mut i = 0u32;
@@ -109,8 +107,7 @@ fn many(&mut rt: Runner!) -> u32 {
 /// sees the data and then end of stream (0) before it replies.
 fn half_close(&mut rt: Runner!) -> u32 {
     let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
-    let exists 's. scope = open_scope();
-    let mut scope = scope;
+    let mut exists 's. scope = open_scope();
     let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 {
         let socket = match run(&mut r, connect(port)) { Ok(s) => s, Err(e) => trap() };
         let (sent, m) = run(&mut r, write(&socket, Buffer!::new().write_static("ping")));
@@ -139,8 +136,7 @@ fn half_close(&mut rt: Runner!) -> u32 {
 /// Every scenario, on whichever backend the runner sits on.
 fn scenarios(&mut rt: Runner!) -> u32 {
     let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
-    let exists 's. scope = open_scope();
-    let mut scope = scope;
+    let mut exists 's. scope = open_scope();
     let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 { echo_client(&mut r, port) });
     serve_one(&mut rt, listener);
     let result = &mut scope.collect(&mut rt, client);

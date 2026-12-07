@@ -16,8 +16,7 @@ instance Plan[Nap! -> ()] {
 
 fn checks(&mut rt: Runner!) -> u32 {
     let mut failed = 0u32;
-    let exists 's. scope = open_scope();
-    let mut scope = scope;
+    let mut exists 's. scope = open_scope();
 
     // 1. A cancelled fiber's parked wait ends at once, reading as cancelled.
     let victim = spawn(&mut scope, &mut rt, |&mut r| -> i32 {

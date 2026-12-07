@@ -12,8 +12,7 @@ fn nap(&mut rt: Runner!, ms: u64) -> u32 { if run(&mut rt, sleep(ms)) == 0i32 { 
 
 /// Starts a task for `nap`, waits for it, and adds ten.
 fn nested(&mut rt: Runner!, ms: u64) -> u32 {
-    let exists 's. scope = open_scope();
-    let mut scope = scope;
+    let mut exists 's. scope = open_scope();
     let inner = spawn(&mut scope, &mut rt, |&mut deeper| -> u32 { nap(&mut deeper, ms) });
     let result = &mut scope.collect(&mut rt, inner) + 10u32;
     scope.close();
@@ -22,8 +21,7 @@ fn nested(&mut rt: Runner!, ms: u64) -> u32 {
 
 fn main() -> i32 {
     with_runner(Uvio::new(), |&mut rt| -> i32 {
-        let exists 's. scope = open_scope();
-        let mut scope = scope;
+        let mut exists 's. scope = open_scope();
         let quick = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { nap(&mut lane, 20u64) });
         let slow = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { nap(&mut lane, 30000u64) });
         let first = &mut scope.collect(&mut rt, quick);

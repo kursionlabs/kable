@@ -13,8 +13,7 @@ fn chain(&mut rt: Runner!, depth: u32) -> u32 {
         run(&mut rt, sleep(10u64));
         return 1u32;
     }
-    let exists 's. scope = open_scope();
-    let mut scope = scope;
+    let mut exists 's. scope = open_scope();
     let child = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { chain(&mut lane, depth - 1u32) });
     let count = &mut scope.collect(&mut rt, child) + 1u32;
     scope.close();
@@ -31,8 +30,7 @@ fn main(args: Args) -> i32 {
         None => (),
     };
     with_runner(Uvio::new(), |&mut rt| -> i32 {
-        let exists 's. scope = open_scope();
-        let mut scope = scope;
+        let mut exists 's. scope = open_scope();
         let root = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { chain(&mut lane, depth) });
         let count = &mut scope.collect(&mut rt, root);
         scope.close();

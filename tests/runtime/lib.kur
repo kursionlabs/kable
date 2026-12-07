@@ -11,8 +11,7 @@ fn demo(&mut rt: Runner!) -> u32 {
     let t = &mut rt.now();
     f"plan on the loop: winner {won} (statuses {a}, {b}) at t={t}\n".write(stdout()).dispose();
 
-    let exists 's. scope = open_scope();
-    let mut scope = scope;
+    let mut exists 's. scope = open_scope();
     // A fiber running the same kind of plan with straight-line code around it.
     let fiber = spawn_fiber(&mut scope, &mut rt, |&mut r| -> u8 {
         let (x, y, w) = run(&mut r, select(sleep(30u64), sleep(50u64)));
@@ -58,8 +57,7 @@ fn fan_plan(&mut scope: Scope!['s], &mut rt: Runner!, job: Job![(i32, i32, u8), 
 }
 
 fn stress(&mut rt: Runner!) -> u32 {
-    let exists 's. scope = open_scope();
-    let mut scope = scope;
+    let mut exists 's. scope = open_scope();
     let total = fan(&mut scope, &mut rt, 200u32);
     scope.close();
     total
