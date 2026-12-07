@@ -1,8 +1,84 @@
-use runtime::{run, select, sleep, JobDone!, with_runner, open_scope, Runner!};
+use runtime::{run, select, sleep, JobDone!, with_runner, open_scope, Runner!, Scope!, Job!, Backend, Completion, Op, Turn, timer_kind};
+use std::collections::vec::OwnedVec!;
 use std::io::stdout;
 use std::fmt::Write;
+use std::option::Option;
 
-// ================================================================== demo ==
+/// A backend with a virtual clock: timers fire when `turn` jumps to them.
+exposed struct Due { due: u64, id: usize }
+
+exposed struct Virtual! { timers: OwnedVec![Due], done: OwnedVec![Completion], clock: u64 }
+
+impl Virtual! {
+    fn new() -> Virtual! { Virtual!.{ timers: OwnedVec![Due]::new(), done: OwnedVec![Completion]::new(), clock: 0u64 } }
+}
+
+fn find_id(&mut timers: OwnedVec![Due], id: usize) -> Option[usize] {
+    let mut i = 0usize;
+    let n = &mut timers.len();
+    let mut found = Option::None;
+    while i < n {
+        match &mut timers.update(i, |&mut t| -> usize { t.id }) {
+            Some(x) => { if x == id { found = Option::Some.(i); } },
+            None => (),
+        }
+        i = i + 1usize;
+    }
+    found
+}
+
+instance Backend[Virtual!] {
+    fn submit(&mut b: Virtual!, id: usize, op: Op) -> i32 {
+        if op.kind != timer_kind() { return -22i32; }
+        &mut b.timers.push(Due.{ due: b.clock + op.a, id });
+        0i32
+    }
+    fn cancel(&mut b: Virtual!, id: usize) -> () {
+        match find_id(&mut b.timers, id) {
+            Some(i) => { &mut b.timers.remove(i); },
+            None => (),
+        }
+    }
+    fn poll(&mut b: Virtual!, out: *Completion) -> bool {
+        match &mut b.done.remove(0usize) {
+            Some(c) => { unsafe *out = c; true },
+            None => false,
+        }
+    }
+    fn turn(&mut b: Virtual!, mode: Turn) -> bool {
+        let n = &mut b.timers.len();
+        if n == 0usize { return false; }
+        let mut due = 0u64;
+        let mut first = true;
+        let mut i = 0usize;
+        while i < n {
+            match &mut b.timers.update(i, |&mut t| -> u64 { t.due }) {
+                Some(d) => { if first || d < due { due = d; first = false; } },
+                None => (),
+            }
+            i = i + 1usize;
+        }
+        b.clock = due;
+        let mut i = 0usize;
+        while i < (&mut b.timers.len()) {
+            let t_due = match &mut b.timers.update(i, |&mut t| -> u64 { t.due }) { Some(x) => x, None => 0u64 };
+            let t_id = match &mut b.timers.update(i, |&mut t| -> usize { t.id }) { Some(x) => x, None => 0usize };
+            if t_due <= due {
+                &mut b.timers.remove(i);
+                &mut b.done.push(Completion.{ id: t_id, status: 0i32 });
+            } else {
+                i = i + 1usize;
+            }
+        }
+        true
+    }
+    fn now(&mut b: Virtual!) -> u64 { b.clock }
+    fn close(b: Virtual!) -> () {
+        let { timers, done, clock } = b;
+        timers.dispose();
+        done.dispose();
+    }
+}
 
 fn demo(&mut rt: Runner!) -> u32 {
     // Stackless, on the runner's own stack: no fiber at all.
@@ -29,8 +105,45 @@ fn demo(&mut rt: Runner!) -> u32 {
     (fw as u32) * 10u32 + (ww as u32)
 }
 
+/// Spawns `n` jobs (alternating fibers and plans), each sleeping several times, then
+/// collects them in reverse. Op slots are reused many times over.
+forall 's.
+fn fan(&mut scope: Scope!['s], &mut rt: Runner!, n: u32) -> u32 {
+    if n == 0u32 { return 0u32; }
+    let total = if n % 2u32 == 0u32 {
+        let job = &mut scope.spawn_fiber(&mut rt, |&mut r| -> u32 {
+            let mut i = 0u32;
+            while i < 5u32 { run(&mut r, sleep(((i + 1u32) as u64))); i = i + 1u32; }
+            n
+        });
+        fan(&mut scope, &mut rt, n - 1u32) + (&mut scope.collect(&mut rt, job))
+    } else {
+        let job = &mut scope.spawn_plan(&mut rt, select(sleep(3u64), sleep(9u64)));
+        let (a, b, w) = fan_plan(&mut scope, &mut rt, job, n);
+        a
+    };
+    total
+}
+
+forall 's.
+fn fan_plan(&mut scope: Scope!['s], &mut rt: Runner!, job: Job![(i32, i32, u8), 's], n: u32) -> (u32, u32, u32) {
+    let rest = fan(&mut scope, &mut rt, n - 1u32);
+    let (x, y, w) = &mut scope.collect(&mut rt, job);
+    (rest + (w as u32), 0u32, 0u32)
+}
+
+fn stress(&mut rt: Runner!) -> u32 {
+    let exists 's. scope = open_scope();
+    let mut scope = scope;
+    let total = fan(&mut scope, &mut rt, 200u32);
+    scope.close();
+    total
+}
+
 fn main() -> i32 {
-    let code = with_runner(|&mut rt| -> u32 { demo(&mut rt) });
+    let total = with_runner(Virtual!::new(), |&mut rt| -> u32 { stress(&mut rt) });
+    f"stress {total}\n".write(stdout()).dispose();
+    let code = with_runner(Virtual!::new(), |&mut rt| -> u32 { demo(&mut rt) });
     f"code {code}\n".write(stdout()).dispose();
-    if code == 12u32 { 0 } else { 1 }
+    if code == 12u32 && total == 10200u32 { 0 } else { 1 }
 }
