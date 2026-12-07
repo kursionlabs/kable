@@ -2,10 +2,16 @@
 //! only, so a backend that passes is a backend the runtime can sit on.
 use std::fmt::Write;
 use std::io::stdout;
+use std::str::Str;
 use std::time::Duration;
 use async::{Runner!, with_runner};
+use httpd::{Config, Response!, serve_until_terminated_with};
+use net::Net;
+use std::buffer::Buffer!;
+use std::process::trap;
+use std::ptr::offset;
 use reactor::Reactor;
-use sim::Sim;
+use sim::{Sim, SimListener!, SimSocket!};
 use task::{Completion, sleep};
 use uv::Uv;
 
@@ -83,6 +89,83 @@ fn ordering(&mut runner: Runner![R]) -> bool {
     x + y + z == 0
 }
 
+
+/// Whether the buffer begins with the given bytes and ends with `last`. Returns the buffer.
+fn shape(bytes: Buffer!, prefix: Str['static], last: u8) -> (Buffer!, bool) {
+    let mut bytes = bytes;
+    let count = &bytes.len();
+    let base = unsafe &bytes.as_ptr();
+    let want = prefix.len();
+    let mut good = count > want && (unsafe *(unsafe offset(base, count - 1))) == last;
+    let mut at = 0usize;
+    while at < want && good {
+        let expected = prefix.at(&(), at);
+        if (unsafe *(unsafe offset(base, at))) != expected { good = false; }
+        at = at + 1;
+    }
+    (bytes, good)
+}
+
+/// Writes a request and reads whatever comes back, once.
+fn exchange(&mut runner: Runner![Sim], client: SimSocket!, request: Str['static])
+    -> (SimSocket!, Buffer!) {
+    let (client, sent, outcome) = &mut runner.run(
+        Net[Sim -> SimSocket!, SimListener!]::write(client, Buffer!::new().put(request)));
+    sent.dispose();
+    let (client, outcome) = &mut runner.run(Net[Sim -> SimSocket!, SimListener!]::read(client));
+    match outcome {
+        Item(bytes) => (client, bytes),
+        _ => (client, Buffer!::new()),
+    }
+}
+
+/// The client side, as a task of its own: two requests on one connection, then a
+/// connection that stays silent and is answered with a 408 once the read budget is spent.
+fn client_task(&mut runner: Runner![Sim], port: u16) -> (bool, u64) {
+    let client = match Sim::connect(&mut runner, port) { Ok(client) => client, Err(code) => { trap() } };
+    let (client, first) = exchange(&mut runner, client, "GET / HTTP/1.1\r\nHost: sim\r\n\r\n");
+    let (first, first_ok) = shape(first, "HTTP/1.1 200", b'\n');
+    first.dispose();
+    let (client, second) = exchange(&mut runner, client, "GET / HTTP/1.1\r\nHost: sim\r\n\r\n");
+    let (second, second_ok) = shape(second, "HTTP/1.1 200", b'\n');
+    second.dispose();
+    Net[Sim -> SimSocket!, SimListener!]::close_socket(client);
+
+    let silent = match Sim::connect(&mut runner, port) { Ok(client) => client, Err(code) => { trap() } };
+    let before = &mut runner.now();
+    let (silent, outcome) = &mut runner.run(Net[Sim -> SimSocket!, SimListener!]::read(silent));
+    let waited = &mut runner.now() - before;
+    let timed_out = match outcome {
+        Item(bytes) => {
+            let (bytes, good) = shape(bytes, "HTTP/1.1 408", b'\n');
+            bytes.dispose();
+            good
+        },
+        _ => false,
+    };
+    Net[Sim -> SimSocket!, SimListener!]::close_socket(silent);
+    // Nothing more to ask: end the server the way SIGTERM would.
+    Sim::terminate(&mut runner);
+    (first_ok && second_ok && timed_out, waited)
+}
+
+/// The whole HTTP server on the simulator, in virtual time and without a socket in sight.
+fn http_scenario() -> (bool, u64) {
+    with_runner(Sim::new(), |&mut runner| {
+        let listener = match Net[Sim -> SimSocket!, SimListener!]::listen(&mut runner, "127.0.0.1", 0) {
+            Ok(listener) => listener,
+            Err(code) => trap(),
+        };
+        let mut listener = listener;
+        let port = Net[Sim -> SimSocket!, SimListener!]::port(&mut listener);
+        let config = Config::default().with_read_ms(2500);
+        let client = &mut runner.spawn(|&mut lane| client_task(&mut lane, port));
+        serve_until_terminated_with(&mut runner, listener, config,
+            |&mut lane, &mut request| Response!::text(200, "Hello from Kable!\n"));
+        client.collect(&mut runner)
+    })
+}
+
 forall R where Reactor[R], Sized[R].
 fn run_all(&mut runner: Runner![R]) -> u32 {
     let mut failed = 0u32;
@@ -104,5 +187,7 @@ fn main() -> i32 {
         (failed, &mut runner.now() - start)
     });
     f"sim failed={on_sim} elapsed={elapsed}\n".write(stdout()).dispose();
-    if on_uv == 0 && on_sim == 0 && elapsed == 30000 { 0i32 } else { 1i32 }
+    let (served, waited) = http_scenario();
+    f"sim http ok={served} waited={waited}\n".write(stdout()).dispose();
+    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && served && waited == 2500 { 0i32 } else { 1i32 }
 }

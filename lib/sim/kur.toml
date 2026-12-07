@@ -8,3 +8,12 @@ path="../../../kursal/lib/std"
 
 [dependencies.reactor]
 path="../reactor"
+
+[dependencies.async]
+path="../async"
+
+[dependencies.net]
+path="../net"
+
+[dependencies.task]
+path="../task"

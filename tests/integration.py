@@ -1547,6 +1547,7 @@ def check_timer_engines(directory):
     )
     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
     assert b"sim failed=0 elapsed=30000" in result.stdout, result.stdout
+    assert b"sim http ok=true waited=2500" in result.stdout, result.stdout
     print("Kable runtime conformance checks passed on libuv and the simulator")
 
 

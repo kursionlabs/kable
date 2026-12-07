@@ -21,3 +21,12 @@ path="../../lib/uv"
 
 [dependencies.sim]
 path="../../lib/sim"
+
+[dependencies.net]
+path="../../lib/net"
+
+[dependencies.http]
+path="../../lib/http"
+
+[dependencies.httpd]
+path="../../lib/httpd"

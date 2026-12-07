@@ -2,7 +2,16 @@
 //! time jumps to the next timer once every task is parked, so runs are instant
 //! and deterministic. It is the second implementation of `Reactor`, which keeps
 //! the runtime honest about what it assumes of libuv.
+use async::{OperationPlan!, Runner!};
+use net::{Net, Signals};
 use reactor::{Reactor, Turn};
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::mem::alloca;
+use std::option::{Option, Result};
+use std::ptr::{is_null, null};
+use std::str::Str;
+use task::{Completion, Failure, StreamOutcome};
 
 extern "C" fn kable_sim_open() -> *u8;
 extern "C" fn kable_sim_close(sim: *u8) -> ();
@@ -55,4 +64,209 @@ instance Reactor[Sim] {
     }
 
     fn timer_cancel(timer: *u8) -> () { unsafe kable_sim_timer_cancel(timer); }
+}
+
+extern "C" fn kable_sim_socket_start_read(socket: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_sim_socket_stop_read(socket: *u8) -> u8;
+extern "C" fn kable_sim_socket_read_result(socket: *u8, bytes: *(*u8)) -> i32;
+extern "C" fn kable_sim_socket_new_write(socket: *u8, bytes: *u8, len: usize) -> *u8;
+extern "C" fn kable_sim_socket_start_write(request: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_sim_socket_stop_write(request: *u8) -> u8;
+extern "C" fn kable_sim_socket_collect_write(request: *u8) -> i32;
+extern "C" fn kable_sim_socket_new_drain(socket: *u8) -> *u8;
+extern "C" fn kable_sim_socket_start_drain(request: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_sim_socket_stop_drain(request: *u8) -> u8;
+extern "C" fn kable_sim_socket_collect_drain(request: *u8) -> ();
+extern "C" fn kable_sim_socket_close(socket: *u8) -> ();
+extern "C" fn kable_sim_listener_open(sim: *u8, port: u16, error: *i32) -> *u8;
+extern "C" fn kable_sim_listener_port(listener: *u8) -> u16;
+extern "C" fn kable_sim_listener_close(listener: *u8) -> ();
+extern "C" fn kable_sim_accept_new(listener: *u8) -> *u8;
+extern "C" fn kable_sim_accept_start(request: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_sim_accept_stop(request: *u8) -> u8;
+extern "C" fn kable_sim_accept_collect(request: *u8, socket: *(*u8)) -> i32;
+extern "C" fn kable_sim_connect(sim: *u8, port: u16) -> *u8;
+extern "C" fn kable_sim_signal_new() -> *u8;
+extern "C" fn kable_sim_signal_start(request: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_sim_signal_stop(request: *u8) -> u8;
+extern "C" fn kable_sim_signal_free(request: *u8) -> ();
+extern "C" fn kable_sim_terminate(sim: *u8) -> ();
+
+/// One end of a simulated connection.
+struct SimSocket! { raw: *u8 }
+
+/// A simulated listening port.
+struct SimListener! { raw: *u8 }
+
+impl Sim {
+    /// Connects to a listening port. The server end waits in the listener's queue
+    /// until it is accepted. Fails if nothing listens there.
+    fn connect(&mut runner: Runner![Sim], port: u16) -> Result[SimSocket!, i32] {
+        let error = unsafe alloca[i32]();
+        let world = unsafe &mut runner.event_loop(error);
+        let raw = unsafe kable_sim_connect(world, port);
+        if is_null(raw) { Result::Err.(-111) } else { Result::Ok.(SimSocket!.{ raw }) }
+    }
+
+    /// Raises the termination signal: every wait for it ends, now and later.
+    fn terminate(&mut runner: Runner![Sim]) {
+        let error = unsafe alloca[i32]();
+        let world = unsafe &mut runner.event_loop(error);
+        unsafe kable_sim_terminate(world);
+    }
+}
+
+fn prepare_accept(&mut listener: SimListener!) -> *u8 {
+    let mut { raw } = listener;
+    listener = SimListener!.{ raw };
+    unsafe kable_sim_accept_new(raw)
+}
+
+fn finish_accept(listener: SimListener!, request: *u8, completion: Completion[()])
+    -> (SimListener!, Completion[SimSocket!]) {
+    let socket = unsafe alloca[*u8]();
+    let status = unsafe kable_sim_accept_collect(request, socket);
+    let accepted = status >= 0 && !is_null(unsafe *socket);
+    let outcome = match completion {
+        Ready => if accepted { Completion::Ready.(SimSocket!.{ raw: unsafe *socket }) }
+                 else { Completion::Failed.(Failure::Operation.(status)) },
+        TimedOut | Cancelled => {
+            if accepted { unsafe kable_sim_socket_close(unsafe *socket); }
+            Completion::Cancelled
+        },
+        Failed(failure) => {
+            if accepted { unsafe kable_sim_socket_close(unsafe *socket); }
+            Completion::Failed.(failure)
+        },
+    };
+    (listener, outcome)
+}
+
+fn prepare_read(&mut socket: SimSocket!) -> *u8 {
+    let mut { raw } = socket;
+    socket = SimSocket!.{ raw };
+    raw
+}
+
+unsafe fn read_result(raw: *u8) -> StreamOutcome[Buffer!] {
+    let data = unsafe alloca[*u8]();
+    let count = unsafe kable_sim_socket_read_result(raw, data);
+    if count > 0 {
+        let length = count as usize;
+        StreamOutcome::Item.(unsafe Buffer!::with_capacity(length).write_raw(unsafe *data, length))
+    } else if count == 0 {
+        StreamOutcome::Eof
+    } else {
+        StreamOutcome::Failed.(Failure::Operation.(count))
+    }
+}
+
+fn finish_read(socket: SimSocket!, context: *u8, completion: Completion[()])
+    -> (SimSocket!, StreamOutcome[Buffer!]) {
+    let outcome = match completion {
+        Ready => unsafe read_result(context),
+        TimedOut => StreamOutcome::TimedOut,
+        Cancelled => StreamOutcome::Cancelled,
+        Failed(failure) => StreamOutcome::Failed.(failure),
+    };
+    (socket, outcome)
+}
+
+fn prepare_write(&mut state: (SimSocket!, Buffer!)) -> *u8 {
+    let mut ({ raw }, bytes) = state;
+    let request = unsafe kable_sim_socket_new_write(raw, unsafe &bytes.as_ptr(), &bytes.len());
+    state = (SimSocket!.{ raw }, bytes);
+    request
+}
+
+fn finish_write(state: (SimSocket!, Buffer!), request: *u8, completion: Completion[()])
+    -> (SimSocket!, Buffer!, Completion[()]) {
+    let (socket, bytes) = state;
+    let status = unsafe kable_sim_socket_collect_write(request);
+    let completion = completion.and_then(|unit| {
+        if status < 0 { Completion::Failed.(Failure::Operation.(status)) } else { Completion::Ready.(unit) }
+    });
+    (socket, bytes, completion)
+}
+
+fn prepare_drain(&mut socket: SimSocket!) -> *u8 {
+    let mut { raw } = socket;
+    socket = SimSocket!.{ raw };
+    unsafe kable_sim_socket_new_drain(raw)
+}
+
+fn finish_drain(socket: SimSocket!, request: *u8, completion: Completion[()]) -> (SimSocket!, Completion[()]) {
+    unsafe kable_sim_socket_collect_drain(request);
+    (socket, completion)
+}
+
+fn prepare_signal(&mut state: ()) -> *u8 { unsafe kable_sim_signal_new() }
+fn finish_signal(state: (), request: *u8, completion: Completion[()]) -> Completion[()] {
+    unsafe kable_sim_signal_free(request);
+    completion
+}
+
+instance Net[Sim -> SimSocket!, SimListener!] {
+    fn listen(&mut runner: Runner![Sim], host: Str['static], port: u16) -> Result[SimListener!, i32] {
+        let error = unsafe alloca[i32]();
+        let world = unsafe &mut runner.event_loop(error);
+        let raw = unsafe kable_sim_listener_open(world, port, error);
+        if is_null(raw) { Result::Err.(unsafe *error) } else { Result::Ok.(SimListener!.{ raw }) }
+    }
+
+    fn port(&mut listener: SimListener!) -> u16 {
+        let mut { raw } = listener;
+        listener = SimListener!.{ raw };
+        unsafe kable_sim_listener_port(raw)
+    }
+
+    fn accept(listener: SimListener!)
+        -> OperationPlan![SimListener!, (SimListener!, Completion[SimSocket!])] {
+        OperationPlan!.{
+            state: listener, prepare: prepare_accept, start: kable_sim_accept_start,
+            stop: kable_sim_accept_stop, finish: finish_accept, context: null(), id: Option::None,
+        }
+    }
+
+    fn read(socket: SimSocket!) -> OperationPlan![SimSocket!, (SimSocket!, StreamOutcome[Buffer!])] {
+        OperationPlan!.{
+            state: socket, prepare: prepare_read, start: kable_sim_socket_start_read,
+            stop: kable_sim_socket_stop_read, finish: finish_read, context: null(), id: Option::None,
+        }
+    }
+
+    fn write(socket: SimSocket!, bytes: Buffer!)
+        -> OperationPlan![(SimSocket!, Buffer!), (SimSocket!, Buffer!, Completion[()])] {
+        OperationPlan!.{
+            state: (socket, bytes), prepare: prepare_write, start: kable_sim_socket_start_write,
+            stop: kable_sim_socket_stop_write, finish: finish_write, context: null(), id: Option::None,
+        }
+    }
+
+    fn linger(socket: SimSocket!) -> OperationPlan![SimSocket!, (SimSocket!, Completion[()])] {
+        OperationPlan!.{
+            state: socket, prepare: prepare_drain, start: kable_sim_socket_start_drain,
+            stop: kable_sim_socket_stop_drain, finish: finish_drain, context: null(), id: Option::None,
+        }
+    }
+
+    fn close_socket(socket: SimSocket!) -> () {
+        let { raw } = socket;
+        unsafe kable_sim_socket_close(raw);
+    }
+
+    fn close_listener(listener: SimListener!) -> () {
+        let { raw } = listener;
+        unsafe kable_sim_listener_close(raw);
+    }
+}
+
+/// The simulated world raises a termination signal only when asked: `Sim::terminate`.
+instance Signals[Sim] {
+    fn terminated() -> OperationPlan![(), Completion[()]] {
+        OperationPlan!.{
+            state: (), prepare: prepare_signal, start: kable_sim_signal_start,
+            stop: kable_sim_signal_stop, finish: finish_signal, context: null(), id: Option::None,
+        }
+    }
 }
