@@ -13,14 +13,23 @@ buffers are its callers. One row per function.
 | Function | Caller obligation |
 |---|---|
 | `Runner::submit(op)` | every pointer in `op` stays valid and unaliased until the op's completion has been taken or its cancel acknowledged; a service owns its buffers until `collect` |
-| `Runner::add_task(task)` | `task.boxed` is what `task.step`, `task.park` and `task.drop` expect |
-| `Runner::put_task(i, task)` | as `add_task`; `i` is an existing task |
+| `Runner::reserve_task()` | none: it takes a slot that counts as finished until `start_task` fills it |
+| `Runner::start_task(i, task)` | `i` is the slot `reserve_task` gave, used once; `task.boxed` is what `task.step`, `task.park` and `task.drop` expect |
+| `Runner::free_task(i)` | the task in slot `i` has finished, owns nothing any more, and is not collected again |
+| `Runner::put_task(i, task)` | as `start_task`; `i` is an existing task |
+| `Runner::end_task()` | only `finish_task` calls it, once per task |
 | `Runner::set_current(c)` | only the loop calls it, around one `step`, restoring the previous value |
 | `Runner::finish_task(i)` | only the loop calls it, once a `step` has reported the task ended (it is idempotent) |
 | `Runner::complete(id)` | `id` is an op from `new_flight` that has not been completed or released: the runtime ends a job op at `finish_task`; `sync` ends a waiter's op once, at `unlock` |
 | `Runner::set_ext(p, f)` | one task model owns `ext`: it reads `p` only as its own type, `f` frees `p`, and the slot is empty (checked) |
-| `Scope::install(ticket, boxed, step, park, drop)` | `ticket` came from `reserve` on this runner and is used once; `boxed` is what `step`, `park` and `drop` expect; `drop` frees `boxed` once the task has finished |
+| `Scope::install(ticket, boxed, step, park, drop)` | `ticket` came from `reserve` on this runner (checked: its serial must be the runner's) and is used once; `boxed` is what `step`, `park` and `drop` expect; `drop` frees `boxed` once the task has finished |
 | `leave(out, value)` | `out` is the `JobResult` of the ticket the calling task was installed with, and is written once |
+
+Names and the runner that owns them. Ops, tasks and cells are named by a slot and a generation, so a
+name that outlives its object reads as stale and is refused, never reaches a successor. A name from
+another runner is refused too: a `Job!`, `JobDone!` and `Ticket!` carry their runner's serial (checked
+in `collect`, `cancel`, `stage` and `install`), and a `CellRef` is checked against the runner's serial
+before its pointer is read. A plan is woken through a `Waiter` that only the runtime mints.
 
 Task callbacks (installed by a model):
 
@@ -35,6 +44,11 @@ reads as done; a `Flight!` is the only way to cancel or release an op; a `Job!` 
 `Flight!`, so a job cannot be collected twice; a task's stack is freed only after it has finished.
 
 ## Backend contract (what a service relies on)
+
+`Backend` is a safe trait, so a backend's own code is trusted with the pointers in `Op`: dereferencing
+`Op.buffer` is the step that carries the obligation. `Runner::submit` is the unsafe call that promises
+those pointers stay valid and unaliased until the completion is taken or the cancel returns, and
+`Backend::cancel` must not touch them once it has returned.
 
 `Backend::cancel` is synchronous: when it returns, the backend no longer reads or writes the
 op's pointers. A completion recorded before the cancel may still be polled; the runtime drops it
@@ -52,3 +66,10 @@ only (the task still reads as cancelled afterwards). `Job::cancel` and `JobDone`
 that is stopped asks that task to stop too) are safe: cancelling frees nothing. A detached task
 (`fiber::spawn_detached`) has no job; the runtime frees its stack and result when it finishes, and
 `wait` / `drain` wait for it.
+
+## Fibers (the `fiber` package)
+
+A fiber runs on its own stack of 256 KiB by default (`spawn_sized` for more), with a 64 KiB guard
+below it that faults on overflow. A single frame larger than the guard can step over it, so code with
+big locals gets a bigger stack and keeps frames small. Neither compiler passes
+`-fstack-clash-protection` yet, which would close that gap.
