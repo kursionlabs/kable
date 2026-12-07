@@ -1,6 +1,6 @@
 //! Cancellation, deadlines, shielding and detached tasks, on the virtual clock.
 use fiber::{spawn, spawn_detached};
-use runtime::{run, sleep, job_done, JobDone!, select, spawn_plan_detached, with_runner, open_scope, Plan, Runner!, Sleep!};
+use runtime::{Waiter, run, sleep, job_done, JobDone!, select, spawn_plan_detached, with_runner, open_scope, Plan, Runner!, Sleep!};
 use sim::Sim!;
 
 /// A plan with no result: a nap, so it can run as a detached plan task.
@@ -8,7 +8,7 @@ struct Nap! { inner: Sleep! }
 
 instance Plan[Nap! -> ()] {
     fn stage(&mut task: Nap!, &mut rt: Runner!) { &mut task.inner.stage(&mut rt); }
-    fn watch(&mut task: Nap!, &mut rt: Runner!, who: usize) { &mut task.inner.watch(&mut rt, who); }
+    fn watch(&mut task: Nap!, &mut rt: Runner!, who: Waiter) { &mut task.inner.watch(&mut rt, who); }
     fn ready(&mut task: Nap!, &mut rt: Runner!) -> bool { &mut task.inner.ready(&mut rt) }
     fn cancel(&mut task: Nap!, &mut rt: Runner!) { &mut task.inner.cancel(&mut rt); }
     fn collect(task: Nap!, &mut rt: Runner!) -> () { let status = task.inner.collect(&mut rt); }

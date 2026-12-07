@@ -187,6 +187,10 @@ struct CellRef { serial: u64, slot: usize, gen: u32 }
 
 struct Runner! { core: exists 'k. Core!['k] }
 
+/// The task a plan asks to be woken when an op completes. Minted only by the runtime, when it drives
+/// a plan, so a plan cannot name a task of its own choosing.
+struct Waiter { task: usize }
+
 /// The observe-only name of an op: `op_done`, `op_status` and `watch` take it. Any id is
 /// harmless to observe (a stale one reads as done), so it is Copy and plans keep it freely.
 struct OpId { raw: usize }
@@ -478,11 +482,11 @@ impl Runner! {
 
     /// The task to resume when `id` completes. A wrong task index only costs a spurious
     /// wake-up, which every waiter tolerates; an index past the table traps in the loop.
-    fn watch(&mut self, id: OpId, task: usize) {
+    fn watch(&mut self, id: OpId, who: Waiter) {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        &mut c.watch(id.raw, task);
+        &mut c.watch(id.raw, who.task);
         self = Runner!.{ core: pack 'k. c };
     }
 
@@ -545,6 +549,15 @@ impl Runner! {
         c.task_gens.set(&mut c.dom, index, c.task_gens.at(&c.dom, index) + 1u32);
         c.task_free.push(&mut c.dom, index);
         self = Runner!.{ core: pack 'k. c };
+    }
+
+    /// The name of the task now in `slot` (its slot and generation together; never 0).
+    fn task_id(&mut self, slot: usize) -> usize {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let id = make_id(slot, c.task_gens.at(&c.dom, slot));
+        self = Runner!.{ core: pack 'k. c };
+        id
     }
 
     /// The slot a task name still refers to, if its task has not been collected.
@@ -820,7 +833,7 @@ impl Runner! {
 forall Task -> Output.
 trait Plan {
     fn stage(&mut task: Task, &mut rt: Runner!);
-    fn watch(&mut task: Task, &mut rt: Runner!, who: usize);
+    fn watch(&mut task: Task, &mut rt: Runner!, who: Waiter);
     fn ready(&mut task: Task, &mut rt: Runner!) -> bool;
     fn cancel(&mut task: Task, &mut rt: Runner!);
     fn collect(task: Task, &mut rt: Runner!) -> Output;
@@ -864,8 +877,9 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
             }
             match &mut rt.current() {
                 Some(task) => {
-                    &mut plan.watch(&mut rt, task);
-                    if !cut && !(&timer.is_empty()) { &mut rt.watch((&timer.id()), task); }
+                    let who = Waiter.{ task };
+                    &mut plan.watch(&mut rt, who);
+                    if !cut && !(&timer.is_empty()) { &mut rt.watch((&timer.id()), who); }
                     park_task(&mut rt, task);
                 },
                 None => loop_step(&mut rt),
@@ -936,9 +950,10 @@ impl Runner! {
         &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: before, deadline, depth: depth - 1u32 });
     }
 
-    /// Who is running, as a number: 0 for the runner's own stack, task index + 1 otherwise.
+    /// Who is running, as a number: 0 for the runner's own stack, otherwise the running task's name
+    /// (slot and generation), which a later task in the same slot does not share.
     fn owner(&mut self) -> usize {
-        match &mut self.current() { Some(t) => t + 1usize, None => 0usize }
+        match &mut self.current() { Some(t) => &mut self.task_id(t), None => 0usize }
     }
 
     /// The same as `within`, for code that cannot sit inside a closure: plans started before `unbound`
@@ -989,7 +1004,7 @@ instance Plan[Sleep! -> i32] {
         let op = &mut rt.submit_timer(ms);
         task = Sleep!.{ ms, op };
     }
-    fn watch(&mut task: Sleep!, &mut rt: Runner!, who: usize) { &mut rt.watch((&task.op.id()), who) }
+    fn watch(&mut task: Sleep!, &mut rt: Runner!, who: Waiter) { &mut rt.watch((&task.op.id()), who) }
     fn ready(&mut task: Sleep!, &mut rt: Runner!) -> bool { &mut rt.op_done((&task.op.id())) }
     fn cancel(&mut task: Sleep!, &mut rt: Runner!) { &mut rt.cancel(&task.op) }
     fn collect(task: Sleep!, &mut rt: Runner!) -> i32 {
@@ -1008,7 +1023,7 @@ fn job_done(&job: Job![Out, 's]) -> JobDone! { JobDone!.{ id: (&job.op.id()), ta
 
 instance Plan[JobDone! -> i32] {
     fn stage(&mut task: JobDone!, &mut rt: Runner!) { &mut rt.belongs(task.serial); }
-    fn watch(&mut task: JobDone!, &mut rt: Runner!, who: usize) { &mut rt.watch(task.id, who) }
+    fn watch(&mut task: JobDone!, &mut rt: Runner!, who: Waiter) { &mut rt.watch(task.id, who) }
     fn ready(&mut task: JobDone!, &mut rt: Runner!) -> bool { &mut rt.op_done(task.id) }
     // Waiting for a task that is asked to stop asks the task it waits for to stop too.
     fn cancel(&mut task: JobDone!, &mut rt: Runner!) { &mut rt.belongs(task.serial); &mut rt.cancel_task(task.task) }
@@ -1036,7 +1051,7 @@ instance Plan[Select![A, B] -> (X, Y, u8)] {
         &mut second.stage(&mut rt);
         task = Select!.{ first, second };
     }
-    fn watch(&mut task: Select![A, B], &mut rt: Runner!, who: usize) {
+    fn watch(&mut task: Select![A, B], &mut rt: Runner!, who: Waiter) {
         let mut { first, second } = task;
         &mut first.watch(&mut rt, who);
         &mut second.watch(&mut rt, who);
@@ -1097,7 +1112,7 @@ instance Plan[Call! -> (i32, usize)] {
         let flight = unsafe &mut rt.submit(op);
         task = Call!.{ op, flight };
     }
-    fn watch(&mut task: Call!, &mut rt: Runner!, who: usize) { &mut rt.watch((&task.flight.id()), who) }
+    fn watch(&mut task: Call!, &mut rt: Runner!, who: Waiter) { &mut rt.watch((&task.flight.id()), who) }
     fn ready(&mut task: Call!, &mut rt: Runner!) -> bool { &mut rt.op_done((&task.flight.id())) }
     fn cancel(&mut task: Call!, &mut rt: Runner!) { &mut rt.cancel(&task.flight) }
     fn collect(task: Call!, &mut rt: Runner!) -> (i32, usize) {
@@ -1224,7 +1239,7 @@ unsafe fn plan_step(raw: *u8, &mut rt: Runner!) -> bool {
         (unsafe HeapAllocator::adopt_raw(raw)).dispose();
         true
     } else {
-        &mut plan.watch(&mut rt, index);
+        &mut plan.watch(&mut rt, Waiter.{ task: index });
         unsafe *cell = PlanBox.{ plan, staged: true, cut, out, index };
         false
     }

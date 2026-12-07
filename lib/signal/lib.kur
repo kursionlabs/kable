@@ -1,5 +1,5 @@
 //! Process signals as a plan.
-use runtime::{Call!, Plan, Runner!};
+use runtime::{Waiter, Call!, Plan, Runner!};
 
 fn kind_signals() -> u32 { 8u32 }
 
@@ -15,7 +15,7 @@ instance Plan[Termination! -> i32] {
         &mut call.stage(&mut rt);
         task = Termination!.{ call };
     }
-    fn watch(&mut task: Termination!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn watch(&mut task: Termination!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Termination!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Termination!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Termination!, &mut rt: Runner!) -> i32 {

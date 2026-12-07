@@ -6,7 +6,7 @@
 //! reuses, so a handle that outlives its socket finds nothing (the op fails with -9) instead of
 //! reaching freed memory. Closing consumes the handle.
 
-use runtime::{Call!, Plan, Runner!};
+use runtime::{Waiter, Call!, Plan, Runner!};
 use std::buffer::Buffer!;
 use std::option::Result;
 
@@ -40,7 +40,7 @@ instance Plan[Listen! -> Result[(Listener!, u16), i32]] {
         &mut call.stage(&mut rt);
         task = Listen!.{ call };
     }
-    fn watch(&mut task: Listen!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn watch(&mut task: Listen!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Listen!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Listen!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Listen!, &mut rt: Runner!) -> Result[(Listener!, u16), i32] {
@@ -61,7 +61,7 @@ instance Plan[Accept! -> Result[Socket!, i32]] {
         &mut call.stage(&mut rt);
         task = Accept!.{ call };
     }
-    fn watch(&mut task: Accept!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn watch(&mut task: Accept!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Accept!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Accept!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Accept!, &mut rt: Runner!) -> Result[Socket!, i32] {
@@ -82,7 +82,7 @@ instance Plan[Connect! -> Result[Socket!, i32]] {
         &mut call.stage(&mut rt);
         task = Connect!.{ call };
     }
-    fn watch(&mut task: Connect!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn watch(&mut task: Connect!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Connect!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Connect!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Connect!, &mut rt: Runner!) -> Result[Socket!, i32] {
@@ -112,7 +112,7 @@ instance Plan[Read! -> (i32, Buffer!)] {
         &mut call.stage(&mut rt);
         task = Read!.{ call, buffer };
     }
-    fn watch(&mut task: Read!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn watch(&mut task: Read!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Read!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Read!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Read!, &mut rt: Runner!) -> (i32, Buffer!) {
@@ -142,7 +142,7 @@ instance Plan[Write! -> (i32, Buffer!)] {
         &mut call.stage(&mut rt);
         task = Write!.{ call, buffer };
     }
-    fn watch(&mut task: Write!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn watch(&mut task: Write!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Write!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Write!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Write!, &mut rt: Runner!) -> (i32, Buffer!) {
@@ -171,7 +171,7 @@ instance Plan[Close! -> i32] {
         &mut call.stage(&mut rt);
         task = Close!.{ call };
     }
-    fn watch(&mut task: Close!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn watch(&mut task: Close!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Close!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Close!, &mut rt: Runner!) -> i32 {
@@ -193,7 +193,7 @@ instance Plan[Shutdown! -> i32] {
         &mut call.stage(&mut rt);
         task = Shutdown!.{ call };
     }
-    fn watch(&mut task: Shutdown!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn watch(&mut task: Shutdown!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Shutdown!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Shutdown!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Shutdown!, &mut rt: Runner!) -> i32 {

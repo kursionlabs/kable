@@ -7,7 +7,7 @@
 //! (`raise`, `open_sockets`, `file_is`), so nothing outlives the runner that owns the state.
 use package::{files, net};
 use package::state::{alloc_bytes, append, byte_at, free_bytes, state_new, Due, State!};
-use runtime::{Call!, Completion, Op, Plan, Runner!, Turn, timer_kind};
+use runtime::{Waiter, Call!, Completion, Op, Plan, Runner!, Turn, timer_kind};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -226,7 +226,7 @@ instance Plan[Control! -> i32] {
         &mut call.stage(&mut rt);
         task = Control!.{ call };
     }
-    fn watch(&mut task: Control!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
+    fn watch(&mut task: Control!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Control!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Control!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Control!, &mut rt: Runner!) -> i32 {

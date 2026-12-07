@@ -12,7 +12,7 @@
 //! Tasks are served in the order they asked. The wait can be cancelled: a waiter still in line
 //! leaves it and its `lock` answers `None`; one that `unlock` has already chosen keeps its turn and
 //! gets the token, so a token is never lost.
-use runtime::{run, CellRef, Flight!, OpId, Plan, Runner!};
+use runtime::{Waiter, run, CellRef, Flight!, OpId, Plan, Runner!};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -195,7 +195,7 @@ instance Plan[Acquire!['k] -> Option[Exclusive!['k]]] {
             },
         }
     }
-    fn watch(&mut task: Acquire!['k], &mut rt: Runner!, who: usize) {
+    fn watch(&mut task: Acquire!['k], &mut rt: Runner!, who: Waiter) {
         match &task.token { Some => (), None => { &mut rt.watch((&task.op.id()), who); } }
     }
     fn ready(&mut task: Acquire!['k], &mut rt: Runner!) -> bool {
