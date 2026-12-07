@@ -2,6 +2,7 @@
 //! signal handler. A task waits for one like any other plan; raising it is a
 //! single call that only posts to the backend, so it is safe from any thread.
 //! This is how anything callback-shaped becomes straight-line code.
+use reactor::Backend;
 use package::{OperationPlan!, Runner!};
 use reactor::Reactor;
 use std::mem::alloca;
@@ -90,7 +91,7 @@ impl Waiter! {
 }
 
 /// Opens an event on the runner's backend: a trigger to hand out and a waiter to wait on.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 fn open_event(&mut runner: Runner![R]) -> (Trigger!, Waiter!) {
     let error = unsafe alloca[i32]();
     let native = unsafe &mut runner.event_loop(error);

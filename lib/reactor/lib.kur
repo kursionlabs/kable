@@ -47,3 +47,8 @@ trait Reactor {
     fn hold(native: *u8) -> ();
     fn unhold(native: *u8) -> ();
 }
+
+/// What the runtime asks of a backend: the contract, and a size, so that a handle can be
+/// copied out of the heap box that owns it. Write `where Backend[R]` for both.
+forall R.
+premise Backend = Reactor[R], Sized[R];

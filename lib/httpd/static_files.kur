@@ -1,22 +1,22 @@
 //! Serves regular files beneath the process working directory, one straight-line
 //! handler: open the file, pick the range from the head, stream the bytes.
-use fs::Files;
-use reactor::Reactor;
-use net::Net;
-use std::fmt::Write;
-use async::{FileErrorKind, Runner!, Scope!};
+use task::{Completion, Discard, Pull, StreamOutcome};
 use task::driver::Plan;
+use std::fmt::Write;
+use net::Net;
+use net::Networked;
+use package::stream::ByteSource;
+use fs::Files;
+use async::{FileErrorKind, Runner!, Scope!};
 use http::{Method, Response!, ResponseHead};
 use package::{Request!, stream};
 use std::buffer::Buffer!;
 use std::option::Option;
 use std::str::Str;
 use std::time::Duration;
-use task::{Completion, Discard, Pull, StreamOutcome};
 
 /// Serves a request beneath the working directory. Keep that directory fixed while the server runs.
-forall R, So, L, F, S, Read where Reactor[R], Sized[R], Net[R -> So, L], Sized[So], Files[R -> F, S],
-    Discard[S], Pull[S -> Read], Plan[Read, Scope! -> (S, StreamOutcome[Buffer!])].
+forall R, So, L, F, S, Read where Networked[R -> So, L], Files[R -> F, S], ByteSource[S -> Read].
 fn serve_from_cwd(&mut runner: Runner![R], &mut request: Request![So]) -> Response! {
     match &request.method() {
         Get | Head => (),
@@ -42,8 +42,7 @@ fn serve_from_cwd(&mut runner: Runner![R], &mut request: Request![So]) -> Respon
     }
 }
 
-forall R, So, L, F, S, Read where Reactor[R], Sized[R], Net[R -> So, L], Sized[So], Files[R -> F, S],
-    Discard[S], Pull[S -> Read], Plan[Read, Scope! -> (S, StreamOutcome[Buffer!])].
+forall R, So, L, F, S, Read where Networked[R -> So, L], Files[R -> F, S], ByteSource[S -> Read].
 fn file_reply(&mut runner: Runner![R], &mut request: Request![So], file: F, content_type: Str['static]) -> Response! {
     let mut file = file;
     let total = Files[R -> F, S]::length(&mut file);

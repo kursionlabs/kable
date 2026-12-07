@@ -2,11 +2,11 @@
 //! the handler, serves HEAD with the GET handler, and answers 405 with an Allow
 //! header or 404 when nothing fits. Every handler is given the same context, so
 //! shared state, or `()` when there is none, is just a copyable value.
+use reactor::Backend;
 use async::Runner!;
 use http::{Method, Response!};
 use package::{Config, Request!, serve_until_terminated_with};
-use net::{Net, Signals};
-use reactor::Reactor;
+use net::{Net, Serving, Signals};
 use std::collections::vec::OwnedVec!;
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
@@ -93,7 +93,7 @@ fn dispatch(table: Table[C], &mut runner: Runner![R], context: C, &mut request: 
 }
 
 /// Serves the routes until SIGINT or SIGTERM, as `serve_until_terminated_with` does.
-forall R, So, L, C where Reactor[R], Sized[R], Net[R -> So, L], Signals[R], Sized[So], Copy[C].
+forall R, So, L, C where Serving[R -> So, L], Copy[C].
 fn serve_routes_with(&mut runner: Runner![R], listener: L, config: Config, context: C, router: Router![R, So, C]) {
     let { routes } = router;
     let cell = HeapAllocator::alloc(sizeof[OwnedVec![Route[R, So, C]]]()).into_raw();
@@ -107,7 +107,7 @@ fn serve_routes_with(&mut runner: Runner![R], listener: L, config: Config, conte
 }
 
 /// Serves the routes with the default `Config`.
-forall R, So, L, C where Reactor[R], Sized[R], Net[R -> So, L], Signals[R], Sized[So], Copy[C].
+forall R, So, L, C where Serving[R -> So, L], Copy[C].
 fn serve_routes(&mut runner: Runner![R], listener: L, context: C, router: Router![R, So, C]) {
     serve_routes_with(&mut runner, listener, Config::default(), context, router)
 }

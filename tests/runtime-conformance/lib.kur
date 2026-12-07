@@ -1,6 +1,8 @@
 //! One set of scenarios, run on every backend. They are written against `Reactor`
 //! only, so a backend that passes is a backend the runtime can sit on.
 use std::fmt::Write;
+use net::Networked;
+use reactor::Backend;
 use std::io::stdout;
 use std::str::Str;
 use std::time::Duration;
@@ -21,7 +23,7 @@ use uv::Uv;
 use socket::{Listener!, Socket!};
 
 /// 0 when the sleep ran its course, 1 when it was cancelled.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 fn nap(&mut runner: Runner![R], ms: u64) -> u32 {
     match &mut runner.run(sleep(Duration::from_millis(ms))) {
         Ready => 0,
@@ -30,7 +32,7 @@ fn nap(&mut runner: Runner![R], ms: u64) -> u32 {
 }
 
 /// Cancellation, nesting, propagation and shared budgets.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 fn cancellation(&mut runner: Runner![R]) -> bool {
     let quick = &mut runner.spawn(|&mut lane| nap(&mut lane, 20));
     let mut slow = &mut runner.spawn(|&mut lane| nap(&mut lane, 30000));
@@ -65,7 +67,7 @@ fn cancellation(&mut runner: Runner![R]) -> bool {
 }
 
 /// Counts the tasks beneath this one, parking in every collect on the way down.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 fn chain(&mut runner: Runner![R], depth: u32) -> u32 {
     if depth == 0 {
         &mut runner.run(sleep(Duration::from_millis(10)));
@@ -75,14 +77,14 @@ fn chain(&mut runner: Runner![R], depth: u32) -> u32 {
     child.collect(&mut runner) + 1
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 fn stress(&mut runner: Runner![R]) -> bool {
     let root = &mut runner.spawn(|&mut lane| chain(&mut lane, 300));
     root.collect(&mut runner) == 301
 }
 
 /// Many tasks sleeping together finish in the order of their timers.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 fn ordering(&mut runner: Runner![R]) -> bool {
     let a = &mut runner.spawn(|&mut lane| nap(&mut lane, 30));
     let b = &mut runner.spawn(|&mut lane| nap(&mut lane, 10));
@@ -212,7 +214,7 @@ fn static_scenario() -> bool {
 }
 
 /// Accepts one connection and sends back what the peer sends first.
-forall R, So, L where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+forall R, So, L where Networked[R -> So, L].
 fn echo_once(&mut runner: Runner![R], listener: L) -> bool {
     let (listener, accepted) = &mut runner.run(Net[R -> So, L]::accept(listener));
     Net[R -> So, L]::close_listener(listener);
@@ -231,7 +233,7 @@ fn echo_once(&mut runner: Runner![R], listener: L) -> bool {
 }
 
 /// Connects out, sends "ping", expects it back; then a connect to a closed port must fail.
-forall R, So, L where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+forall R, So, L where Networked[R -> So, L].
 fn connect_scenario(&mut runner: Runner![R]) -> bool {
     let mut listener = match Net[R -> So, L]::listen(&mut runner, "127.0.0.1", 0) {
         Ok(listener) => listener,
@@ -266,7 +268,7 @@ fn connect_scenario(&mut runner: Runner![R]) -> bool {
 }
 
 /// Creates a file, writes it in two parts, refuses to create it twice, and measures it by opening it.
-forall R, F, S, W where Reactor[R], Sized[R], Files[R -> F, S], FileWriter[R -> W], Discard[S].
+forall R, F, S, W where Backend[R], Files[R -> F, S], FileWriter[R -> W], Discard[S].
 fn file_scenario(&mut runner: Runner![R], path: Str['static]) -> bool {
     let mut file = match &mut runner.run(FileWriter[R -> W]::create(Buffer!::new().put(path))) {
         Ready(file) => file,
@@ -296,7 +298,7 @@ fn file_scenario(&mut runner: Runner![R], path: Str['static]) -> bool {
 }
 
 /// An application task that waits for three raises of an event, then for a timer.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 fn app_task(&mut runner: Runner![R], waiter: Waiter!, then_ms: u64) -> u32 {
     let mut waiter = waiter;
     let mut seen = 0u32;
@@ -359,7 +361,7 @@ fn threaded_scenario() -> bool {
     })
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 fn run_all(&mut runner: Runner![R]) -> u32 {
     let mut failed = 0u32;
     if !cancellation(&mut runner) { failed = failed + 1; }

@@ -1,4 +1,5 @@
 //! Structured waits, joins, and bounded file operations on libuv.
+use reactor::Backend;
 use package::{event, lock, operation};
 use package::operation::OperationPlan!;
 use package::file_request::{
@@ -353,7 +354,7 @@ exposed(package) struct Scope! { raw: *u8 }
 
 // A backend value is a handle copied out of its box for each call. The runner
 // and every task lane reach the same box through a pointer.
-forall R, Env, Output where Reactor[R], Sized[R].
+forall R, Env, Output where Backend[R].
 unsafe fn on_reactor(reactor: *R, f: closure[Env](&mut _: R) -> Output) -> Output {
     let mut r = unsafe *reactor;
     let output = f(&mut r);
@@ -361,45 +362,45 @@ unsafe fn on_reactor(reactor: *R, f: closure[Env](&mut _: R) -> Output) -> Outpu
     output
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn reactor_native(reactor: *R, error: *i32) -> *u8 {
     unsafe on_reactor(reactor, |&mut r| Reactor[R]::native(&mut r, error))
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn reactor_turn(reactor: *R, mode: Turn) -> bool {
     unsafe on_reactor(reactor, |&mut r| Reactor[R]::turn(&mut r, mode))
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn reactor_alive(reactor: *R) -> bool {
     unsafe on_reactor(reactor, |&mut r| Reactor[R]::alive(&mut r))
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn reactor_now(reactor: *R) -> u64 {
     unsafe on_reactor(reactor, |&mut r| Reactor[R]::now(&mut r))
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn reactor_refresh(reactor: *R) -> () {
     unsafe on_reactor(reactor, |&mut r| Reactor[R]::refresh(&mut r))
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn reactor_require_idle(reactor: *R) -> () {
     unsafe on_reactor(reactor, |&mut r| Reactor[R]::require_idle(&mut r))
 }
 
 /// What the scope engine calls to start and cancel timers. Both are the
 /// backend's own, chosen by the type parameter.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn timer_start_for(native: *u8, ms: u64, ready: unsafe fn(*u8) -> (),
     closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32 {
     Reactor[R]::timer_start(native, ms, ready, closed, context, out)
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn timer_cancel_for(timer: *u8) -> () { Reactor[R]::timer_cancel(timer) }
 
 unsafe fn ignore_ready(context: *u8) -> () {}
@@ -513,7 +514,7 @@ impl Scope! {
 
     /// Runs the scope on the runner. Inside a task this parks it; outside any task
     /// it turns the backend until the scope has joined.
-    forall R where Reactor[R], Sized[R].
+    forall R where Backend[R].
     unsafe fn run(&mut self, root: Option[usize], deadline: Option[Duration],
         runner: *u8, reactor: *R) -> bool {
         let mut { raw } = self;
@@ -682,7 +683,7 @@ instance DrivePlan[Scope!] {
     fn result(&mut scope: Scope!, id: Option[usize]) -> Resolution { &mut scope.result(id) }
 }
 
-forall Task, Output, R where Reactor[R], Sized[R], Plan[Task, Scope! -> Output].
+forall Task, Output, R where Backend[R], Plan[Task, Scope! -> Output].
 unsafe fn drive_on_loop(task: Task, deadline: Option[Duration], runner: *u8, reactor: *R)
     -> StageResult[Output] {
     let (output, deadline_expired) = prepare(task, Scope!::new()).drive(
@@ -702,14 +703,14 @@ struct Job! { task: *u8, out: *u8 }
 
 /// Waits for a task to end. From another task this parks. From outside any task it
 /// turns the backend until the task ends, even if others still have timers.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn join_task(runner: *u8, reactor: *R, task: *u8) -> () {
     if unsafe kable_task_join(task) == 0 { return; }
     unsafe kable_runner_start_ready(runner);
     unsafe join_outside(runner, reactor, task)
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn join_outside(runner: *u8, reactor: *R, task: *u8) -> () {
     if unsafe kable_task_finished(task) != 0u8 { return; }
     unsafe reactor_turn(reactor, Turn::Once);
@@ -733,7 +734,7 @@ impl Job![Output] {
     }
 
     /// Waits for the task to end and returns what it returned.
-    forall R where Reactor[R], Sized[R].
+    forall R where Backend[R].
     fn collect(self, &mut runner: Runner![R]) -> Output {
         let (raw, reactor) = &mut runner.parts();
         let mut { task, out } = self;
@@ -769,13 +770,13 @@ unsafe fn detached_entry(runner: *u8, raw: *u8) -> () {
 }
 
 /// Drives every spawned task to its end.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn wait_all(runner: *u8, reactor: *R) -> () {
     unsafe kable_runner_start_ready(runner);
     unsafe wait_loop(runner, reactor)
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn wait_loop(runner: *u8, reactor: *R) -> () {
     if unsafe kable_runner_tasks(runner) == 0u64 { return; }
     unsafe reactor_turn(reactor, Turn::Until);
@@ -786,7 +787,7 @@ unsafe fn wait_loop(runner: *u8, reactor: *R) -> () {
 
 /// Runs until every task has ended. Tasks still running when the grace period
 /// is over are cancelled and given time to unwind.
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn drain_all(runner: *u8, reactor: *R, grace_ms: u64) -> () {
     if unsafe kable_runner_tasks(runner) == 0u64 { return; }
     unsafe kable_runner_start_ready(runner);
@@ -806,7 +807,7 @@ unsafe fn drain_all(runner: *u8, reactor: *R, grace_ms: u64) -> () {
     unsafe reactor_turn(reactor, Turn::Poll);
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 unsafe fn drain_loop(runner: *u8, reactor: *R, end: u64, swept: bool) -> () {
     if unsafe kable_runner_tasks(runner) == 0u64 { return; }
     if !swept && unsafe reactor_now(reactor) >= end {
@@ -835,7 +836,7 @@ impl Runner![R] {
     }
 }
 
-forall R where Reactor[R], Sized[R].
+forall R where Backend[R].
 impl Runner![R] {
     /// Lends the backend's native handle so a persistent handle, such as a socket,
     /// can register on it. Returns null with the backend's code if it could not start.
@@ -995,7 +996,7 @@ impl Runner![R] {
 
 /// Lends one runner to the callback and closes it, and the backend, when the callback
 /// returns. Backend startup failures are reported through the plans' outcomes.
-forall R, Env, Output where Reactor[R], Sized[R].
+forall R, Env, Output where Backend[R].
 fn with_runner(backend: R, body: closure[Env](&mut _: Runner![R]) -> Output) -> Output {
     let boxed = unsafe (HeapAllocator::alloc(sizeof[R]()).into_raw() as *R);
     unsafe *boxed = backend;

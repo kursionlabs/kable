@@ -16,6 +16,7 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
+KURSAL = os.environ.get("KURSAL", str(ROOT / "../kursal/bin/kursal"))
 DELAY = b"GET /delay HTTP/1.1\r\nHost: localhost\r\n\r\n"
 HEALTH = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
 
@@ -1332,7 +1333,7 @@ fn main() -> i32 {
 }
 """)
     build_attempt = subprocess.run(
-        [str(ROOT / "../kursal/bin/kursal"), "build", str(package), "-o", str(directory / "nested-update-bin")],
+        [KURSAL, "build", str(package), "-o", str(directory / "nested-update-bin")],
         cwd=ROOT, capture_output=True, timeout=60,
     )
     assert build_attempt.returncode != 0, "a nested update on shared state compiled"
@@ -1425,7 +1426,7 @@ def main():
 
 def build(package, binary):
     subprocess.run(
-        [str(ROOT / "../kursal/bin/kursal"), "build", package, "-o", str(binary)],
+        [KURSAL, "build", package, "-o", str(binary)],
         cwd=ROOT,
         check=True,
     )
@@ -1491,7 +1492,7 @@ fn main() {
 }
 """)
     result = subprocess.run(
-        [str(ROOT / "../kursal/bin/kursal"), "build", str(package), "-o", str(directory / "virtual-file")],
+        [KURSAL, "build", str(package), "-o", str(directory / "virtual-file")],
         cwd=ROOT,
         capture_output=True,
         text=True,

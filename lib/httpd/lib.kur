@@ -3,14 +3,15 @@
 //! connections carry on. A handler takes the request and returns the response;
 //! everything it waits for it owns at every line.
 use std::fmt::Write;
+use net::Networked;
+use reactor::Backend;
 use async::Runner!;
 use http::{Body!, Method, RequestHead, Response!, ResponseBody!, ResponseFraming, select_file_range, validate_request_head};
 use package::{config, metrics, router, static_files, stream};
 use package::metrics::{ACCEPTED, ACTIVE, BYTES_SENT, CANCELLED, IDLE_CLOSED, REFUSED, REQUESTS, REUSED};
 use package::config::Config;
 use package::metrics::Metrics;
-use net::{Net, Signals};
-use reactor::Reactor;
+use net::{Net, Serving, Signals};
 use std::array::Array!;
 use std::buffer::Buffer!;
 use std::io::stderr;
@@ -89,7 +90,7 @@ impl Request![So] {
     /// Reads the whole body, up to the limit. The error is the status to send:
     /// 413 over the limit, 408 when the peer stalls, 400 when it hangs up early.
     /// Waits with the runner, so other connections carry on.
-    forall R, L where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+    forall R, L where Networked[R -> So, L].
     fn body(&mut self, &mut runner: Runner![R], limit: usize) -> Result[Buffer!, u16] {
         let mut { inner, socket, parser, body_pending, json, length, received, started, config } = self;
         if !body_pending {
@@ -121,7 +122,7 @@ impl Request![So] {
     /// it all: `Some` bytes while the body goes on, `None` once it has ended. The
     /// error is the status to send: 413 past `limit` bytes in all, 408 when the peer
     /// stalls, 400 when it hangs up early. Do not mix with `body`.
-    forall R, L where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+    forall R, L where Networked[R -> So, L].
     fn chunk(&mut self, &mut runner: Runner![R], limit: u64) -> Result[Option[Buffer!], u16] {
         let mut { inner, socket, parser, body_pending, json, length, received, started, config } = self;
         if !body_pending {
@@ -181,7 +182,7 @@ impl Request![So] {
     /// Decodes a JSON body. The head is checked before any body is read, so the
     /// error is the status to send: 415 for another media type, 413 over 4096
     /// bytes, 400 when it does not decode.
-    forall R, L, T where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+    forall R, L, T where Networked[R -> So, L].
     fn json(&mut self, &mut runner: Runner![R], decode: fn(Buffer!) -> Option[T]) -> Result[T, u16] {
         if !self.json { return Result::Err.(415); }
         match self.length {
@@ -245,7 +246,7 @@ unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connec
 }
 
 /// Reads once, waiting up to `patience`, and feeds the parser. The result is `REQUEST_MORE` while the request goes on.
-forall R, So, L where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+forall R, So, L where Networked[R -> So, L].
 fn step(&mut runner: Runner![R], socket: So, parser: *u8, patience: Duration) -> (So, u16) {
     let (socket, outcome) = &mut runner.run(pull_within(Net[R -> So, L]::read(socket), patience));
     let result = match outcome {
@@ -264,7 +265,7 @@ fn step(&mut runner: Runner![R], socket: So, parser: *u8, patience: Duration) ->
 
 /// Reads and feeds the parser until it needs the handler (the head is done and a
 /// body follows, when `stop_at_head`), has a whole request, rejects it, or the peer is gone.
-forall R, So, L where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+forall R, So, L where Networked[R -> So, L].
 fn advance(&mut runner: Runner![R], socket: So, parser: *u8, first: u16, stop_at_head: bool, started: Instant, read_ms: u64) -> (So, u16) {
     let mut socket = socket;
     let mut result = first;
@@ -284,7 +285,7 @@ fn advance(&mut runner: Runner![R], socket: So, parser: *u8, first: u16, stop_at
 
 /// Sends the response and says whether the connection can carry another request:
 /// only if the whole response went out and `keep` was asked for. Also returns the bytes written.
-forall R, So, L where Reactor[R], Sized[R], Net[R -> So, L], Sized[So].
+forall R, So, L where Networked[R -> So, L].
 fn send(&mut runner: Runner![R], socket: So, response: Response!, head: bool, http10: bool,
     keep: bool, config: Config) -> (So, bool, u64) {
     config.metrics.count_status(&response.status());
@@ -329,7 +330,7 @@ fn log_request(method: Method, target: Buffer!, status: u16, bytes: u64, started
 
 /// Serves one request whose first bytes have been read, and says whether the
 /// connection stays open for another.
-forall R, So, L, Env where Reactor[R], Sized[R], Net[R -> So, L], Sized[So], Copy[Env].
+forall R, So, L, Env where Networked[R -> So, L], Copy[Env].
 fn serve_one(&mut runner: Runner![R], socket: So, parser: *u8, first: u16, started: Instant, served: u64,
     config: Config, handler: closure[Env](&mut _: Runner![R], &mut _: Request![So]) -> Response!) -> (So, bool) {
     let (socket, result) = advance(&mut runner, socket, parser, first, true, started, config.read_ms);
@@ -387,7 +388,7 @@ fn serve_one(&mut runner: Runner![R], socket: So, parser: *u8, first: u16, start
 }
 
 /// Serves requests on the connection until one ends it, then closes it.
-forall R, So, L, Env where Reactor[R], Sized[R], Net[R -> So, L], Sized[So], Copy[Env].
+forall R, So, L, Env where Networked[R -> So, L], Copy[Env].
 fn serve_connection(&mut runner: Runner![R], socket: So, config: Config,
     handler: closure[Env](&mut _: Runner![R], &mut _: Request![So]) -> Response!) {
     let parser = unsafe kable_httpd_request_new(validate_head, config.max_head as usize, config.max_body as usize);
@@ -439,7 +440,7 @@ fn serve_connection(&mut runner: Runner![R], socket: So, config: Config,
 /// Accepts connections until the listener fails, serving each as its own task.
 /// `live` counts the connections being served, which the caller owns and frees
 /// once every task has ended.
-forall R, So, L, Env where Reactor[R], Sized[R], Net[R -> So, L], Sized[So], Copy[Env].
+forall R, So, L, Env where Networked[R -> So, L], Copy[Env].
 fn accept_loop(&mut runner: Runner![R], listener: L, config: Config, live: *u64,
     handler: closure[Env](&mut _: Runner![R], &mut _: Request![So]) -> Response!) {
     let mut listener = listener;
@@ -481,7 +482,7 @@ unsafe fn free_counter(counter: *u64) {
 /// Accepts connections until the listener fails, serving each as its own task,
 /// then waits for them to finish. The handler is copied into every connection,
 /// so share state through `Shared`.
-forall R, So, L, Env where Reactor[R], Sized[R], Net[R -> So, L], Sized[So], Copy[Env].
+forall R, So, L, Env where Networked[R -> So, L], Copy[Env].
 fn serve_with(&mut runner: Runner![R], listener: L, config: Config,
     handler: closure[Env](&mut _: Runner![R], &mut _: Request![So]) -> Response!) {
     let live = unsafe new_counter();
@@ -490,14 +491,14 @@ fn serve_with(&mut runner: Runner![R], listener: L, config: Config,
     unsafe free_counter(live);
 }
 
-forall R, So, L, Env where Reactor[R], Sized[R], Net[R -> So, L], Sized[So], Copy[Env].
+forall R, So, L, Env where Networked[R -> So, L], Copy[Env].
 fn serve(&mut runner: Runner![R], listener: L, handler: closure[Env](&mut _: Runner![R], &mut _: Request![So]) -> Response!) {
     serve_with(&mut runner, listener, Config::default(), handler)
 }
 
 /// Runs `serve_with` until SIGINT or SIGTERM, then stops accepting and cancels connections that
 /// are reading or waiting. A response already being written finishes within its limit.
-forall R, So, L, Env where Reactor[R], Sized[R], Net[R -> So, L], Signals[R], Sized[So], Copy[Env].
+forall R, So, L, Env where Serving[R -> So, L], Copy[Env].
 fn serve_until_terminated_with(&mut runner: Runner![R], listener: L, config: Config,
     handler: closure[Env](&mut _: Runner![R], &mut _: Request![So]) -> Response!) {
     let live = unsafe new_counter();
@@ -516,7 +517,7 @@ fn serve_until_terminated_with(&mut runner: Runner![R], listener: L, config: Con
     unsafe free_counter(live);
 }
 
-forall R, So, L, Env where Reactor[R], Sized[R], Net[R -> So, L], Signals[R], Sized[So], Copy[Env].
+forall R, So, L, Env where Serving[R -> So, L], Copy[Env].
 fn serve_until_terminated(&mut runner: Runner![R], listener: L,
     handler: closure[Env](&mut _: Runner![R], &mut _: Request![So]) -> Response!) {
     serve_until_terminated_with(&mut runner, listener, Config::default(), handler)

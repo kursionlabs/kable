@@ -9,6 +9,7 @@
 //! Cancelling a read or an accept retires at once. A write cannot be taken back,
 //! so cancelling one closes the socket.
 use async::{OperationPlan!, Runner!};
+use reactor::Backend;
 use std::buffer::Buffer!;
 use std::option::Result;
 use std::str::Str;
@@ -41,3 +42,12 @@ trait Signals {
     /// Plans a wait that is ready once the process is asked to terminate.
     fn terminated() -> OperationPlan![(), Completion[()]];
 }
+
+/// A backend that carries byte streams, with sockets of a known size. Write
+/// `where Networked[R -> So, L]` instead of the backend, `Net` and `Sized[So]` each time.
+forall R -> So, L.
+premise Networked = Backend[R], Net[R -> So, L], Sized[So];
+
+/// A networked backend that also hears the process being asked to stop: what a server needs.
+forall R -> So, L.
+premise Serving = Networked[R -> So, L], Signals[R];
