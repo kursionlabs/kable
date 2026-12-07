@@ -1,0 +1,32 @@
+//! A job collected on a runner other than the one that made it must trap, not take another task.
+use fiber::spawn as spawn_fiber;
+use runtime::{run, sleep, with_runner, open_scope, Runner!, Scope!, Job!};
+use sim::Sim!;
+use std::io::stdout;
+use std::fmt::Write;
+fn main() -> i32 {
+    // A job made on runner B leaves it (finished, uncollected) with its scope.
+    let pair = with_runner(Sim!::new(), |&mut b| -> exists 's. (Scope!['s], Job![u32, 's]) {
+        let exists 's. scope = open_scope();
+        let mut scope = scope;
+        let job = spawn_fiber(&mut scope, &mut b, |&mut r| -> u32 { 7u32 });
+        &mut b.wait();
+        pack 's. (scope, job)
+    });
+    with_runner(Sim!::new(), |&mut a| -> i32 {
+        let exists 's. (scope, job) = pair;
+        let mut scope = scope;
+        // A's own fiber takes the same task slot and op id that B's job names.
+        let exists 't. mine = open_scope();
+        let mut mine = mine;
+        let x = spawn_fiber(&mut mine, &mut a, |&mut r| -> u32 { run(&mut r, sleep(5u64)); 9u32 });
+        // Collecting B's job on A frees A's fiber X.
+        let v = &mut scope.collect(&mut a, job);
+        f"collected {v}\n".write(stdout()).dispose();
+        let w = &mut mine.collect(&mut a, x);
+        f"collected {w}\n".write(stdout()).dispose();
+        scope.close();
+        mine.close();
+        0i32
+    })
+}

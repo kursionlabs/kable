@@ -726,6 +726,21 @@ impl Runner! {
         ext
     }
 
+    /// This runner's number: what a job, or a name for one, carries to say whose it is.
+    fn serial(&mut self) -> u64 {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let serial = c.serial;
+        self = Runner!.{ core: pack 'k. c };
+        serial
+    }
+
+    /// Traps unless `serial` is this runner's: a job or task name from another runner must not be
+    /// used here, where it would name an unrelated task.
+    fn belongs(&mut self, serial: u64) {
+        if serial != (&mut self.serial()) { trap(); }
+    }
+
     /// Registers `raw` in the runner's table of cells and names it. The name is Copy and says nothing
     /// by itself: only this runner's `cell`, while the cell is registered, turns it back into `raw`.
     /// A service keeps its shared state behind such names, so a stale or foreign name is refused
@@ -981,19 +996,19 @@ instance Plan[Sleep! -> i32] {
 }
 
 /// Waits for a job's end, which is an op like any other. It only observes: the `Job!` owns the op.
-struct JobDone! { id: OpId, task: usize }
+struct JobDone! { id: OpId, task: usize, serial: u64 }
 
 forall Out, 's.
-fn job_done(&job: Job![Out, 's]) -> JobDone! { JobDone!.{ id: (&job.op.id()), task: job.task } }
+fn job_done(&job: Job![Out, 's]) -> JobDone! { JobDone!.{ id: (&job.op.id()), task: job.task, serial: job.serial } }
 
 instance Plan[JobDone! -> i32] {
-    fn stage(&mut task: JobDone!, &mut rt: Runner!) {}
+    fn stage(&mut task: JobDone!, &mut rt: Runner!) { &mut rt.belongs(task.serial); }
     fn watch(&mut task: JobDone!, &mut rt: Runner!, who: usize) { &mut rt.watch(task.id, who) }
     fn ready(&mut task: JobDone!, &mut rt: Runner!) -> bool { &mut rt.op_done(task.id) }
     // Waiting for a task that is asked to stop asks the task it waits for to stop too.
-    fn cancel(&mut task: JobDone!, &mut rt: Runner!) { &mut rt.cancel_task(task.task) }
+    fn cancel(&mut task: JobDone!, &mut rt: Runner!) { &mut rt.belongs(task.serial); &mut rt.cancel_task(task.task) }
     fn collect(task: JobDone!, &mut rt: Runner!) -> i32 {
-        let { id, task } = task;
+        let { id, task, serial } = task;
         &mut rt.op_status(id)
     }
 }
@@ -1156,7 +1171,7 @@ struct JobResult { value: Option[Out] }
 /// A task's place, reserved before the task exists: the op its end completes, its index, and
 /// its result box. A task model builds what it needs from these, then `install`s it.
 forall Out.
-struct Ticket! { job: Flight!, id: usize, index: usize, out: *JobResult[Out] }
+struct Ticket! { job: Flight!, id: usize, index: usize, serial: u64, out: *JobResult[Out] }
 
 forall Out.
 fn reserve(&mut rt: Runner!) -> Ticket![Out] {
@@ -1166,7 +1181,8 @@ fn reserve(&mut rt: Runner!) -> Ticket![Out] {
     let index = index_of(id);
     let out = unsafe (HeapAllocator::alloc(sizeof[JobResult[Out]]()).into_raw() as *JobResult[Out]);
     unsafe *out = JobResult.{ value: Option::None };
-    Ticket!.{ job, id, index, out }
+    let serial = &mut rt.serial();
+    Ticket!.{ job, id, index, serial, out }
 }
 
 forall Out.
@@ -1215,7 +1231,7 @@ struct Scope! { marker: Brand['s], open: u32 }
 
 /// A spawned task in scope `'s`. No `Dispose`: only `collect` ends it.
 forall Out, 's.
-struct Job! { marker: Brand['s], op: Flight!, task: usize, out: *JobResult[Out] }
+struct Job! { marker: Brand['s], op: Flight!, task: usize, serial: u64, out: *JobResult[Out] }
 
 fn open_scope() -> exists 's. Scope!['s] {
     let exists 's. marker: Brand['s] = std::cap::fresh();
@@ -1238,7 +1254,8 @@ fn spawn_plan_detached(&mut rt: Runner!, plan: P) {
 unsafe fn install_detached(&mut rt: Runner!, ticket: Ticket![()], boxed: *u8,
     step: unsafe fn(*u8, &mut _: Runner!) -> bool, park: unsafe fn(*u8, &mut _: Runner!) -> (),
     drop: unsafe fn(*u8) -> ()) {
-    let { job, id, index, out } = ticket;
+    let { job, id, index, serial, out } = ticket;
+    &mut rt.belongs(serial);
     &mut rt.release(job);
     unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: ctl_new(), detached: true, out: unsafe (out as *u8), step, park, drop, done: false, job: OpId.{ raw: 0usize } });
 }
@@ -1248,7 +1265,7 @@ impl Job![Out, 's] {
     /// Asks the task to stop. Its parked plan is cancelled, and each plan it starts later is
     /// cancelled at once, so it unwinds through its own handling of cancelled results. It still
     /// has to be collected.
-    fn cancel(&self, &mut rt: Runner!) { &mut rt.cancel_task(self.task) }
+    fn cancel(&self, &mut rt: Runner!) { &mut rt.belongs(self.serial); &mut rt.cancel_task(self.task) }
 }
 
 forall 's.
@@ -1262,10 +1279,11 @@ impl Scope!['s] {
         drop: unsafe fn(*u8) -> ()) -> Job![Out, 's] {
         let mut { marker, open } = self;
         self = Scope!.{ marker, open: open + 1u32 };
-        let { job, id, index, out } = ticket;
+        let { job, id, index, serial, out } = ticket;
+        &mut rt.belongs(serial);
         let raw_job = (&job.id());
         unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: ctl_new(), detached: false, out: std::ptr::null(), step, park, drop, done: false, job: raw_job });
-        Job!.{ marker, op: job, task: id, out }
+        Job!.{ marker, op: job, task: id, serial, out }
     }
 
     /// Starts `plan` as a task of its own, polled by the loop when one of its ops completes: no stack.
@@ -1282,8 +1300,9 @@ impl Scope!['s] {
     /// task kept (a fiber's stack) is freed here.
     forall Out.
     fn collect(&mut self, &mut rt: Runner!, job: Job![Out, 's]) -> Out {
-        let { marker, op, task, out } = job;
-        let status = run(&mut rt, JobDone!.{ id: (&op.id()), task });
+        let { marker, op, task, serial, out } = job;
+        &mut rt.belongs(serial);
+        let status = run(&mut rt, JobDone!.{ id: (&op.id()), task, serial });
         let slot = match &mut rt.task_slot(task) { Some(i) => i, None => trap() };
         let t = match &mut rt.task(slot) { Some(t) => t, None => trap() };
         // A task whose job op is done but which has not finished never has its stack freed.

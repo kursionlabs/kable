@@ -1408,7 +1408,7 @@ def check_runtime(directory):
     assert "kable_ctx" not in symbols, "a stackless-only program linked the fiber shim"
     check(build("tests/runtime-control", directory / "runtime-control"))
     # Misuse traps instead of corrupting: stepping the loop from a task, crossed guards, and a lock used after its state ended.
-    for name in ("reenter", "cross", "sync", "escape"):
+    for name in ("reenter", "cross", "sync", "escape", "crossrunner"):
         trapped = subprocess.run([str(build(f"tests/misuse-{name}", directory / f"misuse-{name}"))], capture_output=True, timeout=5)
         assert trapped.returncode != 0 and trapped.returncode != 124, (name, trapped.returncode, trapped.stdout)
     check(build("tests/sync", directory / "sync"))
