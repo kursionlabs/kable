@@ -97,8 +97,9 @@ No per-spawn `Split!` tree is needed, and dynamic fan-out (an accept loop) works
   (like `Mutex::new`). A closure form `runner.scope(|.., &mut s: Scope!['s]| ..)` is not
   expressible (no higher-rank closure brands; language gap, not planned, not needed).
   Child bodies never mention `'s`, so `spawn(&mut scope, |&mut runner| ..)` is fine.
-- Cancellation on early exit is runtime: `close` cancels, then must still collect.
-  `spawn_detached` is the explicit escape, owned by the runner's own drain.
+- Early exit is the caller's: a scope's `close` only asserts that every job was collected (a leftover
+  `Job!` is already a compile error), so cancel with `Job::cancel` and collect. `spawn_detached`
+  is the explicit escape, owned by the runner's own drain.
 
 ## 7. Backends
 
@@ -126,7 +127,7 @@ kursal's own libraries. `c_sources` and `link_flags` are per package.
 |---|---|---|
 | `runtime` | Op, Completion, `Backend` trait (erased behind a vtable), `Runner!`, domain, op table with generations, ready queue, the `Plan` driver and combinators, `Scope!`/`Job!`, cancellation | none |
 | `fiber` | stackful tasks: `spawn`, the one switch | `context.c` only here |
-| `sim` | deterministic backend serving the same op kinds as `uvio`: a virtual clock, an in-process network (listeners by port, paired streams, half-close) and in-memory files, plus a `World` handle for tests (`add_file`, `raise`) | none (libc `memcpy`) |
+| `sim` | deterministic backend serving the same op kinds as `uvio`: a virtual clock, an in-process network (listeners by port, paired streams, half-close) and in-memory files, plus `Sim!::add_file` before a run and the plans `raise`, `open_sockets` and `file_is` during one | none (libc `memcpy`) |
 | `uvio` | libuv backend for the runtime: timers and TCP ops; the shim only records completions | `uvio.c`, `-luv` |
 | `tcp` | listen (`listen_at` for an address), accept, connect, read, write, shutdown, close as plans over the runtime | none |
 | `uv` | libuv backend | `-luv` only here |
@@ -179,7 +180,7 @@ scratchpad `kable-two-model` (674 lines, 42 containing `unsafe`).
 
 Simplified in the spike, to do for real: per-op waiters instead of wake-all; generations
 on op ids; a timer heap; a node graph with parent propagation instead of polling from the
-root; close cancels then collects; free a fiber's stack when its job is collected.
+root; free a fiber's stack when its job is collected.
 
 ## 12. Open questions
 

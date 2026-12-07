@@ -7,7 +7,7 @@
 //! package keeps with the runner (`ext`). Confinement to the home thread is checked at every
 //! switch. The only native code is the ucontext shim, `native/context.c`.
 
-use runtime::{install_detached, leave, reserve, ticket_index, ticket_out, Job!, JobResult, Runner!, Scope!};
+use runtime::{install_detached, leave, reserve, ticket_out, Job!, JobResult, Runner!, Scope!};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -108,11 +108,11 @@ unsafe fn fiber_park(context: *u8, &mut rt: Runner!) -> () {
 unsafe fn fiber_drop(context: *u8) -> () { unsafe kable_ctx_free(context); }
 
 forall Env, Out.
-struct Payload { body: closure[Env](&mut _: Runner!) -> Out, home: *Home!, out: *JobResult[Out], index: usize }
+struct Payload { body: closure[Env](&mut _: Runner!) -> Out, home: *Home!, out: *JobResult[Out] }
 
 forall Env, Out.
 unsafe fn entry(raw: *u8) {
-    let { body, home, out, index } = unsafe *(unsafe (raw as *Payload[Env, Out]));
+    let { body, home, out } = unsafe *(unsafe (raw as *Payload[Env, Out]));
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
     let mut rt = unsafe take(home);
     let value = body(&mut rt);
@@ -127,7 +127,7 @@ fn spawn(&mut scope: Scope!['s], &mut rt: Runner!, body: closure[Env](&mut _: Ru
     let ticket = reserve[Out](&mut rt);
     let h = home(&mut rt);
     let raw = HeapAllocator::alloc(sizeof[Payload[Env, Out]]()).into_raw();
-    unsafe *(unsafe (raw as *Payload[Env, Out])) = Payload.{ body, home: h, out: ticket_out(&ticket), index: ticket_index(&ticket) };
+    unsafe *(unsafe (raw as *Payload[Env, Out])) = Payload.{ body, home: h, out: ticket_out(&ticket) };
     let context = unsafe kable_ctx_new(entry[Env, Out], raw);
     // `install`'s obligation: `context` is this fiber's, which `fiber_step` and `fiber_park` expect
     // and `fiber_drop` frees.
@@ -141,7 +141,7 @@ fn spawn_detached(&mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> ()) {
     let ticket = reserve[()](&mut rt);
     let h = home(&mut rt);
     let raw = HeapAllocator::alloc(sizeof[Payload[Env, ()]]()).into_raw();
-    unsafe *(unsafe (raw as *Payload[Env, ()])) = Payload.{ body, home: h, out: ticket_out(&ticket), index: ticket_index(&ticket) };
+    unsafe *(unsafe (raw as *Payload[Env, ()])) = Payload.{ body, home: h, out: ticket_out(&ticket) };
     let context = unsafe kable_ctx_new(entry[Env, ()], raw);
     // `install_detached`'s obligation: as `spawn`'s.
     unsafe install_detached(&mut rt, ticket, context, fiber_step, fiber_park, fiber_drop);
