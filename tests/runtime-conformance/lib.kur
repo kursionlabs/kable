@@ -9,7 +9,7 @@ use std::time::Duration;
 use async::{Runner!, with_runner};
 use async::event::{Waiter!, open_event};
 use httpd::{Config, Response!, serve_until_terminated_with, static_files};
-use net::Net;
+use net::{Net, Signals};
 use fs::{FileWriter, Files};
 use std::buffer::Buffer!;
 use std::process::trap;
@@ -405,8 +405,9 @@ fn hosted_scenario() -> bool {
 
 /// Another OS thread raises an event the loop is waiting on. Posting is the only call
 /// that crosses threads, so the task wakes on the loop's own thread.
-fn threaded_scenario() -> bool {
-    with_runner(Uv::new(), |&mut runner| {
+forall R where Backend[R].
+fn threaded_scenario(backend: R) -> bool {
+    with_runner(backend, |&mut runner| {
         let (trigger, waiter) = open_event(&mut runner);
         let app = &mut runner.spawn(|&mut lane| app_task(&mut lane, waiter, 1));
         let worker = match spawn(|| {
@@ -423,6 +424,47 @@ fn threaded_scenario() -> bool {
         let seen = app.collect(&mut runner);
         worker.join() == 3 && seen == 3
     })
+}
+
+fn await_termination(&mut runner: Runner![Sim]) -> u32 {
+    match &mut runner.run(Signals[Sim]::terminated()) {
+        Ready => 0,
+        _ => 1,
+    }
+}
+
+/// Edges of the simulated world: a clock near its limit, a taken port, and a signal wait that is
+/// cancelled after the signal was raised.
+fn sim_edges() -> bool {
+    let clock = with_runner(Sim::new(), |&mut runner| {
+        Sim::advance(&mut runner, 18446744073709551615u64 - 5u64);
+        let before = &mut runner.now();
+        &mut runner.run(sleep(Duration::from_millis(10)));
+        &mut runner.now() > before
+    });
+    let ports = with_runner(Sim::new(), |&mut runner| {
+        let taken = match Net[Sim -> SimSocket!, SimListener!]::listen(&mut runner, "127.0.0.1", 40000) {
+            Ok(listener) => listener,
+            Err(code) => trap(),
+        };
+        let mut chosen = match Net[Sim -> SimSocket!, SimListener!]::listen(&mut runner, "127.0.0.1", 0) {
+            Ok(listener) => listener,
+            Err(code) => trap(),
+        };
+        let mut taken = taken;
+        let distinct = Net[Sim -> SimSocket!, SimListener!]::port(&mut chosen) != 40000;
+        Net[Sim -> SimSocket!, SimListener!]::close_listener(taken);
+        Net[Sim -> SimSocket!, SimListener!]::close_listener(chosen);
+        distinct
+    });
+    let signal = with_runner(Sim::new(), |&mut runner| {
+        let mut waiting = &mut runner.spawn(|&mut lane| await_termination(&mut lane));
+        &mut runner.step();
+        Sim::terminate(&mut runner);
+        &mut waiting.cancel();
+        waiting.collect(&mut runner) <= 1
+    });
+    clock && ports && signal
 }
 
 forall R where Backend[R].
@@ -448,7 +490,10 @@ fn main() -> i32 {
         (failed, &mut runner.now() - start)
     });
     f"sim failed={on_sim} elapsed={elapsed}\n".write(stdout()).dispose();
-    let threaded = threaded_scenario();
+    let threaded = threaded_scenario(Uv::new());
+    let threaded_sim = threaded_scenario(Sim::new());
+    let edges = sim_edges();
+    f"sim threaded={threaded_sim} edges={edges}\n".write(stdout()).dispose();
     f"uv threaded ok={threaded}\n".write(stdout()).dispose();
     let hosted = hosted_scenario();
     f"sim hosted ok={hosted}\n".write(stdout()).dispose();
@@ -474,5 +519,5 @@ fn main() -> i32 {
     f"files uv={file_uv} sim={file_sim}\n".write(stdout()).dispose();
     let files = static_scenario();
     f"sim static ok={files}\n".write(stdout()).dispose();
-    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && threaded && hosted && served && waited == 2500 && files && file_uv && file_sim && connect_uv && connect_sim { 0i32 } else { 1i32 }
+    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && threaded && threaded_sim && edges && hosted && served && waited == 2500 && files && file_uv && file_sim && connect_uv && connect_sim { 0i32 } else { 1i32 }
 }

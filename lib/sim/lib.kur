@@ -23,6 +23,9 @@ extern "C" fn kable_sim_timer_start(native: *u8, ms: u64, ready: unsafe fn(*u8) 
     closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32;
 extern "C" fn kable_sim_timer_cancel(timer: *u8) -> ();
 extern "C" fn kable_sim_post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> ();
+extern "C" fn kable_sim_hold(sim: *u8) -> ();
+extern "C" fn kable_sim_unhold(sim: *u8) -> ();
+extern "C" fn kable_sim_require_idle(sim: *u8) -> ();
 extern "C" fn kable_sim_advance(sim: *u8, ms: u64) -> u64;
 
 extern "C" fn kable_sim_connect_new(port: u16) -> *u8;
@@ -78,7 +81,7 @@ instance Reactor[Sim] {
 
     fn alive(&mut r: Sim) -> bool { unsafe kable_sim_alive(r.world) != 0u8 }
 
-    fn require_idle(&mut r: Sim) -> () {}
+    fn require_idle(&mut r: Sim) -> () { unsafe kable_sim_require_idle(r.world); }
 
     fn refresh(&mut r: Sim) -> () {}
 
@@ -98,10 +101,11 @@ instance Reactor[Sim] {
 
     fn post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> () { unsafe kable_sim_post(native, run, arg); }
 
-    // The host drives a simulated world by hand, so an external source needs no keep-alive.
-    fn hold(native: *u8) -> () {}
+    // A held world waits for a post from another thread when it has nothing else to do. A world
+    // driven by hand (`step`, `advance`) polls and never waits.
+    fn hold(native: *u8) -> () { unsafe kable_sim_hold(native); }
 
-    fn unhold(native: *u8) -> () {}
+    fn unhold(native: *u8) -> () { unsafe kable_sim_unhold(native); }
 }
 
 extern "C" fn kable_sim_socket_start_read(socket: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
@@ -339,7 +343,9 @@ instance Net[Sim -> SimSocket!, SimListener!] {
     }
 }
 
-/// The simulated world raises a termination signal only when asked: `Sim::terminate`.
+/// The simulated world raises a termination signal only when asked: `Sim::terminate`. A task
+/// that waits for it and nothing else counts as deadlocked, since nothing in the world can
+/// raise it, where a real process would wait for the operating system.
 instance Signals[Sim] {
     fn terminated() -> OperationPlan![(), Completion[()]] {
         OperationPlan!.{

@@ -79,6 +79,8 @@ static void ignore_close(uv_handle_t *handle) { (void)handle; }
 void kable_uv_close(uint8_t *raw) {
     UvLoop *state = (UvLoop *)raw;
     if (!state) return;
+    /* Work posted but not yet delivered still runs, as on the simulator, so what it releases is released. */
+    run_posted(&state->wake);
     uv_close((uv_handle_t *)&state->wake, ignore_close);
     uv_run(&state->loop, UV_RUN_DEFAULT);
     if (uv_loop_close(&state->loop) != 0) abort();
@@ -98,6 +100,10 @@ void kable_uv_refresh(uint8_t *raw) { uv_update_time((uv_loop_t *)raw); }
 /* mode: 0 run until nothing is left, 1 one round of events, 2 without blocking. */
 int32_t kable_uv_turn(uint8_t *raw, uint8_t mode) {
     uv_run_mode native = mode == 1 ? UV_RUN_ONCE : mode == 2 ? UV_RUN_NOWAIT : UV_RUN_DEFAULT;
+    /* The wake handle only counts toward the loop being alive while an event source is held, and a
+       loop that is not alive skips its poll. Deliver what is already queued here so a post needs
+       no hold to be seen. */
+    run_posted(&((UvLoop *)raw)->wake);
     return uv_run((uv_loop_t *)raw, native);
 }
 

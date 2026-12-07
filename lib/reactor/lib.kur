@@ -22,7 +22,8 @@ trait Reactor {
     fn turn(&mut r: Self, mode: Turn) -> bool;
     /// Whether anything is registered that can still produce an event.
     fn alive(&mut r: Self) -> bool;
-    /// Traps if a handle is still doing work. Idle persistent handles are fine.
+    /// Traps if something is still doing work: an armed timer or a handle that is closing. Idle
+    /// persistent handles are fine.
     fn require_idle(&mut r: Self) -> ();
     /// Refreshes the cached time so new timers measure from now.
     fn refresh(&mut r: Self) -> ();
@@ -39,10 +40,12 @@ trait Reactor {
     /// Runs `run(arg)` on the thread that turns the backend, on a later turn. This is
     /// the only call that is safe from another thread, so it is how a toolkit's
     /// callbacks and worker threads hand results back to the loop. Posted work runs
-    /// only while the backend is being turned.
+    /// only while the backend is being turned, whether or not anything is held; work still
+    /// queued when the backend closes is run first.
     fn post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> ();
     /// Declares that something outside the backend can still deliver an event, so a
     /// runner waiting on it is not deadlocked and an `Until` turn keeps waiting.
+    /// While held, a turn with nothing else to do waits for a post rather than returning.
     /// Calls nest. Only the thread that turns the backend calls this and `unhold`.
     fn hold(native: *u8) -> ();
     fn unhold(native: *u8) -> ();

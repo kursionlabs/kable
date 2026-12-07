@@ -1,4 +1,4 @@
-//! Structured waits, joins, and bounded file operations on libuv.
+//! Structured waits, joins, and bounded operations on any backend that implements `Reactor`.
 use reactor::Backend;
 use package::{event, lock, operation};
 use package::operation::OperationPlan!;

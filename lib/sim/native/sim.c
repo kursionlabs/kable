@@ -5,6 +5,7 @@
    runs later in the same round, as a closing handle's callback does. */
 #include <stdint.h>
 #include <stdlib.h>
+#include <pthread.h>
 
 typedef struct Sim Sim;
 
@@ -34,6 +35,9 @@ struct Sim {
     int terminated;
     struct SimFile *files;
     struct Endpoint *endpoints; /* every live endpoint, so close can release what the program left */
+    pthread_mutex_t lock;       /* guards the job queue: post is callable from any thread */
+    pthread_cond_t posted;
+    int held;                   /* external event sources that can still post */
 };
 
 /* Completions of simulated I/O are posted here and delivered by the next turn. */
@@ -48,15 +52,30 @@ static void post(Sim *sim, void (*run)(uint8_t *), uint8_t *arg) {
     if (!job) abort();
     job->run = run;
     job->arg = arg;
+    pthread_mutex_lock(&sim->lock);
     if (sim->jobs_tail) sim->jobs_tail->next = job; else sim->jobs_head = job;
     sim->jobs_tail = job;
+    pthread_cond_signal(&sim->posted);
+    pthread_mutex_unlock(&sim->lock);
+}
+
+static int jobs_pending(Sim *sim) {
+    pthread_mutex_lock(&sim->lock);
+    int pending = sim->jobs_head != NULL;
+    pthread_mutex_unlock(&sim->lock);
+    return pending;
 }
 
 static void run_jobs(Sim *sim) {
-    while (sim->jobs_head) {
+    for (;;) {
+        pthread_mutex_lock(&sim->lock);
         Job *job = sim->jobs_head;
-        sim->jobs_head = job->next;
-        if (!sim->jobs_head) sim->jobs_tail = NULL;
+        if (job) {
+            sim->jobs_head = job->next;
+            if (!sim->jobs_head) sim->jobs_tail = NULL;
+        }
+        pthread_mutex_unlock(&sim->lock);
+        if (!job) return;
         void (*run)(uint8_t *) = job->run;
         uint8_t *arg = job->arg;
         free(job);
@@ -67,6 +86,8 @@ static void run_jobs(Sim *sim) {
 uint8_t *kable_sim_open(void) {
     Sim *sim = calloc(1, sizeof *sim);
     if (!sim) abort();
+    pthread_mutex_init(&sim->lock, NULL);
+    pthread_cond_init(&sim->posted, NULL);
     return (uint8_t *)sim;
 }
 
@@ -89,7 +110,7 @@ static void drain_closing(Sim *sim) {
 
 uint8_t kable_sim_alive(uint8_t *raw) {
     Sim *sim = (Sim *)raw;
-    return sim->timers != NULL || sim->closing_head != NULL || sim->jobs_head != NULL;
+    return sim->timers != NULL || sim->closing_head != NULL || sim->held > 0 || jobs_pending(sim);
 }
 
 uint64_t kable_sim_now(uint8_t *raw) { return ((Sim *)raw)->clock; }
@@ -107,10 +128,30 @@ static void round_of_events(Sim *sim) {
     drain_closing(sim);
 }
 
+/* With nothing to run and no timer to jump to, only an external source can make progress,
+   so wait for it to post, as a real loop would block. */
+static void wait_for_external(Sim *sim) {
+    pthread_mutex_lock(&sim->lock);
+    while (!sim->jobs_head && !sim->timers && !sim->closing_head && sim->held > 0) {
+        pthread_cond_wait(&sim->posted, &sim->lock);
+    }
+    pthread_mutex_unlock(&sim->lock);
+}
+
 static void step(Sim *sim) {
+    wait_for_external(sim);
     int due = sim->timers && sim->timers->due <= sim->clock;
-    if (!due && !sim->closing_head && !sim->jobs_head && sim->timers) sim->clock = sim->timers->due;
+    if (!due && !sim->closing_head && !jobs_pending(sim) && sim->timers) sim->clock = sim->timers->due;
     round_of_events(sim);
+}
+
+void kable_sim_hold(uint8_t *raw) { ((Sim *)raw)->held++; }
+void kable_sim_unhold(uint8_t *raw) { ((Sim *)raw)->held--; }
+
+/* A simulated world is idle when no timer is armed and no handle is closing. */
+void kable_sim_require_idle(uint8_t *raw) {
+    Sim *sim = (Sim *)raw;
+    if (sim->timers || sim->closing_head) abort();
 }
 
 /* mode: 0 until nothing is left, 1 one round, 2 without advancing time. */
@@ -128,7 +169,7 @@ int32_t kable_sim_timer_start(uint8_t *raw, uint64_t ms, void (*ready)(void *),
     Timer *timer = calloc(1, sizeof *timer);
     if (!timer) return -12;
     timer->sim = sim;
-    timer->due = sim->clock + ms;
+    timer->due = ms > UINT64_MAX - sim->clock ? UINT64_MAX : sim->clock + ms;
     timer->seq = sim->seq++;
     timer->ready = ready;
     timer->closed = closed;
@@ -164,6 +205,8 @@ void kable_sim_close(uint8_t *raw) {
     if (sim->timers) abort();
     free_files(sim);
     free_endpoints(sim);
+    pthread_mutex_destroy(&sim->lock);
+    pthread_cond_destroy(&sim->posted);
     free(sim);
 }
 
@@ -279,8 +322,7 @@ static void pipe_append(Pipe *pipe, const uint8_t *bytes, size_t len) {
     pipe->len += len;
 }
 
-static void deliver_read(uint8_t *raw);
-static void deliver_drain(uint8_t *raw);
+static void deliver_event(uint8_t *raw);
 
 /* Something arrived or closed on this endpoint's input: wake whoever waits. */
 static void wake(Endpoint *e) {
@@ -288,11 +330,13 @@ static void wake(Endpoint *e) {
     if ((e->reading || e->draining) && (e->in.len > e->in.off || e->in.eof)) {
         e->scheduled = 1;
         e->jobs++;
-        post(e->sim, e->reading ? deliver_read : deliver_drain, (uint8_t *)e);
+        post(e->sim, deliver_event, (uint8_t *)e);
     }
 }
 
-static void deliver_read(uint8_t *raw) {
+/* One job serves whichever of a read or a drain waits when it runs, so starting one while the
+   other's wakeup is queued cannot lose it. */
+static void deliver_event(uint8_t *raw) {
     Endpoint *e = (Endpoint *)raw;
     e->scheduled = 0;
     e->jobs--;
@@ -309,23 +353,17 @@ static void deliver_read(uint8_t *raw) {
             e->read_ready(e->read_context);
             e->jobs--;
         }
-    }
-    maybe_free(e);
-}
-
-static void deliver_drain(uint8_t *raw) {
-    Endpoint *e = (Endpoint *)raw;
-    e->scheduled = 0;
-    e->jobs--;
-    DrainRequest *request = e->draining;
-    if (request && request->active) {
-        request->total += e->in.len - e->in.off;
-        e->in.off = e->in.len;
-        if (e->in.eof || request->total >= SIM_DRAIN_LIMIT) {
-            request->active = 0;
-            e->jobs++;
-            request->ready(request->context);
-            e->jobs--;
+    } else {
+        DrainRequest *request = e->draining;
+        if (request && request->active) {
+            request->total += e->in.len - e->in.off;
+            e->in.off = e->in.len;
+            if (e->in.eof || request->total >= SIM_DRAIN_LIMIT) {
+                request->active = 0;
+                e->jobs++;
+                request->ready(request->context);
+                e->jobs--;
+            }
         }
     }
     maybe_free(e);
@@ -420,9 +458,7 @@ int32_t kable_sim_socket_start_drain(uint8_t *raw, uint8_t *native, void (*ready
     e->draining = request;
     /* End this side's output, then discard what the peer still sends. */
     if (e->peer) { e->peer->in.eof = 1; wake(e->peer); }
-    e->scheduled = 0;
     wake(e);
-    if (!e->scheduled && !(e->in.len > e->in.off) && !e->in.eof) return 0;
     return 0;
 }
 
@@ -452,7 +488,14 @@ void kable_sim_socket_close(uint8_t *raw) {
 uint8_t *kable_sim_listener_open(uint8_t *raw_sim, uint16_t port, int32_t *error) {
     Sim *sim = (Sim *)raw_sim;
     if (port == 0) {
-        do { port = 40000 + sim->next_port++; } while (0);
+        /* The first free port from the counter, wrapping inside 40000..65535. */
+        for (int tries = 0; tries < 25536 && port == 0; tries++) {
+            uint16_t candidate = 40000 + (sim->next_port++ % 25536);
+            int taken = 0;
+            for (Endpoint *l = sim->listeners; l; l = l->next_listener) if (l->port == candidate) taken = 1;
+            if (!taken) port = candidate;
+        }
+        if (port == 0) { *error = -98; return NULL; }
     }
     for (Endpoint *l = sim->listeners; l; l = l->next_listener) {
         if (l->port == port) { *error = -98; return NULL; } /* EADDRINUSE */
@@ -570,6 +613,7 @@ typedef struct SignalWait {
     uint8_t *context;
     int active;
     int posted;
+    int orphaned; /* freed while its delivery was queued: the job frees it */
     struct SignalWait *next;
 } SignalWait;
 
@@ -582,6 +626,7 @@ uint8_t *kable_sim_signal_new(void) {
 static void deliver_signal(uint8_t *raw) {
     SignalWait *wait = (SignalWait *)raw;
     wait->posted = 0;
+    if (wait->orphaned) { free(wait); return; }
     if (wait->active) {
         wait->active = 0;
         wait->ready(wait->context);
@@ -621,6 +666,7 @@ void kable_sim_signal_free(uint8_t *raw) {
             if (*at == wait) { *at = wait->next; break; }
         }
     }
+    if (wait->posted) { wait->orphaned = 1; wait->active = 0; return; }
     free(wait);
 }
 
@@ -638,7 +684,7 @@ void kable_sim_post(uint8_t *raw, void (*run)(uint8_t *), uint8_t *arg) { post((
    firing whatever comes due. Returns the new time. */
 uint64_t kable_sim_advance(uint8_t *raw, uint64_t ms) {
     Sim *sim = (Sim *)raw;
-    uint64_t target = sim->clock + ms;
+    uint64_t target = ms > UINT64_MAX - sim->clock ? UINT64_MAX : sim->clock + ms;
     while (sim->timers && sim->timers->due <= target) {
         if (sim->timers->due > sim->clock) sim->clock = sim->timers->due;
         round_of_events(sim);
@@ -734,14 +780,14 @@ int32_t kable_sim_file_start(uint8_t *raw, uint8_t *native, void (*ready)(uint8_
     if (request->kind == 3) {
         SimFile *file = request->file;
         size_t end = (size_t)request->offset + request->limit;
-        if (end > file->len) {
+        if (request->limit > 0 && end > file->len) {
             uint8_t *grown = realloc(file->data, end ? end : 1);
             if (!grown) abort();
             memset(grown + file->len, 0, end - file->len);
             file->data = grown;
             file->len = end;
         }
-        memcpy(file->data + request->offset, request->bytes, request->limit);
+        if (request->limit > 0) memcpy(file->data + request->offset, request->bytes, request->limit);
         request->count = request->limit;
     } else if (request->kind == 1) {
         SimFile *file = request->file;
@@ -800,6 +846,8 @@ uint64_t kable_sim_file_length(uint8_t *file) { return ((SimFile *)file)->len; }
 /* ---- outbound connections ---- */
 typedef struct {
     uint16_t port;
+    Sim *sim;
+    int cancelled;
     Endpoint *client;
     void (*ready)(uint8_t *);
     uint8_t *context;
@@ -812,8 +860,11 @@ uint8_t *kable_sim_connect_new(uint16_t port) {
     return (uint8_t *)request;
 }
 
+/* The connection is made when the job runs, so cancelling before then leaves nothing queued
+   on the listener. */
 static void finish_connect(uint8_t *raw) {
     ConnectRequest *request = (ConnectRequest *)raw;
+    if (!request->cancelled) request->client = (Endpoint *)kable_sim_connect((uint8_t *)request->sim, request->port);
     request->ready(request->context);
 }
 
@@ -821,12 +872,12 @@ int32_t kable_sim_connect_start(uint8_t *raw, uint8_t *native, void (*ready)(uin
     ConnectRequest *request = (ConnectRequest *)raw;
     request->ready = ready;
     request->context = context;
-    request->client = (Endpoint *)kable_sim_connect(native, request->port);
+    request->sim = (Sim *)native;
     post((Sim *)native, finish_connect, raw);
     return 0;
 }
 
-uint8_t kable_sim_connect_stop(uint8_t *raw) { (void)raw; return 1; }
+uint8_t kable_sim_connect_stop(uint8_t *raw) { ((ConnectRequest *)raw)->cancelled = 1; return 1; }
 
 /* Returns the client end, or a negative error (ECONNREFUSED); frees the request. */
 int32_t kable_sim_connect_collect(uint8_t *raw, uint8_t **socket) {

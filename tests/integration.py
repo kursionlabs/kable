@@ -1553,6 +1553,7 @@ def check_timer_engines(directory):
     assert b"sim static ok=true" in result.stdout, result.stdout
     assert b"connect uv=true sim=true" in result.stdout, result.stdout
     assert b"uv threaded ok=true" in result.stdout and b"sim hosted ok=true" in result.stdout, result.stdout
+    assert b"sim threaded=true edges=true" in result.stdout, result.stdout
     print("Kable runtime conformance checks passed on libuv and the simulator")
 
 
