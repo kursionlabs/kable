@@ -2,7 +2,7 @@
 //! timeout or an oversized line. Each connection is a fiber, so a session waiting mid-line never
 //! holds up another.
 use fiber::spawn_detached;
-use runtime::{run, select, sleep, with_runner, Runner!};
+use runtime::{run, select, sleep, with_runner, Outcome, Runner!};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::io::{eprint, stderr, stdout};
@@ -18,7 +18,9 @@ fn serve(&mut rt: Runner!, socket: Socket!) {
     while open {
         let (done, timer, winner) = run(&mut rt, select(read(&socket, Buffer!::with_capacity(4096usize)), sleep(1000u64)));
         let (count, bytes) = done;
-        if count > 0i32 {
+        let got = match count { Done(n) => n, Failed(code) => 0usize, Cancelled => 0usize, };
+        let failed = match count { Done(n) => false, Failed(code) => true, Cancelled => true, };
+        if got > 0usize {
             pending = pending.put(bytes);
             let mut exists 'k. (access, text, restore) = pending.open();
             let span = text.as_str();
@@ -34,15 +36,17 @@ fn serve(&mut rt: Runner!, socket: Socket!) {
                     let tail = f"{rest}".write(&access, Buffer!::with_capacity(rest.len()));
                     restore.discharge(access).dispose();
                     pending = tail;
-                    let total = &line.len() as i32;
+                    let total = &line.len();
                     let (sent, echoed) = run(&mut rt, write(&socket, line));
                     echoed.dispose();
-                    if sent != total { open = false; }
+                    let all = match sent { Done(n) => n == total, Failed(code) => false, Cancelled => false, };
+                    if !all { open = false; }
                 },
             }
         } else {
             bytes.dispose();
-            if count < 0i32 && winner == 2u8 {
+            let timed_out = match winner { Second => failed, First => false, };
+            if timed_out {
                 // Nothing arrived in a second: once is forgiven.
                 if retried { open = false; } else {
                     retried = true;
@@ -63,7 +67,7 @@ fn serve(&mut rt: Runner!, socket: Socket!) {
 fn accept_all(&mut rt: Runner!, listener: Listener!) {
     let mut serving = true;
     while serving {
-        match run(&mut rt, accept(&listener)) {
+        match run(&mut rt, accept(&listener)).result() {
             Ok(socket) => { spawn_detached(&mut rt, |&mut lane| serve(&mut lane, socket)); },
             Err(code) => { serving = false; },
         }
@@ -73,7 +77,7 @@ fn accept_all(&mut rt: Runner!, listener: Listener!) {
 
 fn main() -> i32 {
     with_runner(Uvio::new(), |&mut rt| -> i32 {
-        let (listener, port) = match run(&mut rt, listen(0u16)) {
+        let (listener, port) = match run(&mut rt, listen(0u16)).result() {
             Ok(opened) => opened,
             Err(code) => {
                 f"socket-session: cannot listen (error {code})\n".write(stderr()).dispose();

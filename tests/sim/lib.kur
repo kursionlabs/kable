@@ -2,7 +2,7 @@
 //! virtual time, deterministic errors on a closed peer, a refused port, and zero-filled file gaps.
 use fiber::spawn;
 use fsio::{close as close_file, open, read_at, size, write_at, Mode};
-use runtime::{run, select, sleep, with_runner, open_scope, Runner!};
+use runtime::{run, select, sleep, with_runner, open_scope, Runner!, Outcome, Winner};
 use signal::termination;
 use sim::{open_sockets, raise, Sim!};
 use std::buffer::Buffer!;
@@ -11,24 +11,29 @@ use std::option::Result;
 use std::process::trap;
 use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write};
 
+fn side(w: Winner) -> u8 { match w { First => 1u8, Second => 2u8, } }
+fn sig(o: Outcome[i32]) -> i32 { match o { Done(c) => c, Failed(code) => code, Cancelled => -1i32, } }
+fn cnt(o: Outcome[usize]) -> i32 { num(o) }
+fn num(o: Outcome[usize]) -> i32 { match o { Done(c) => (c as i32), Failed(code) => code, Cancelled => -1i32, } }
+
 fn expect(failed: u32, ok: bool) -> u32 { if ok { failed } else { failed + 1u32 } }
 
 /// A signal raised before anyone waits is held for the next wait; one raised during a wait ends it.
 fn signals(&mut rt: Runner!) -> u32 {
     let mut failed = 0u32;
     run(&mut rt, raise(15i32));
-    failed = expect(failed, run(&mut rt, termination()) == 15i32);
+    failed = expect(failed, sig(run(&mut rt, termination())) == 15i32);
     let mut exists 's. scope = open_scope();
     let raiser = spawn(&mut scope, &mut rt, |&mut r| -> i32 { run(&mut r, sleep(40u64)); run(&mut r, raise(2i32)); 0i32 });
     let before = &mut rt.now();
-    let which = run(&mut rt, termination());
+    let which = sig(run(&mut rt, termination()));
     failed = expect(failed, which == 2i32 && (&mut rt.now()) - before == 40u64);
     &mut scope.collect(&mut rt, raiser);
     // A wait that is cancelled leaves nothing behind: the next signal goes to the next wait.
     let (first, timer, winner) = run(&mut rt, select(termination(), sleep(10u64)));
-    failed = expect(failed, winner == 2u8);
+    failed = expect(failed, side(winner) == 2u8);
     run(&mut rt, raise(15i32));
-    failed = expect(failed, run(&mut rt, termination()) == 15i32);
+    failed = expect(failed, sig(run(&mut rt, termination())) == 15i32);
     scope.close();
     failed
 }
@@ -36,14 +41,14 @@ fn signals(&mut rt: Runner!) -> u32 {
 /// Time is exact: a read that nobody answers is cut by a 250 ms timer at exactly 250.
 fn time(&mut rt: Runner!) -> u32 {
     let mut failed = 0u32;
-    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
-    let client = match run(&mut rt, connect(port)) { Ok(s) => s, Err(e) => trap() };
-    let server = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+    let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+    let client = match run(&mut rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    let server = match run(&mut rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
     let start = &mut rt.now();
     let (done, timer, winner) = run(&mut rt, select(read(&server, Buffer!::with_capacity(8usize)), sleep(250u64)));
     let (count, bytes) = done;
     bytes.dispose();
-    failed = expect(failed, winner == 2u8 && (&mut rt.now()) - start == 250u64);
+    failed = expect(failed, side(winner) == 2u8 && (&mut rt.now()) - start == 250u64);
     run(&mut rt, close(client));
     run(&mut rt, close(server));
     run(&mut rt, close_listener(listener));
@@ -54,56 +59,62 @@ fn time(&mut rt: Runner!) -> u32 {
 /// refused until someone listens.
 fn peers(&mut rt: Runner!) -> u32 {
     let mut failed = 0u32;
-    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+    let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
     // The same port twice is in use; a fresh listener picks another.
-    match run(&mut rt, listen(port)) {
+    match run(&mut rt, listen(port)).result() {
         Ok(pair) => { let (l, p) = pair; run(&mut rt, close_listener(l)); failed = failed + 1u32; },
         Err(code) => { failed = expect(failed, code == -98i32); },
     }
-    let client = match run(&mut rt, connect(port)) { Ok(s) => s, Err(e) => trap() };
-    let server = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+    let client = match run(&mut rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    let server = match run(&mut rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
     // Bytes written before the close are still read, then end of stream.
     let (sent, m) = run(&mut rt, write(&client, Buffer!::new().write_static("tail")));
+    let sent = num(sent);
     m.dispose();
     run(&mut rt, close(client));
     let (n1, d1) = run(&mut rt, read(&server, Buffer!::with_capacity(16usize)));
+    let n1 = num(n1);
     let kept = &d1.starts_with(&(), "tail");
     d1.dispose();
     let (n2, d2) = run(&mut rt, read(&server, Buffer!::with_capacity(16usize)));
+    let n2 = num(n2);
     d2.dispose();
     failed = expect(failed, sent == 4i32 && n1 == 4i32 && kept && n2 == 0i32);
     // Writing to a peer that has gone is a broken pipe.
     let (broken, m2) = run(&mut rt, write(&server, Buffer!::new().write_static("late")));
+    let broken = num(broken);
     m2.dispose();
     failed = expect(failed, broken == -32i32);
     run(&mut rt, close(server));
     // A connection nobody accepted ends when the listener closes.
-    let waiting = match run(&mut rt, connect(port)) { Ok(s) => s, Err(e) => trap() };
+    let waiting = match run(&mut rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
     run(&mut rt, close_listener(listener));
     let (n3, d3) = run(&mut rt, read(&waiting, Buffer!::with_capacity(16usize)));
+    let n3 = num(n3);
     d3.dispose();
     failed = expect(failed, n3 == 0i32);
     run(&mut rt, close(waiting));
     // With the listener gone the port is refused, and nothing is left open.
-    match run(&mut rt, connect(port)) {
+    match run(&mut rt, connect(port)).result() {
         Ok(s) => { run(&mut rt, close(s)); failed = failed + 1u32; },
         Err(code) => { failed = expect(failed, code == -111i32); },
     }
-    failed = expect(failed, run(&mut rt, open_sockets()) == 0i32);
+    failed = expect(failed, cnt(run(&mut rt, open_sockets())) == 0i32);
     failed
 }
 
 /// A big write arrives whole, in the pieces the reader asks for, in order.
 fn bulk(&mut rt: Runner!) -> u32 {
     let mut failed = 0u32;
-    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
-    let client = match run(&mut rt, connect(port)) { Ok(s) => s, Err(e) => trap() };
-    let server = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+    let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+    let client = match run(&mut rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    let server = match run(&mut rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
     let mut payload = Buffer!::new();
     let mut i = 0u32;
     while i < 3000u32 { payload = payload.write_static("0123456789abcdefghijklmnopqrstuvwxyz"); i = i + 1u32; }
     let total = &payload.len() as i32;
     let (sent, back) = run(&mut rt, write(&client, payload));
+    let sent = num(sent);
     back.dispose();
     run(&mut rt, shutdown(&client));
     let mut got = 0i32;
@@ -111,6 +122,7 @@ fn bulk(&mut rt: Runner!) -> u32 {
     let mut reading = true;
     while reading {
         let (n, piece) = run(&mut rt, read(&server, Buffer!::with_capacity(5000usize)));
+        let n = num(n);
         if n > 0i32 {
             ordered = ordered && &piece.starts_with(&(), if got % 36i32 == 0i32 { "0123456789" } else { "" });
             got = got + n;
@@ -129,22 +141,24 @@ fn gap(&mut rt: Runner!) -> u32 {
     let mut failed = 0u32;
     let (created, p) = run(&mut rt, open(Buffer!::new().write_static("gap.bin").write_byte(0u8), Mode::Create));
     p.dispose();
-    let file = match created { Ok(f) => f, Err(e) => trap() };
+    let file = match created.result() { Ok(f) => f, Err(e) => trap() };
     let (n, b) = run(&mut rt, write_at(&file, 4u64, Buffer!::new().write_static("xy")));
+    let n = num(n);
     b.dispose();
-    let length = match run(&mut rt, size(&file)) { Ok(n) => n, Err(e) => trap() };
+    let length = match run(&mut rt, size(&file)).result() { Ok(n) => n, Err(e) => trap() };
     let (count, head) = run(&mut rt, read_at(&file, 0u64, Buffer!::with_capacity(8usize)));
+    let count = num(count);
     let zeros = &head.starts_with(&(), "");
     head.dispose();
     failed = expect(failed, n == 2i32 && length == 6u64 && count == 6i32 && zeros);
     run(&mut rt, close_file(file));
     let (again, q) = run(&mut rt, open(Buffer!::new().write_static("gap.bin").write_byte(0u8), Mode::Create));
     q.dispose();
-    match again { Ok(f) => { run(&mut rt, close_file(f)); failed = failed + 1u32; }, Err(code) => { failed = expect(failed, code == -17i32); } }
+    match again.result() { Ok(f) => { run(&mut rt, close_file(f)); failed = failed + 1u32; }, Err(code) => { failed = expect(failed, code == -17i32); } }
     // A directory is not a file, and a name under it is.
     let (dir, r) = run(&mut rt, open(Buffer!::new().write_static("pages").write_byte(0u8), Mode::Read));
     r.dispose();
-    match dir { Ok(f) => { run(&mut rt, close_file(f)); failed = failed + 1u32; }, Err(code) => { failed = expect(failed, code == -22i32); } }
+    match dir.result() { Ok(f) => { run(&mut rt, close_file(f)); failed = failed + 1u32; }, Err(code) => { failed = expect(failed, code == -22i32); } }
     failed
 }
 

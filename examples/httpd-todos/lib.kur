@@ -120,7 +120,7 @@ fn patch(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!
 
 fn main() -> i32 {
     with_runner(Uvio::new(), |&mut runner| -> i32 {
-        let (listener, port) = match run(&mut runner, listen(0u16)) {
+        let (listener, port) = match run(&mut runner, listen(0u16)).result() {
             Ok(opened) => opened,
             Err(code) => { f"todos: bind failed ({code})\n".write(stderr()).dispose(); return 1; },
         };

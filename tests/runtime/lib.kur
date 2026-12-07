@@ -1,14 +1,19 @@
 use fiber::spawn as spawn_fiber;
-use runtime::{run, select, sleep, job_done, with_runner, open_scope, Runner!, Scope!, Job!};
+use runtime::{run, select, sleep, job_done, with_runner, open_scope, Outcome, Runner!, Scope!, Job!, Winner};
 use sim::Sim!;
 use std::io::stdout;
 use std::fmt::Write;
 use std::option::Option;
 
+/// Numbers for printing and comparing: which side won (1 or 2), and a sleep's end (0 finished, -1 cut short).
+fn side(w: Winner) -> u8 { match w { First => 1u8, Second => 2u8, } }
+fn end(o: Outcome[()]) -> i32 { match o { Done(u) => 0i32, Failed(code) => code, Cancelled => -1i32, } }
+
 fn demo(&mut rt: Runner!) -> u32 {
     // Stackless, on the runner's own stack: no fiber at all.
     let (a, b, won) = run(&mut rt, select(sleep(5u64), sleep(7u64)));
     let t = &mut rt.now();
+    let (won, a, b) = (side(won), end(a), end(b));
     f"plan on the loop: winner {won} (statuses {a}, {b}) at t={t}\n".write(stdout()).dispose();
 
     let mut exists 's. scope = open_scope();
@@ -16,6 +21,7 @@ fn demo(&mut rt: Runner!) -> u32 {
     let fiber = spawn_fiber(&mut scope, &mut rt, |&mut r| -> u8 {
         let (x, y, w) = run(&mut r, select(sleep(30u64), sleep(50u64)));
         let t = &mut r.now();
+        let (w, x, y) = (side(w), end(x), end(y));
         f"fiber: winner {w} (statuses {x}, {y}) at t={t}\n".write(stdout()).dispose();
         w
     });
@@ -24,6 +30,7 @@ fn demo(&mut rt: Runner!) -> u32 {
     let fw = &mut scope.collect(&mut rt, fiber);
     let (s, j, ww) = &mut scope.collect(&mut rt, watcher);
     let t = &mut rt.now();
+    let (ww, s, j) = (side(ww), end(s), end(j));
     f"plan job: winner {ww} (statuses {s}, {j}) at t={t}\n".write(stdout()).dispose();
     scope.close();
     (fw as u32) * 10u32 + (ww as u32)
@@ -50,10 +57,10 @@ fn fan(&mut scope: Scope!['s], &mut rt: Runner!, n: u32) -> u32 {
 }
 
 forall 's.
-fn fan_plan(&mut scope: Scope!['s], &mut rt: Runner!, job: Job![(i32, i32, u8), 's], n: u32) -> (u32, u32, u32) {
+fn fan_plan(&mut scope: Scope!['s], &mut rt: Runner!, job: Job![(Outcome[()], Outcome[()], Winner), 's], n: u32) -> (u32, u32, u32) {
     let rest = fan(&mut scope, &mut rt, n - 1u32);
     let (x, y, w) = &mut scope.collect(&mut rt, job);
-    (rest + (w as u32), 0u32, 0u32)
+    (rest + (side(w) as u32), 0u32, 0u32)
 }
 
 fn stress(&mut rt: Runner!) -> u32 {

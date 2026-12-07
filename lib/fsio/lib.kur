@@ -2,7 +2,7 @@
 //! the caller's memory: a read lands in the caller's buffer only if it was not cancelled, and a write
 //! copies its bytes at submit. Handles are file descriptors; closing consumes the handle.
 
-use runtime::{Waiter, Call!, Plan, Runner!};
+use runtime::{Waiter, Call!, Outcome, Plan, Runner!};
 use std::buffer::Buffer!;
 use std::option::Result;
 
@@ -31,7 +31,7 @@ struct Open! { call: Call!, path: Buffer! }
 /// Opens a regular file; anything else is refused. `path` ends in a NUL byte.
 fn open(path: Buffer!, mode: Mode) -> Open! { Open!.{ call: Call!::new(kind_open(), mode_code(mode), 0usize), path } }
 
-instance Plan[Open! -> (Result[File!, i32], Buffer!)] {
+instance Plan[Open! -> (Outcome[File!], Buffer!)] {
     fn stage(&mut task: Open!, &mut rt: Runner!) {
         let mut { call, path } = task;
         let data = unsafe &path.as_ptr();
@@ -45,11 +45,13 @@ instance Plan[Open! -> (Result[File!, i32], Buffer!)] {
     fn watch(&mut task: Open!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Open!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Open!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Open!, &mut rt: Runner!) -> (Result[File!, i32], Buffer!) {
+    fn collect(task: Open!, &mut rt: Runner!) -> (Outcome[File!], Buffer!) {
         let { call, path } = task;
-        let (status, word) = call.collect(&mut rt);
-        let result = if status < 0i32 { Result::Err.(status) } else { Result::Ok.(File!.{ fd: (status as usize) }) };
-        (result, path)
+        match call.collect(&mut rt) {
+            Done(pair) => { let (fd, word) = pair; (Outcome::Done.(File!.{ fd }), path) },
+            Failed(code) => (Outcome::Failed.(code), path),
+            Cancelled => (Outcome::Cancelled, path),
+        }
     }
 }
 
@@ -60,7 +62,7 @@ struct Size! { call: Call! }
 /// The file's length in bytes.
 fn size(&file: File!) -> Size! { Size!.{ call: Call!::new(kind_size(), 0u64, file.fd) } }
 
-instance Plan[Size! -> Result[u64, i32]] {
+instance Plan[Size! -> Outcome[u64]] {
     fn stage(&mut task: Size!, &mut rt: Runner!) {
         let mut { call } = task;
         &mut call.stage(&mut rt);
@@ -69,10 +71,13 @@ instance Plan[Size! -> Result[u64, i32]] {
     fn watch(&mut task: Size!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Size!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Size!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Size!, &mut rt: Runner!) -> Result[u64, i32] {
+    fn collect(task: Size!, &mut rt: Runner!) -> Outcome[u64] {
         let { call } = task;
-        let (status, word) = call.collect(&mut rt);
-        if status < 0i32 { Result::Err.(status) } else { Result::Ok.((word as u64)) }
+        match call.collect(&mut rt) {
+            Done(pair) => { let (count, word) = pair; Outcome::Done.((word as u64)) },
+            Failed(code) => Outcome::Failed.(code),
+            Cancelled => Outcome::Cancelled,
+        }
     }
 }
 
@@ -86,7 +91,7 @@ fn read_at(&file: File!, offset: u64, buffer: Buffer!) -> ReadAt! {
     ReadAt!.{ call: Call!::new(kind_read(), offset, file.fd), buffer }
 }
 
-instance Plan[ReadAt! -> (i32, Buffer!)] {
+instance Plan[ReadAt! -> (Outcome[usize], Buffer!)] {
     fn stage(&mut task: ReadAt!, &mut rt: Runner!) {
         let mut { call, buffer } = task;
         // The buffer stays put (heap) while the plan is moved, and the plan holds it until `collect`,
@@ -101,23 +106,26 @@ instance Plan[ReadAt! -> (i32, Buffer!)] {
     fn watch(&mut task: ReadAt!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: ReadAt!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: ReadAt!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: ReadAt!, &mut rt: Runner!) -> (i32, Buffer!) {
+    fn collect(task: ReadAt!, &mut rt: Runner!) -> (Outcome[usize], Buffer!) {
         let { call, buffer } = task;
-        let (status, word) = call.collect(&mut rt);
-        // `commit`'s obligation: the backend wrote `status` bytes at the buffer's tail.
-        if status > 0i32 { (status, unsafe buffer.commit((status as usize))) } else { (status, buffer) }
+        match call.collect(&mut rt) {
+            // `commit`'s obligation: the backend wrote `count` bytes at the buffer's tail.
+            Done(pair) => { let (count, word) = pair; (Outcome::Done.(count), if count > 0usize { unsafe buffer.commit(count) } else { buffer }) },
+            Failed(code) => (Outcome::Failed.(code), buffer),
+            Cancelled => (Outcome::Cancelled, buffer),
+        }
     }
 }
 
 struct WriteAt! { call: Call!, buffer: Buffer! }
 
-/// Writes all of `buffer` at `offset`. The backend copies it at submit. Gives the byte count (negative
-/// on error) and the buffer.
+/// Writes all of `buffer` at `offset`. The backend copies it at submit. Gives the outcome (the byte
+/// count) and the buffer, whatever the outcome.
 fn write_at(&file: File!, offset: u64, buffer: Buffer!) -> WriteAt! {
     WriteAt!.{ call: Call!::new(kind_write(), offset, file.fd), buffer }
 }
 
-instance Plan[WriteAt! -> (i32, Buffer!)] {
+instance Plan[WriteAt! -> (Outcome[usize], Buffer!)] {
     fn stage(&mut task: WriteAt!, &mut rt: Runner!) {
         let mut { call, buffer } = task;
         let data = unsafe &buffer.as_ptr();
@@ -130,10 +138,13 @@ instance Plan[WriteAt! -> (i32, Buffer!)] {
     fn watch(&mut task: WriteAt!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: WriteAt!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: WriteAt!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: WriteAt!, &mut rt: Runner!) -> (i32, Buffer!) {
+    fn collect(task: WriteAt!, &mut rt: Runner!) -> (Outcome[usize], Buffer!) {
         let { call, buffer } = task;
-        let (status, word) = call.collect(&mut rt);
-        (status, buffer)
+        match call.collect(&mut rt) {
+            Done(pair) => { let (count, word) = pair; (Outcome::Done.(count), buffer) },
+            Failed(code) => (Outcome::Failed.(code), buffer),
+            Cancelled => (Outcome::Cancelled, buffer),
+        }
     }
 }
 
@@ -147,7 +158,7 @@ fn close(file: File!) -> Close! {
     Close!.{ call: Call!::new(kind_close(), 0u64, fd) }
 }
 
-instance Plan[Close! -> i32] {
+instance Plan[Close! -> Outcome[()]] {
     fn stage(&mut task: Close!, &mut rt: Runner!) {
         let mut { call } = task;
         &mut call.stage(&mut rt);
@@ -156,9 +167,12 @@ instance Plan[Close! -> i32] {
     fn watch(&mut task: Close!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Close!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Close!, &mut rt: Runner!) -> i32 {
+    fn collect(task: Close!, &mut rt: Runner!) -> Outcome[()] {
         let { call } = task;
-        let (status, word) = call.collect(&mut rt);
-        status
+        match call.collect(&mut rt) {
+            Done(both) => Outcome::Done.(()),
+            Failed(code) => Outcome::Failed.(code),
+            Cancelled => Outcome::Cancelled,
+        }
     }
 }

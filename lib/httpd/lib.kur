@@ -3,7 +3,7 @@
 //! connections carry on. A handler takes the request and returns the response;
 //! everything it waits for it owns at every line.
 use std::fmt::Write;
-use runtime::{open_scope, run, select, sleep, Runner!};
+use runtime::{open_scope, run, select, sleep, Outcome, Runner!};
 use runtime::job_done;
 use fiber::{spawn, spawn_detached};
 use signal::termination;
@@ -246,14 +246,16 @@ fn step(&mut runner: Runner!, socket: Socket!, parser: *u8, patience_ms: u64) ->
     let (done, timer, winner) = run(&mut runner, select(read(&socket, Buffer!::with_capacity(8192usize)), sleep(patience_ms)));
     let (count, bytes) = done;
     let mut bytes = bytes;
-    let result = if count > 0i32 {
-        unsafe kable_request_feed(parser, unsafe &bytes.as_ptr(), &bytes.len())
-    } else if count == 0i32 {
-        unsafe kable_request_eof(parser)
-    } else if winner == 2u8 {
-        408
-    } else {
-        REQUEST_CLOSED
+    // A read that failed or was cut short ends the request: a timeout if the clock won, else a hang-up.
+    let gone = match winner { Second => 408, First => REQUEST_CLOSED, };
+    let result = match count {
+        Done(n) => if n > 0usize {
+            unsafe kable_request_feed(parser, unsafe &bytes.as_ptr(), &bytes.len())
+        } else {
+            unsafe kable_request_eof(parser)
+        },
+        Failed(code) => gone,
+        Cancelled => gone,
     };
     bytes.dispose();
     (socket, result)
@@ -445,7 +447,7 @@ fn linger(&mut runner: Runner!, socket: Socket!, ms: u64) -> Socket! {
     while open {
         let (count, bytes) = run(&mut runner, read(&socket, Buffer!::with_capacity(4096usize)));
         bytes.dispose();
-        open = count > 0i32;
+        open = match count { Done(n) => n > 0usize, Failed(code) => false, Cancelled => false, };
     }
     &mut runner.unbound(limit);
     &mut runner.unshield(guard);
@@ -461,7 +463,7 @@ fn accept_loop(&mut runner: Runner!, listener: Listener!, config: Config, live: 
     let mut serving = true;
     while serving {
         match run(&mut runner, accept(&listener)) {
-            Ok(socket) => if (unsafe *live) >= config.max_connections {
+            Done(socket) => if (unsafe *live) >= config.max_connections {
                     config.metrics.add(REFUSED, 1);
                     close_socket(&mut runner, socket);
                 } else {
@@ -474,7 +476,8 @@ fn accept_loop(&mut runner: Runner!, listener: Listener!, config: Config, live: 
                         config.metrics.sub(ACTIVE, 1);
                     });
                 },
-            Err(code) => { serving = false; },
+            Failed(code) => { serving = false; },
+            Cancelled => { serving = false; },
         }
     }
     let guard = &mut runner.shield();

@@ -57,7 +57,7 @@ fn upload(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response
 
 fn main() -> i32 {
     with_runner(Uvio::new(), |&mut runner| -> i32 {
-        let (listener, port) = match run(&mut runner, listen(0u16)) {
+        let (listener, port) = match run(&mut runner, listen(0u16)).result() {
             Ok(opened) => opened,
             Err(code) => {
                 f"httpd-hello: cannot listen (libuv error {code})\n".write(stderr()).dispose();

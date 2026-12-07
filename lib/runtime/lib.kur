@@ -25,7 +25,7 @@ use std::collections::arena_vec::ArenaVec;
 use std::hash::Seed;
 use std::heap::HeapAllocator;
 use std::mem::{alloca, sizeof};
-use std::option::Option;
+use std::option::{Option, Result};
 use std::process::trap;
 
 // ================================================================= backend ==
@@ -46,6 +46,44 @@ fn timer_op(ms: u64) -> Op {
 /// negative code is a failure, -1 is cancelled. The value is a word the op returns besides the status
 /// (a new socket's handle, a file's size); it is 0 for an op that has none.
 exposed struct Completion { id: usize, status: i32, value: usize }
+
+/// The status a cancelled op reads as: libuv's `ECANCELED`, which no real failure shares. (An earlier
+/// -1 collided with `EPERM`.) A backend that reports its own cancellation uses it too.
+fn cancelled_status() -> i32 { -125i32 }
+
+/// How a suspended operation ended: it finished with a value, the world refused it with a negated
+/// errno, or this task's own control flow (a stop request, a deadline) cut it short. Cancellation is
+/// kept apart from failure because a caller treats them differently: a failure is handled where it
+/// happens, a cancellation is passed up so the caller unwinds.
+forall T.
+exposed enum Outcome { Done(T), Failed(i32), Cancelled }
+
+forall T.
+impl Outcome[T] {
+    /// What a negative `status` means: cancelled, or a failure with its code. Not for a status of 0 or more.
+    fn from_failure(status: i32) -> Outcome[T] {
+        if status == cancelled_status() { Outcome::Cancelled } else { Outcome::Failed.(status) }
+    }
+
+    /// For code that does not care about the difference: cancellation becomes the `ECANCELED` error.
+    fn result(self) -> Result[T, i32] {
+        match self {
+            Done(value) => Result::Ok.(value),
+            Failed(code) => Result::Err.(code),
+            Cancelled => Result::Err.(cancelled_status()),
+        }
+    }
+}
+
+impl Outcome[()] {
+    /// Whether the operation was cut short by this task's own controls.
+    fn is_cancelled(&self) -> bool {
+        match self { Done => false, Failed => false, Cancelled => true, }
+    }
+}
+
+/// Which side of a `select` finished first.
+exposed enum Winner { First, Second }
 
 /// How long `turn` may wait.
 exposed enum Turn { Block, Poll }
@@ -348,7 +386,7 @@ impl Core!['k] {
             Some(index) => {
                 let s = self.ops.at(&self.dom, index);
                 if s.done { return; }
-                self.ops.set(&mut self.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status: -1i32, value: 0usize, waiter: 0usize });
+                self.ops.set(&mut self.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status: cancelled_status(), value: 0usize, waiter: 0usize });
                 &mut self.take_waiters(s.waiter, true);
                 let cancel = self.vt.cancel;
                 unsafe cancel(self.backend, id);
@@ -457,7 +495,7 @@ impl Runner! {
         let mut c = c;
         let status = match &mut c.valid(id.raw) {
             Some(index) => c.ops.at(&c.dom, index).status,
-            None => -1i32,
+            None => cancelled_status(),
         };
         self = Runner!.{ core: pack 'k. c };
         status
@@ -997,7 +1035,7 @@ struct Sleep! { ms: u64, op: Flight! }
 
 fn sleep(ms: u64) -> Sleep! { Sleep!.{ ms, op: Flight!::empty() } }
 
-instance Plan[Sleep! -> i32] {
+instance Plan[Sleep! -> Outcome[()]] {
     fn stage(&mut task: Sleep!, &mut rt: Runner!) {
         let mut { ms, op } = task;
         &mut rt.release(op);
@@ -1007,11 +1045,11 @@ instance Plan[Sleep! -> i32] {
     fn watch(&mut task: Sleep!, &mut rt: Runner!, who: Waiter) { &mut rt.watch((&task.op.id()), who) }
     fn ready(&mut task: Sleep!, &mut rt: Runner!) -> bool { &mut rt.op_done((&task.op.id())) }
     fn cancel(&mut task: Sleep!, &mut rt: Runner!) { &mut rt.cancel(&task.op) }
-    fn collect(task: Sleep!, &mut rt: Runner!) -> i32 {
+    fn collect(task: Sleep!, &mut rt: Runner!) -> Outcome[()] {
         let { ms, op } = task;
         let status = &mut rt.op_status((&op.id()));
         &mut rt.release(op);
-        status
+        if status < 0i32 { Outcome::from_failure(status) } else { Outcome::Done.(()) }
     }
 }
 
@@ -1021,22 +1059,23 @@ struct JobDone! { id: OpId, task: usize, serial: u64 }
 forall Out, 's.
 fn job_done(&job: Job![Out, 's]) -> JobDone! { JobDone!.{ id: (&job.op.id()), task: job.task, serial: job.serial } }
 
-instance Plan[JobDone! -> i32] {
+instance Plan[JobDone! -> Outcome[()]] {
     fn stage(&mut task: JobDone!, &mut rt: Runner!) { &mut rt.belongs(task.serial); }
     fn watch(&mut task: JobDone!, &mut rt: Runner!, who: Waiter) { &mut rt.watch(task.id, who) }
     fn ready(&mut task: JobDone!, &mut rt: Runner!) -> bool { &mut rt.op_done(task.id) }
     // Waiting for a task that is asked to stop asks the task it waits for to stop too.
     fn cancel(&mut task: JobDone!, &mut rt: Runner!) { &mut rt.belongs(task.serial); &mut rt.cancel_task(task.task) }
-    fn collect(task: JobDone!, &mut rt: Runner!) -> i32 {
+    fn collect(task: JobDone!, &mut rt: Runner!) -> Outcome[()] {
         let { id, task, serial } = task;
-        &mut rt.op_status(id)
+        let status = &mut rt.op_status(id);
+        if status < 0i32 { Outcome::from_failure(status) } else { Outcome::Done.(()) }
     }
 }
 
 // ------------------------------------------------------- a combinator -----
 
 /// The first of two plans to finish; the other is cancelled. Gives both
-/// outputs and which won (1 or 2). Holds its children by value, nothing more.
+/// outputs and which won. Holds its children by value, nothing more.
 forall A, B.
 struct Select! { first: A, second: B }
 
@@ -1044,7 +1083,7 @@ forall A, B.
 fn select(first: A, second: B) -> Select![A, B] { Select!.{ first, second } }
 
 forall A, B, X, Y where Plan[A -> X], Plan[B -> Y].
-instance Plan[Select![A, B] -> (X, Y, u8)] {
+instance Plan[Select![A, B] -> (X, Y, Winner)] {
     fn stage(&mut task: Select![A, B], &mut rt: Runner!) {
         let mut { first, second } = task;
         &mut first.stage(&mut rt);
@@ -1069,12 +1108,15 @@ instance Plan[Select![A, B] -> (X, Y, u8)] {
         &mut second.cancel(&mut rt);
         task = Select!.{ first, second };
     }
-    fn collect(task: Select![A, B], &mut rt: Runner!) -> (X, Y, u8) {
+    fn collect(task: Select![A, B], &mut rt: Runner!) -> (X, Y, Winner) {
         let { first, second } = task;
         let mut first = first;
         let mut second = second;
-        let winner = if &mut first.ready(&mut rt) { 1u8 } else { 2u8 };
-        if winner == 1u8 { &mut second.cancel(&mut rt); } else { &mut first.cancel(&mut rt); }
+        let winner = if &mut first.ready(&mut rt) { Winner::First } else { Winner::Second };
+        match winner {
+            First => { &mut second.cancel(&mut rt); },
+            Second => { &mut first.cancel(&mut rt); },
+        }
         (first.collect(&mut rt), second.collect(&mut rt), winner)
     }
 }
@@ -1085,7 +1127,8 @@ instance Plan[Select![A, B] -> (X, Y, u8)] {
 // plan holds one and forwards to it.
 
 /// One backend call and what it owns until it ends: its op, and the op in flight. Linear: `collect`
-/// ends it. Its result is the op's status and the word it returned besides (a new handle, a size).
+/// ends it. Its result is the op's count (its non-negative status) and the word it returned besides (a new handle,
+/// a size), or why it did not finish.
 struct Call! { op: Op, flight: Flight! }
 
 impl Call! {
@@ -1104,7 +1147,7 @@ impl Call! {
     }
 }
 
-instance Plan[Call! -> (i32, usize)] {
+instance Plan[Call! -> Outcome[(usize, usize)]] {
     fn stage(&mut task: Call!, &mut rt: Runner!) {
         let mut { op, flight } = task;
         &mut rt.release(flight);
@@ -1115,12 +1158,12 @@ instance Plan[Call! -> (i32, usize)] {
     fn watch(&mut task: Call!, &mut rt: Runner!, who: Waiter) { &mut rt.watch((&task.flight.id()), who) }
     fn ready(&mut task: Call!, &mut rt: Runner!) -> bool { &mut rt.op_done((&task.flight.id())) }
     fn cancel(&mut task: Call!, &mut rt: Runner!) { &mut rt.cancel(&task.flight) }
-    fn collect(task: Call!, &mut rt: Runner!) -> (i32, usize) {
+    fn collect(task: Call!, &mut rt: Runner!) -> Outcome[(usize, usize)] {
         let { op, flight } = task;
         let status = &mut rt.op_status((&flight.id()));
         let value = &mut rt.op_value((&flight.id()));
         &mut rt.release(flight);
-        (status, value)
+        if status < 0i32 { Outcome::from_failure(status) } else { Outcome::Done.(((status as usize), value)) }
     }
 }
 

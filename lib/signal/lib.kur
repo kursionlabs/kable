@@ -1,15 +1,15 @@
 //! Process signals as a plan.
-use runtime::{Waiter, Call!, Plan, Runner!};
+use runtime::{Waiter, Call!, Outcome, Plan, Runner!};
 
 fn kind_signals() -> u32 { 8u32 }
 
 struct Termination! { call: Call! }
 
-/// Waits for SIGINT or SIGTERM; gives the signal number (cancelled reads as -1). The signals are
+/// Waits for SIGINT or SIGTERM; gives the signal number, or `Cancelled`. The signals are
 /// handled only while the wait is running.
 fn termination() -> Termination! { Termination!.{ call: Call!::new(kind_signals(), 0u64, 0usize) } }
 
-instance Plan[Termination! -> i32] {
+instance Plan[Termination! -> Outcome[i32]] {
     fn stage(&mut task: Termination!, &mut rt: Runner!) {
         let mut { call } = task;
         &mut call.stage(&mut rt);
@@ -18,9 +18,12 @@ instance Plan[Termination! -> i32] {
     fn watch(&mut task: Termination!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Termination!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Termination!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Termination!, &mut rt: Runner!) -> i32 {
+    fn collect(task: Termination!, &mut rt: Runner!) -> Outcome[i32] {
         let { call } = task;
-        let (status, word) = call.collect(&mut rt);
-        status
+        match call.collect(&mut rt) {
+            Done(pair) => { let (signal, word) = pair; Outcome::Done.((signal as i32)) },
+            Failed(code) => Outcome::Failed.(code),
+            Cancelled => Outcome::Cancelled,
+        }
     }
 }

@@ -7,7 +7,7 @@ use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
 use http::{Pulled!, Response!, ResponseFraming, ResponseHead, StreamBody!, encode_chunk};
-use runtime::{run, select, sleep, Runner!};
+use runtime::{run, select, sleep, Outcome, Runner!};
 use tcp::{write, Socket!};
 
 /// A source the stream can pull byte chunks from. `pull` waits with the runner for the next chunk,
@@ -77,13 +77,17 @@ fn frame(framing: ResponseFraming, outcome: Pulled!) -> Step! {
 /// Writes one buffer within `idle_ms` and reports whether all of it went out. A write that has
 /// started finishes, within its limit, even during shutdown.
 fn write_within(&mut rt: Runner!, socket: Socket!, bytes: Buffer!, idle_ms: u64) -> (Socket!, bool) {
-    let total = &bytes.len() as i32;
+    let total = &bytes.len();
     let guard = &mut rt.shield();
     let (done, timer, winner) = run(&mut rt, select(write(&socket, bytes), sleep(idle_ms)));
     &mut rt.unshield(guard);
     let (sent, back) = done;
     back.dispose();
-    (socket, winner == 1u8 && sent == total)
+    let all = match winner {
+        First => match sent { Done(count) => count == total, Failed(code) => false, Cancelled => false, },
+        Second => false,
+    };
+    (socket, all)
 }
 
 /// Sends a streamed response on the connection and returns the socket, whether it can carry another

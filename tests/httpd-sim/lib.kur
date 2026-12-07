@@ -2,7 +2,7 @@
 //! Each scenario is a client task talking to `serve_until_terminated_with`, which a raised SIGTERM ends.
 use fiber::spawn;
 use httpd::{serve_until_terminated_with, static_files, Config, Response!};
-use runtime::{open_scope, run, sleep, with_runner, Runner!};
+use runtime::{open_scope, run, sleep, with_runner, Runner!, Outcome};
 use sim::{raise, Sim!};
 use std::buffer::Buffer!;
 use std::fmt::Write;
@@ -11,6 +11,8 @@ use std::process::trap;
 use std::ptr::offset;
 use std::str::Str;
 use tcp::{close, connect, listen, read, write, Socket!};
+
+fn num(o: Outcome[usize]) -> i32 { match o { Done(c) => (c as i32), Failed(code) => code, Cancelled => -1i32, } }
 
 /// Whether the buffer begins with the given bytes and ends with `last`. Returns the buffer.
 fn shape(bytes: Buffer!, prefix: Str['static], last: u8) -> (Buffer!, bool) {
@@ -49,18 +51,20 @@ fn contains(bytes: Buffer!, needle: Str['static]) -> (Buffer!, bool) {
 }
 
 fn dial(&mut rt: Runner!, port: u16) -> Socket! {
-    match run(&mut rt, connect(port)) { Ok(client) => client, Err(code) => trap() }
+    match run(&mut rt, connect(port)).result() { Ok(client) => client, Err(code) => trap() }
 }
 
 /// Reads whatever comes next, once (a write arrives as one read while it fits the buffer).
 fn read_more(&mut rt: Runner!, &client: Socket!) -> Buffer! {
     let (count, bytes) = run(&mut rt, read(&client, Buffer!::with_capacity(8192usize)));
+    let count = num(count);
     bytes
 }
 
 /// Writes a request and reads whatever comes back, once.
 fn exchange(&mut rt: Runner!, &client: Socket!, request: Str['static]) -> Buffer! {
     let (sent, echoed) = run(&mut rt, write(&client, Buffer!::new().write_static(request)));
+    let sent = num(sent);
     echoed.dispose();
     read_more(&mut rt, &client)
 }
@@ -172,6 +176,7 @@ fn shutdown(&mut rt: Runner!, port: u16) -> u32 {
     let mut failed = 0u32;
     let client = dial(&mut rt, port);
     let (sent, echoed) = run(&mut rt, write(&client, Buffer!::new().write_static("GET /delay HTTP/1.1\r\nHost: sim\r\n\r\n")));
+    let sent = num(sent);
     echoed.dispose();
     run(&mut rt, sleep(100u64));
     let before = &mut rt.now();
@@ -193,7 +198,7 @@ fn scenario(which: u32) -> u32 {
     &mut sim.add_file("pages/index.html", "<p>nested</p>\n");
     &mut sim.add_file("../secret.txt", "outside the root");
     with_runner(sim, |&mut rt| -> u32 {
-        let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+        let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
         let config = Config::default().with_read_ms(2500u64).with_idle_ms(3000u64);
         let mut exists 's. scope = open_scope();
         let client = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {

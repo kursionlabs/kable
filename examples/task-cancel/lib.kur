@@ -2,13 +2,15 @@
 //! task is cancelled again by each wait it starts, cancelling a task parked in `collect` cancels the
 //! task it waits for, and one budget covers every wait inside it.
 use fiber::spawn;
-use runtime::{open_scope, run, sleep, with_runner, Runner!};
+use runtime::{open_scope, run, sleep, with_runner, Outcome, Runner!};
 use std::fmt::Write;
 use std::io::stdout;
 use uvio::Uvio;
 
 /// 0 when the sleep ran its course, 1 when it was cancelled.
-fn nap(&mut rt: Runner!, ms: u64) -> u32 { if run(&mut rt, sleep(ms)) == 0i32 { 0u32 } else { 1u32 } }
+fn nap(&mut rt: Runner!, ms: u64) -> u32 {
+    match run(&mut rt, sleep(ms)) { Done(unit) => 0u32, Failed(code) => 1u32, Cancelled => 1u32, }
+}
 
 /// Starts a task for `nap`, waits for it, and adds ten.
 fn nested(&mut rt: Runner!, ms: u64) -> u32 {

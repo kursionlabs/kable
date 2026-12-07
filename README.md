@@ -115,10 +115,16 @@ The models mix freely: a fiber `run`s any plan, including a state machine writte
 task can wait on a fiber's job (`job_done`). Code on the runner's own stack, outside any task, can `run`
 plans too: waiting there is a step of the event loop.
 
+### Outcomes
+
+Every plan that can fail or be cut short answers with `Outcome[T]`: `Done(value)`, `Failed(errno)` or
+`Cancelled`. A cancellation is its own variant, so it can never be mistaken for an errno (the backend
+status for it is -125, `ECANCELED`). Services whose buffer must come back answer `(Outcome[n], Buffer!)`.
+Code that does not care about the difference writes `.result()`, which folds `Cancelled` into `Err(-125)`.
+
 ### Cancellation, budgets and shields
 
-`job.cancel(&mut rt)` asks a task to stop. Its parked wait ends at once, reading as cancelled (status
--1), and each later wait it starts is cancelled too, so a cancelled task unwinds through ordinary
+`job.cancel(&mut rt)` asks a task to stop. Its parked wait ends at once, reading as `Cancelled`, and each later wait it starts is cancelled too, so a cancelled task unwinds through ordinary
 control flow. Cancelling a task parked in `collect` cancels the task it waits for. `rt.cancelled()` says
 whether the task was asked to stop.
 

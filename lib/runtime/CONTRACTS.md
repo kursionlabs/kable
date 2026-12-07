@@ -60,7 +60,7 @@ never pointers, so a stale handle finds nothing.
 
 Every task (and the runner's own stack) has a `Ctl`: a request to stop, a shield count and a
 deadline. `run` cuts a wait short by cancelling the plan once the task is asked to stop and is not
-shielded, or its deadline has passed; leaves then read as cancelled (status -1) and `collect`
+shielded, or its deadline has passed; leaves then read as `Cancelled` (status -125, `Outcome::Cancelled`) and `collect`
 returns them. `within` can only tighten a bound; `shielded` holds a stop request off for its body
 only (the task still reads as cancelled afterwards). `Job::cancel` and `JobDone` (waiting for a task
 that is stopped asks that task to stop too) are safe: cancelling frees nothing. A detached task

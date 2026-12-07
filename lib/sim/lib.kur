@@ -7,7 +7,7 @@
 //! (`raise`, `open_sockets`, `file_is`), so nothing outlives the runner that owns the state.
 use package::{files, net};
 use package::state::{alloc_bytes, append, byte_at, free_bytes, state_new, Due, State!};
-use runtime::{Waiter, Call!, Completion, Op, Plan, Runner!, Turn, timer_kind};
+use runtime::{Waiter, Call!, Outcome, Completion, Op, Plan, Runner!, Turn, timer_kind};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -220,7 +220,7 @@ fn close_state(s: State!) {
 /// A plan for one of the simulator's own kinds: it completes at once with a status.
 struct Control! { call: Call! }
 
-instance Plan[Control! -> i32] {
+instance Plan[Control! -> Outcome[usize]] {
     fn stage(&mut task: Control!, &mut rt: Runner!) {
         let mut { call } = task;
         &mut call.stage(&mut rt);
@@ -229,10 +229,13 @@ instance Plan[Control! -> i32] {
     fn watch(&mut task: Control!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Control!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
     fn cancel(&mut task: Control!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Control!, &mut rt: Runner!) -> i32 {
+    fn collect(task: Control!, &mut rt: Runner!) -> Outcome[usize] {
         let { call } = task;
-        let (status, word) = call.collect(&mut rt);
-        status
+        match call.collect(&mut rt) {
+            Done(pair) => { let (count, word) = pair; Outcome::Done.(count) },
+            Failed(code) => Outcome::Failed.(code),
+            Cancelled => Outcome::Cancelled,
+        }
     }
 }
 

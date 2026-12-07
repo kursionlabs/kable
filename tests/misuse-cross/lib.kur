@@ -10,7 +10,7 @@ fn main() -> i32 {
         &mut rt.unshield(s);
         &mut rt.unbound(b);
         // The outer 20ms bound should still cut this 100ms sleep.
-        let status = run(&mut rt, sleep(100u64));
+        let status = match run(&mut rt, sleep(100u64)) { Done(u) => 0i32, Failed(code) => code, Cancelled => -1i32 };
         let t = &mut rt.now();
         f"status {status} at t={t}\n".write(stdout()).dispose();
         &mut rt.unbound(outer);

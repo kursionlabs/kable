@@ -4,13 +4,13 @@ use uvio::Uvio;
 use fiber::spawn_detached;
 use std::fmt::Write;
 use std::io::stdout;
-use runtime::{run, sleep, with_runner, Runner!};
+use runtime::{Outcome, run, sleep, with_runner, Runner!};
 use std::process::trap;
 use sync::{Shared, State!};
 
 forall 'k.
 fn bump(&mut runner: Runner!, counter: Shared[u32, 'k]) {
-    let mut token = match counter.lock(&mut runner) { Some(held) => held, None => trap() };
+    let mut token = match counter.lock(&mut runner) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
     let seen = counter.update(&mut token, |&mut n| n);
     // Everyone else parks on the lock while this task waits.
     run(&mut runner, sleep(1u64));
@@ -36,7 +36,7 @@ forall 'k.
 fn hog(&mut runner: Runner!, tally: Shared[Tally, 'k], rounds: u32) {
     let mut round = 0u32;
     while round < rounds {
-        let mut token = match tally.lock(&mut runner) { Some(held) => held, None => trap() };
+        let mut token = match tally.lock(&mut runner) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
         run(&mut runner, sleep(1u64));
         tally.update(&mut token, |&mut t| { t.hog = t.hog + 1; });
         tally.unlock(&mut runner, token);

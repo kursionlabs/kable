@@ -34,7 +34,7 @@ fn main(args: Args) -> i32 {
     }
 
     with_runner(Uvio::new(), |&mut runner| -> i32 {
-        let (listener, port) = match run(&mut runner, listen(port)) {
+        let (listener, port) = match run(&mut runner, listen(port)).result() {
             Ok(opened) => opened,
             Err(code) => {
                 f"static-files: cannot listen (libuv error {code})\n".write(stderr()).dispose();

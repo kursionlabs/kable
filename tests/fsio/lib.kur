@@ -1,7 +1,7 @@
 //! Reads this repository's README beneath the working directory, refuses paths that leave it, and
 //! writes and reads back a file.
 use fsio::{close, open, read_at, size, write_at, Mode};
-use runtime::{run, with_runner, Runner!};
+use runtime::{run, with_runner, Runner!, Outcome};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Result;
@@ -10,6 +10,8 @@ use std::str::Str;
 use sim::{file_is, Sim!};
 use uvio::Uvio;
 
+fn num(o: Outcome[usize]) -> i32 { match o { Done(c) => (c as i32), Failed(code) => code, Cancelled => -1i32, } }
+
 fn path(text: Str['static]) -> Buffer! { Buffer!::new().write_static(text).write_byte(0u8) }
 
 fn checks(&mut rt: Runner!) -> u32 {
@@ -17,35 +19,40 @@ fn checks(&mut rt: Runner!) -> u32 {
     // A missing file is an error the caller sees.
     let (missing, p) = run(&mut rt, open(path("no-such-file.txt"), Mode::ReadBeneath));
     p.dispose();
-    match missing { Ok(file) => { failed = failed + 1u32; run(&mut rt, close(file)); }, Err(code) => { if code != -2i32 { failed = failed + 1u32; } } }
+    match missing.result() { Ok(file) => { failed = failed + 1u32; run(&mut rt, close(file)); }, Err(code) => { if code != -2i32 { failed = failed + 1u32; } } }
     // A path that leaves the working directory is refused.
     let (outside, p) = run(&mut rt, open(path("../kable/README.md"), Mode::ReadBeneath));
     p.dispose();
-    match outside { Ok(file) => { failed = failed + 1u32; run(&mut rt, close(file)); }, Err(code) => { if code >= 0i32 { failed = failed + 1u32; } } }
+    match outside.result() { Ok(file) => { failed = failed + 1u32; run(&mut rt, close(file)); }, Err(code) => { if code >= 0i32 { failed = failed + 1u32; } } }
     // Read the README: its size, and its first bytes.
     let (opened, p) = run(&mut rt, open(path("README.md"), Mode::ReadBeneath));
     p.dispose();
-    let file = match opened { Ok(f) => f, Err(e) => trap() };
-    let length = match run(&mut rt, size(&file)) { Ok(n) => n, Err(e) => trap() };
+    let file = match opened.result() { Ok(f) => f, Err(e) => trap() };
+    let length = match run(&mut rt, size(&file)).result() { Ok(n) => n, Err(e) => trap() };
     let (count, head) = run(&mut rt, read_at(&file, 0u64, Buffer!::with_capacity(64usize)));
+    let count = num(count);
     let starts = &head.starts_with(&(), "# Kable");
     head.dispose();
     if length < 100u64 || count != 64i32 || !starts { failed = failed + 1u32; }
     // Past the end reads nothing.
     let (zero, tail) = run(&mut rt, read_at(&file, length, Buffer!::with_capacity(16usize)));
+    let zero = num(zero);
     tail.dispose();
     if zero != 0i32 { failed = failed + 1u32; }
     run(&mut rt, close(file));
     // Create a file, write at two offsets, read it back.
     let (created, p) = run(&mut rt, open(Buffer!::new().write_static("fsio-write.tmp").write_byte(0u8), Mode::CreateBeneath));
     p.dispose();
-    match created {
+    match created.result() {
         Ok(file) => {
             let (a, b) = run(&mut rt, write_at(&file, 0u64, Buffer!::new().write_static("hello ")));
+            let a = num(a);
             b.dispose();
             let (c, d) = run(&mut rt, write_at(&file, 6u64, Buffer!::new().write_static("world")));
+            let c = num(c);
             d.dispose();
             let (n, back) = run(&mut rt, read_at(&file, 0u64, Buffer!::with_capacity(32usize)));
+            let n = num(n);
             let same = &back.starts_with(&(), "hello world");
             back.dispose();
             if a != 6i32 || c != 5i32 || n != 11i32 || !same { failed = failed + 1u32; }
@@ -64,7 +71,7 @@ fn main() -> i32 {
     let simulated = with_runner(sim, |&mut rt| -> u32 {
         let failed = checks(&mut rt);
         // The simulator is gone once the run ends, so look at the disk inside it.
-        if run(&mut rt, file_is("fsio-write.tmp", "hello world")) == 1i32 { failed } else { failed + 1u32 }
+        if num(run(&mut rt, file_is("fsio-write.tmp", "hello world"))) == 1i32 { failed } else { failed + 1u32 }
     });
     if real == 0u32 && simulated == 0u32 { 0 } else { 1 }
 }

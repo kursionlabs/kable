@@ -5,7 +5,7 @@ use fsio::{close, open, read_at, size, File!, Mode};
 use http::{Method, Pulled!, Response!, ResponseHead};
 use package::stream::ByteSource;
 use package::{Request!, stream};
-use runtime::{run, Runner!};
+use runtime::{run, Outcome, Runner!};
 use std::buffer::Buffer!;
 use std::cmp::min;
 use std::option::{Option, Result};
@@ -18,14 +18,17 @@ instance ByteSource[Chunks!] {
     fn pull(&mut source: Chunks!, &mut rt: Runner!) -> Pulled! {
         if source.remaining == 0 { return Pulled!::Eof; }
         let want = min(source.remaining, 65536u64) as usize;
-        let (count, bytes) = run(&mut rt, read_at(&source.file, source.offset, Buffer!::with_capacity(want)));
-        if count <= 0i32 {
-            bytes.dispose();
-            return if count == 0i32 { Pulled!::Eof } else { Pulled!::Failed };
+        let (outcome, bytes) = run(&mut rt, read_at(&source.file, source.offset, Buffer!::with_capacity(want)));
+        match outcome {
+            Done(count) => {
+                if count == 0usize { bytes.dispose(); return Pulled!::Eof; }
+                source.offset = source.offset + count as u64;
+                source.remaining = source.remaining - count as u64;
+                Pulled!::Bytes.(bytes)
+            },
+            Failed(code) => { bytes.dispose(); Pulled!::Failed },
+            Cancelled => { bytes.dispose(); Pulled!::Failed },
         }
-        source.offset = source.offset + count as u64;
-        source.remaining = source.remaining - count as u64;
-        Pulled!::Bytes.(bytes)
     }
     fn discard(source: Chunks!, &mut rt: Runner!) {
         let { file, offset, remaining } = source;
@@ -59,25 +62,28 @@ fn serve_from_cwd(&mut rt: Runner!, &mut request: Request!) -> Response! {
     let content_type = path_type(&mut path);
     // The backend wants the path to end in a NUL byte.
     let named = path.write_byte(0u8);
-    let (opened, named) = &mut rt.within(2000u64, |&mut lane| -> (Result[File!, i32], Buffer!) {
+    let (opened, named) = &mut rt.within(2000u64, |&mut lane| -> (Outcome[File!], Buffer!) {
         run(&mut lane, open(named, Mode::ReadBeneath))
     });
     named.dispose();
     match opened {
-        Ok(file) => file_reply(&mut rt, &mut request, file, content_type),
-        Err(code) => if code == -1i32 {
-            // Cancelled: the budget ran out (504), or the server is shutting down (408).
-            Response!::rejected(if &mut rt.cancelled() { 408u16 } else { 504u16 })
-        } else { Response!::rejected(open_status(code)) },
+        Done(file) => file_reply(&mut rt, &mut request, file, content_type),
+        Failed(code) => Response!::rejected(open_status(code)),
+        // Cancelled: the budget ran out (504), or the server is shutting down (408).
+        Cancelled => Response!::rejected(if &mut rt.cancelled() { 408u16 } else { 504u16 }),
     }
 }
 
 fn file_reply(&mut rt: Runner!, &mut request: Request!, file: File!, content_type: Str['static]) -> Response! {
     let total = match run(&mut rt, size(&file)) {
-        Ok(total) => total,
-        Err(code) => {
+        Done(total) => total,
+        Failed(code) => {
             run(&mut rt, close(file));
             return Response!::rejected(500);
+        },
+        Cancelled => {
+            run(&mut rt, close(file));
+            return Response!::rejected(408);
         },
     };
     let (status, start, count) = &mut request.select_range(total);
