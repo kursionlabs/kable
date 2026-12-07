@@ -172,6 +172,13 @@ struct Bound! { before: Option[u64], owner: usize, depth: u32 }
 
 fn ctl_new() -> Ctl { Ctl.{ cancelled: false, shield: 0u32, deadline: Option::None, depth: 0u32 } }
 
+/// What a task starts with: nothing asked of it, no shield, and the spawner's deadline (so a child
+/// started inside `within` is bound by the same budget; inside a shield the deadline is already clear).
+fn child_ctl(&mut rt: Runner!) -> Ctl {
+    let parent = &mut rt.ctl();
+    Ctl.{ cancelled: false, shield: 0u32, deadline: parent.deadline, depth: 0u32 }
+}
+
 struct TaskRec {
     boxed: *u8,
     ctl: Ctl,
@@ -1320,7 +1327,7 @@ unsafe fn install_detached(&mut rt: Runner!, ticket: Ticket![()], boxed: *u8,
     let { job, id, index, serial, out } = ticket;
     &mut rt.belongs(serial);
     &mut rt.release(job);
-    unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: ctl_new(), detached: true, out: unsafe (out as *u8), step, park, drop, done: false, job: OpId.{ raw: 0usize } });
+    unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: child_ctl(&mut rt), detached: true, out: unsafe (out as *u8), step, park, drop, done: false, job: OpId.{ raw: 0usize } });
 }
 
 forall Out, 's.
@@ -1345,7 +1352,7 @@ impl Scope!['s] {
         let { job, id, index, serial, out } = ticket;
         &mut rt.belongs(serial);
         let raw_job = (&job.id());
-        unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: ctl_new(), detached: false, out: std::ptr::null(), step, park, drop, done: false, job: raw_job });
+        unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: child_ctl(&mut rt), detached: false, out: std::ptr::null(), step, park, drop, done: false, job: raw_job });
         Job!.{ marker, op: job, task: id, serial, out }
     }
 

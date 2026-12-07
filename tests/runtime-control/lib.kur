@@ -127,6 +127,35 @@ fn checks(&mut rt: Runner!) -> u32 {
     if alive != 1i32 { failed = failed + 1u32; }
     let status = run(&mut rt, name);
 
+    // 4c. A task started inside a budget inherits its deadline: the child's long sleep is cut at 30,
+    // and one started inside a shield inside the budget is not.
+    let inherit = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
+        let start = &mut r.now();
+        let bounded = &mut r.within(30u64, |&mut r2| -> i32 {
+            let mut exists 'c. inner = open_scope();
+            let child = spawn(&mut inner, &mut r2, |&mut r3| -> i32 { end(run(&mut r3, sleep(100u64))) });
+            // The parent waits shielded, so only the child's own inherited deadline can cut it.
+            let sh = &mut r2.shield();
+            let got = &mut inner.collect(&mut r2, child);
+            &mut r2.unshield(sh);
+            inner.close();
+            got
+        });
+        let cut_at = &mut r.now() - start;
+        let free = &mut r.within(30u64, |&mut r2| -> i32 {
+            &mut r2.shielded(|&mut r3| -> i32 {
+                let mut exists 'd. inner = open_scope();
+                let child = spawn(&mut inner, &mut r3, |&mut r4| -> i32 { end(run(&mut r4, sleep(50u64))) });
+                let got = &mut inner.collect(&mut r3, child);
+                inner.close();
+                got
+            })
+        });
+        if bounded == -1i32 && cut_at == 30u64 && free == 0i32 { 1i32 } else { 0i32 }
+    });
+    let inherited = &mut scope.collect(&mut rt, inherit);
+    if inherited != 1i32 { failed = failed + 1u32; }
+
     // 5. Waiting for a task that is cancelled while collecting asks it to stop too: here the
     // collector is a plan job waiting on a fiber job, and cancelling the collector's task
     // cancels the fiber (see 6 for the plan side).
