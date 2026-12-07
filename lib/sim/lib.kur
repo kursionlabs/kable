@@ -7,7 +7,7 @@
 //! (`raise`, `open_sockets`, `file_is`), so nothing outlives the runner that owns the state.
 use package::{files, net};
 use package::state::{alloc_bytes, append, byte_at, free_bytes, state_new, Due, State!};
-use runtime::{Backend, Call!, Completion, Op, Plan, Runner!, Turn, timer_kind};
+use runtime::{Call!, Completion, Op, Plan, Runner!, Turn, timer_kind};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -185,7 +185,7 @@ fn turn(&mut s: State!, mode: Turn) -> bool {
     true
 }
 
-instance Backend[Sim!] {
+instance runtime::Backend[Sim!] {
     fn submit(&mut b: Sim!, id: usize, op: Op) -> i32 { submit(&mut b.state, id, op) }
     fn cancel(&mut b: Sim!, id: usize) -> () { cancel(&mut b.state, id) }
     fn poll(&mut b: Sim!) -> Option[Completion] { next_done(&mut b.state) }
@@ -228,7 +228,7 @@ instance Plan[Control! -> i32] {
     }
     fn watch(&mut task: Control!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Control!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Control!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Control!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Control!, &mut rt: Runner!) -> i32 {
         let { call } = task;
         let (status, word) = call.collect(&mut rt);
