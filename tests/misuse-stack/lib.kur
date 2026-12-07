@@ -1,0 +1,31 @@
+//! A fiber that recurses past its stack faults at the guard (SIGSEGV); with a bigger stack the same
+//! recursion completes. Run with an argument of `big` for the second.
+use fiber::{spawn, spawn_sized};
+use runtime::{with_runner, open_scope, Runner!};
+use sim::Sim!;
+use std::process::Args;
+
+extern "C" fn labs(x: i64) -> i64;
+
+/// Calls an opaque function after the recursive call returns, so the compiler cannot turn the
+/// recursion into a loop and every level keeps a frame.
+fn depth(n: u64) -> u64 {
+    if n == 0u64 { return 0u64; }
+    let below = depth(n - 1u64);
+    below + (unsafe labs(1i64)) as u64
+}
+
+fn main(args: Args) -> i32 {
+    let big = match args.bytes(1) { Some(v) => true, None => false };
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
+        let mut exists 's. scope = open_scope();
+        let job = if big {
+            spawn_sized(&mut scope, &mut rt, 64usize * 1024usize * 1024usize, |&mut r| -> u64 { depth(200000u64) })
+        } else {
+            spawn(&mut scope, &mut rt, |&mut r| -> u64 { depth(200000u64) })
+        };
+        let n = &mut scope.collect(&mut rt, job);
+        scope.close();
+        if n == 200000u64 { 0i32 } else { 1i32 }
+    })
+}

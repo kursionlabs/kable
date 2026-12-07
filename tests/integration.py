@@ -1411,6 +1411,11 @@ def check_runtime(directory):
     for name in ("reenter", "cross", "sync", "escape", "crossrunner"):
         trapped = subprocess.run([str(build(f"tests/misuse-{name}", directory / f"misuse-{name}"))], capture_output=True, timeout=5)
         assert trapped.returncode != 0 and trapped.returncode != 124, (name, trapped.returncode, trapped.stdout)
+    # A fiber that outgrows its stack faults at the guard; one given a bigger stack finishes.
+    stack = build("tests/misuse-stack", directory / "misuse-stack")
+    overflow = subprocess.run([str(stack)], capture_output=True, timeout=10)
+    assert overflow.returncode == -11, overflow.returncode
+    assert subprocess.run([str(stack), "big"], capture_output=True, timeout=10).returncode == 0
     check(build("tests/sync", directory / "sync"))
     check(build("tests/sim", directory / "sim"))
     check(build("tests/httpd-sim", directory / "httpd-sim"))

@@ -13,7 +13,7 @@ use std::mem::sizeof;
 use std::option::Option;
 use std::process::trap;
 
-extern "C" fn kable_ctx_new(entry: unsafe fn(*u8) -> (), argument: *u8) -> *u8;
+extern "C" fn kable_ctx_new(entry: unsafe fn(*u8) -> (), argument: *u8, size: usize) -> *u8;
 extern "C" fn kable_ctx_resume(context: *u8) -> ();
 extern "C" fn kable_ctx_park(context: *u8) -> ();
 extern "C" fn kable_ctx_free(context: *u8) -> ();
@@ -121,14 +121,27 @@ unsafe fn entry(raw: *u8) {
     unsafe give(home, rt, true);
 }
 
+/// The stack a fiber gets by default: 256 KiB, with a 64 KiB guard below it. A fiber whose code
+/// recurses deeply or keeps large locals asks for more with `spawn_sized`.
+fn default_stack() -> usize { 0usize }
+
 /// Starts `body` on a fiber of its own, in `scope`. `body` may `run` plans, which parks it.
 forall 's, Env, Out.
 fn spawn(&mut scope: Scope!['s], &mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> Out) -> Job![Out, 's] {
+    spawn_sized(&mut scope, &mut rt, default_stack(), body)
+}
+
+/// As `spawn`, on a stack of at least `stack` bytes (rounded up to pages, and never less than a
+/// small minimum). Running off the end of a stack faults at the guard instead of corrupting memory,
+/// but a single frame larger than the 64 KiB guard can step over it: give such code a stack, and
+/// keep frames small.
+forall 's, Env, Out.
+fn spawn_sized(&mut scope: Scope!['s], &mut rt: Runner!, stack: usize, body: closure[Env](&mut _: Runner!) -> Out) -> Job![Out, 's] {
     let ticket = reserve[Out](&mut rt);
     let h = home(&mut rt);
     let raw = HeapAllocator::alloc(sizeof[Payload[Env, Out]]()).into_raw();
     unsafe *(unsafe (raw as *Payload[Env, Out])) = Payload.{ body, home: h, out: ticket_out(&ticket) };
-    let context = unsafe kable_ctx_new(entry[Env, Out], raw);
+    let context = unsafe kable_ctx_new(entry[Env, Out], raw, stack);
     // `install`'s obligation: `context` is this fiber's, which `fiber_step` and `fiber_park` expect
     // and `fiber_drop` frees.
     unsafe &mut scope.install(&mut rt, ticket, context, fiber_step, fiber_park, fiber_drop)
@@ -142,7 +155,7 @@ fn spawn_detached(&mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> ()) {
     let h = home(&mut rt);
     let raw = HeapAllocator::alloc(sizeof[Payload[Env, ()]]()).into_raw();
     unsafe *(unsafe (raw as *Payload[Env, ()])) = Payload.{ body, home: h, out: ticket_out(&ticket) };
-    let context = unsafe kable_ctx_new(entry[Env, ()], raw);
+    let context = unsafe kable_ctx_new(entry[Env, ()], raw, default_stack());
     // `install_detached`'s obligation: as `spawn`'s.
     unsafe install_detached(&mut rt, ticket, context, fiber_step, fiber_park, fiber_drop);
 }
