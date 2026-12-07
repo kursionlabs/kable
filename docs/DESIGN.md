@@ -49,7 +49,7 @@ the token through a switch has no soundness problem.
   --------------------------------------------------------------------
   models      [ plan: stackless driver ]   [ fiber: stackful runner ]   user chooses
   --------------------------------------------------------------------
-  runtime     Runner! (domain 'k, arena, timer heap), Scope!['s], Job!['s,T],
+  runtime     Runner! (domain 'k, arena, timer heap), Scope!['s], Job![T, 's],
               completion queue, cancellation, deadlines
   --------------------------------------------------------------------
   backend     ops + Completion queue:  uv | sim | (epoll/io_uring later)
@@ -88,11 +88,11 @@ definition used by both models.
 
 No per-spawn `Split!` tree is needed, and dynamic fan-out (an accept loop) works:
 
-- `Scope!['s]` and `Job!['s, T]` share the brand; `collect` needs `&mut Scope!['s]`;
+- `Scope!['s]` and `Job![T, 's]` share the brand; `collect` needs `&mut Scope!['s]`;
   `close` consumes the scope; `Job!` has no `Dispose`.
 - A program that compiles collected every job before its scope closed: a leftover
-  `Job!['s]` can never be consumed, which is a linearity error. A closure cannot
-  capture a `Job!['s]`, so a job cannot ride a detached task out of its scope.
+  `Job![_, 's]` can never be consumed, which is a linearity error. A closure cannot
+  capture a `Job![_, 's]`, so a job cannot ride a detached task out of its scope.
 - Open the scope in straight-line code: `let exists 's. (scope, ..) = runner.scope();`
   (like `Mutex::new`). A closure form `runner.scope(|.., &mut s: Scope!['s]| ..)` is not
   expressible (no higher-rank closure brands; language gap, not planned, not needed).
