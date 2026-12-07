@@ -72,7 +72,7 @@ static void check_slot_growth_failure(void) {
     }
     assert(!fail_next_realloc);
     assert(policy.leaf_attempts == next && policy.count == next);
-    check_failed_scope(scope, &policy, UV_ENOMEM);
+    check_failed_scope(scope, &policy, KABLE_ENOMEM);
 }
 
 static void check_rejected_operation(void) {
@@ -104,16 +104,18 @@ static void unexpected_join(void *context) {
 }
 
 static void check_expired_hosted_scope(void) {
-    uv_loop_t loop;
-    assert(uv_loop_init(&loop) == 0);
+    int32_t error;
+    KableReactor *reactor = kable_reactor_open(&error);
+    assert(reactor && error == 0);
     Policy policy = {0};
     uint8_t *scope = kable_scope_new((uint8_t *)&policy, add_leaf, add_pair, cancelled_scope_event);
     assert(scope && kable_scope_add_timer(scope, 0) == 0);
     uint64_t end_ms = kable_now_millis();
-    assert(!kable_scope_start(scope, 0, &loop, end_ms, 1, unexpected_join, NULL));
-    assert(policy.cancelled && !uv_loop_alive(&loop));
+    assert(!kable_scope_start(scope, 0, reactor, end_ms, 1, unexpected_join, NULL));
+    assert(policy.cancelled && !kable_reactor_alive(reactor));
     kable_scope_free(scope);
-    assert(uv_loop_close(&loop) == 0 && policy.destroyed == 1);
+    kable_reactor_close(reactor);
+    assert(policy.destroyed == 1);
 }
 
 int main(void) {
