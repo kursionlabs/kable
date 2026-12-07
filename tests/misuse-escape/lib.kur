@@ -1,0 +1,21 @@
+//! A `Shared` that leaves its runner and is used on another must trap, not read freed memory.
+use runtime::{with_runner, Runner!};
+use sim::Sim!;
+use sync::{Shared, State!};
+
+forall 'k.
+fn finish(&mut rt: Runner!, state: State![u32, 'k], shared: Shared[u32, 'k]) -> exists 'j. Shared[u32, 'j] {
+    let n = state.into_inner(&mut rt);
+    pack 'k. shared
+}
+
+fn main() -> i32 {
+    let stale = with_runner(Sim!::new(), |&mut rt| -> exists 'j. Shared[u32, 'j] {
+        let exists 'k. (state, shared) = State!::open(&mut rt, 7u32);
+        finish(&mut rt, state, shared)
+    });
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
+        let exists 'j. s = stale;
+        (s.with(&mut rt, |&mut v| v) as i32)
+    })
+}

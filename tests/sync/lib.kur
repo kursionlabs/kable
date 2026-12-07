@@ -77,15 +77,15 @@ fn main() -> i32 {
     with_runner(Sim!::new(), |&mut rt| -> i32 {
         let exists 'k. (state, counter) = State!::open(&mut rt, 0u32);
         fan_out(&mut rt, counter, 50u32);
-        let total = state.into_inner();
+        let total = state.into_inner(&mut rt);
         let exists 'f. (fair, tally) = State!::open(&mut rt, Tally.{ hog: 0u32, saw: 0u32 });
         contend(&mut rt, tally);
-        let outcome = fair.into_inner();
+        let outcome = fair.into_inner(&mut rt);
         // A fair lock serves the latecomer after the round in progress; a barging one lets the hog
         // take every round first.
         let exists 'g. (own, cell) = State!::open(&mut rt, 0u32);
         let seen = own_stack(&mut rt, cell);
-        own.into_inner();
+        own.into_inner(&mut rt);
         if total == 50u32 && outcome.hog == 30u32 && outcome.saw < 10u32 && seen == 7u32 { 0i32 } else { 1i32 }
     })
 }

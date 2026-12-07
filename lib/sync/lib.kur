@@ -11,7 +11,7 @@
 //! the same park-and-wake every plan uses, so a lock waits in a fiber and in a plan alike.
 //! Tasks are served in the order they asked. The wait is not cancellable: a cancelled task still
 //! gets its turn (and its next wait is cancelled), so a token handed to it is never lost.
-use runtime::{flight_id, run, Flight!, OpId, Plan, Runner!};
+use runtime::{flight_id, run, CellRef, Flight!, OpId, Plan, Runner!};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -27,12 +27,13 @@ struct Node { id: OpId, next: *u8 }
 /// The token while nobody holds the lock. `reserved` means `unlock` has already promised it to the
 /// longest waiter, so a newcomer must queue behind it. `head` and `tail` are the line of waiters.
 forall 'k.
-struct Cell! { token: Option[Exclusive!['k]], reserved: bool, head: *u8, tail: *u8, closed: bool }
+struct Cell! { token: Option[Exclusive!['k]], reserved: bool, head: *u8, tail: *u8 }
 
-/// Where the token waits. A copyable raw handle: only `lock`, `unlock` and `acquire` touch it, each
-/// in one step that no other task can interrupt.
+/// Where the token waits: the runner's name for the state's cell. Copy, and only a name: every
+/// access goes through the `Runner!` it is used on, which refuses a name from another runner or
+/// for a state that has ended (traps), before anything is read.
 forall 'k.
-struct Gate { cell: *Cell!['k] }
+struct Gate { r: CellRef }
 
 /// The owner of shared state. It can end only once every task is done with it.
 forall S, 'k.
@@ -42,99 +43,106 @@ struct State! { allocation: Allocation![S, 'k], gate: Gate['k] }
 forall S, 'k.
 struct Shared { value: Ref[S, 'k], gate: Gate['k] }
 
+/// The cell behind a gate. Valid until `into_inner`, and no other task runs while a step uses it.
+forall 'k.
+fn cell(&mut rt: Runner!, gate: Gate['k]) -> *Cell!['k] {
+    unsafe ((&mut rt.cell(gate.r)) as *Cell!['k])
+}
+
 forall S where Sized[S].
 impl State![S] {
     /// Moves `value` onto the heap under a fresh brand and returns its owner and a reference. The
     /// brand is sealed, so only a function generic over `'k` can pass the reference on, which is
-    /// what ties it to this state.
+    /// what ties it to this state. The reference works only on this runner, and only until the
+    /// state ends.
     fn open(&mut rt: Runner!, value: S) -> exists 'k. (State![S, 'k], Shared[S, 'k]) {
         let exists 'k. (allocation, token, value) = Owned!::new(value).open();
         let raw = HeapAllocator::alloc(sizeof[Cell!['k]]()).into_raw();
         let cell = unsafe (raw as *Cell!['k]);
-        unsafe *cell = Cell!.{ token: Option::Some.(token), reserved: false, head: null(), tail: null(), closed: false };
-        // The cell outlives the state, so a copy of `Shared` that is used after `into_inner` finds
-        // `closed` and traps; the runner frees the cell when it closes, and only then can no handle be used.
-        unsafe &mut rt.on_close(raw, free_cell);
-        let gate = Gate.{ cell };
+        unsafe *cell = Cell!.{ token: Option::Some.(token), reserved: false, head: null(), tail: null() };
+        let gate = Gate.{ r: &mut rt.cell_new(raw) };
         pack 'k. (State!.{ allocation, gate }, Shared.{ value, gate })
     }
 }
 
 forall S, 'k where Sized[S].
 impl State![S, 'k] {
-    /// Returns the state. Traps if a task still holds the lock or waits for it, which the caller
-    /// avoids by ending every task first (`runner.drain`).
-    fn into_inner(self) -> S {
+    /// Returns the state, and ends it: every copy of its `Shared` is refused from now on. Traps if
+    /// a task still holds the lock or waits for it, which the caller avoids by ending every task
+    /// first (`runner.drain`).
+    fn into_inner(self, &mut rt: Runner!) -> S {
         let { allocation, gate } = self;
-        let { token, reserved, head, tail, closed } = unsafe *gate.cell;
-        if !is_null(head) || reserved || closed { trap(); }
+        let { token, reserved, head, tail } = unsafe *cell(&mut rt, gate);
+        if !is_null(head) || reserved { trap(); }
         let token = match token {
             Some(token) => token,
             None => trap(),
         };
-        unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail, closed: true };
+        let raw = &mut rt.cell_drop(gate.r);
+        (unsafe HeapAllocator::adopt_raw(raw)).dispose();
         allocation.discharge(token).into_value()
     }
 }
 
-/// Frees a state's cell once the runner closes.
-unsafe fn free_cell(raw: *u8) -> () { (unsafe HeapAllocator::adopt_raw(raw)).dispose(); }
-
-/// Takes the token if it is free and not promised to a waiter. Traps on a state that has ended.
+/// Takes the token if it is free and not promised to a waiter.
 forall 'k.
-fn take_free(gate: Gate['k]) -> Option[Exclusive!['k]] {
-    let { token, reserved, head, tail, closed } = unsafe *gate.cell;
-    if closed { trap(); }
+fn take_free(&mut rt: Runner!, gate: Gate['k]) -> Option[Exclusive!['k]] {
+    let at = cell(&mut rt, gate);
+    let { token, reserved, head, tail } = unsafe *at;
     if reserved {
-        unsafe *gate.cell = Cell!.{ token, reserved, head, tail, closed };
+        unsafe *at = Cell!.{ token, reserved, head, tail };
         return Option::None;
     }
-    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail, closed };
+    unsafe *at = Cell!.{ token: Option::None, reserved: false, head, tail };
     token
 }
 
 /// Takes the token `unlock` promised to this task.
 forall 'k.
-fn take_reserved(gate: Gate['k]) -> Exclusive!['k] {
-    let { token, reserved, head, tail, closed } = unsafe *gate.cell;
-    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail, closed };
+fn take_reserved(&mut rt: Runner!, gate: Gate['k]) -> Exclusive!['k] {
+    let at = cell(&mut rt, gate);
+    let { token, reserved, head, tail } = unsafe *at;
+    unsafe *at = Cell!.{ token: Option::None, reserved: false, head, tail };
     token.unwrap()
 }
 
 /// Puts the token back. The cell must be empty: a held lock's token is out with its holder.
 forall 'k.
-fn store(gate: Gate['k], token: Exclusive!['k], reserved: bool) {
-    let { token: old, reserved: was, head, tail, closed } = unsafe *gate.cell;
+fn store(&mut rt: Runner!, gate: Gate['k], token: Exclusive!['k], reserved: bool) {
+    let at = cell(&mut rt, gate);
+    let { token: old, reserved: was, head, tail } = unsafe *at;
     match old { Some(extra) => trap(), None => () }
-    unsafe *gate.cell = Cell!.{ token: Option::Some.(token), reserved, head, tail, closed };
+    unsafe *at = Cell!.{ token: Option::Some.(token), reserved, head, tail };
 }
 
 /// Puts a waiter at the end of the line.
 forall 'k.
-fn enqueue(gate: Gate['k], id: OpId) {
+fn enqueue(&mut rt: Runner!, gate: Gate['k], id: OpId) {
     let node = HeapAllocator::alloc(sizeof[Node]()).into_raw();
     unsafe *(unsafe (node as *Node)) = Node.{ id, next: null() };
-    let { token, reserved, head, tail, closed } = unsafe *gate.cell;
+    let at = cell(&mut rt, gate);
+    let { token, reserved, head, tail } = unsafe *at;
     if is_null(tail) {
-        unsafe *gate.cell = Cell!.{ token, reserved, head: node, tail: node, closed };
+        unsafe *at = Cell!.{ token, reserved, head: node, tail: node };
     } else {
         let last = unsafe *(unsafe (tail as *Node));
         unsafe *(unsafe (tail as *Node)) = Node.{ id: last.id, next: node };
-        unsafe *gate.cell = Cell!.{ token, reserved, head, tail: node, closed };
+        unsafe *at = Cell!.{ token, reserved, head, tail: node };
     }
 }
 
 /// Takes the longest waiter off the line, if there is one.
 forall 'k.
-fn dequeue(gate: Gate['k]) -> Option[OpId] {
-    let { token, reserved, head, tail, closed } = unsafe *gate.cell;
+fn dequeue(&mut rt: Runner!, gate: Gate['k]) -> Option[OpId] {
+    let at = cell(&mut rt, gate);
+    let { token, reserved, head, tail } = unsafe *at;
     if is_null(head) {
-        unsafe *gate.cell = Cell!.{ token, reserved, head, tail, closed };
+        unsafe *at = Cell!.{ token, reserved, head, tail };
         return Option::None;
     }
     let first = unsafe *(unsafe (head as *Node));
     (unsafe HeapAllocator::adopt_raw(head)).dispose();
-    unsafe *gate.cell = Cell!.{ token, reserved, head: first.next, tail: if is_null(first.next) { null() } else { tail }, closed };
+    unsafe *at = Cell!.{ token, reserved, head: first.next, tail: if is_null(first.next) { null() } else { tail } };
     Option::Some.(first.id)
 }
 
@@ -149,11 +157,11 @@ instance Plan[Acquire!['k] -> Exclusive!['k]] {
         let { gate, op, token } = task;
         match token { Some(held) => trap(), None => () }
         &mut rt.release(op);
-        match take_free(gate) {
+        match take_free(&mut rt, gate) {
             Some(free) => { task = Acquire!.{ gate, op: Flight!::empty(), token: Option::Some.(free) }; },
             None => {
                 let op = &mut rt.new_flight();
-                enqueue(gate, flight_id(&op));
+                enqueue(&mut rt, gate, flight_id(&op));
                 task = Acquire!.{ gate, op, token: Option::None };
             },
         }
@@ -171,7 +179,7 @@ instance Plan[Acquire!['k] -> Exclusive!['k]] {
         &mut rt.release(op);
         match token {
             Some(token) => token,
-            None => take_reserved(gate),
+            None => take_reserved(&mut rt, gate),
         }
     }
 }
@@ -191,13 +199,13 @@ impl Shared[S, 'k] {
     /// Returns the capability, handing it to the longest waiter if there is one.
     fn unlock(self, &mut rt: Runner!, token: Exclusive!['k]) {
         let { value, gate } = self;
-        match dequeue(gate) {
+        match dequeue(&mut rt, gate) {
             Some(id) => {
-                store(gate, token, true);
+                store(&mut rt, gate, token, true);
                 // Caller: `id` is a waiter's op from `acquire`, completed here once, never released before.
                 unsafe &mut rt.complete(id);
             },
-            None => { store(gate, token, false); },
+            None => { store(&mut rt, gate, token, false); },
         }
     }
 

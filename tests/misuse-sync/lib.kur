@@ -5,7 +5,7 @@ use sync::{Shared, State!};
 
 forall 'k.
 fn after(&mut rt: Runner!, state: State![u32, 'k], shared: Shared[u32, 'k]) -> u32 {
-    let n = state.into_inner();
+    let n = state.into_inner(&mut rt);
     // The state is gone, but its copyable reference still names the lock.
     shared.with(&mut rt, |&mut v| v)
 }

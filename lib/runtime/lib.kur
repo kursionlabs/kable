@@ -173,12 +173,18 @@ struct Core! {
     /// State a task model keeps with the runner, opaque here, and what frees it at close.
     ext: *u8,
     ext_drop: unsafe fn(*u8) -> (),
-    /// Things a service asked the runner to free when it closes (`on_close`).
-    finals: ArenaVec[Final, 'k],
+    /// A number of this runner's own, and its table of cells (see `cell_new`).
+    serial: u64,
+    cells: ArenaVec[CellSlot, 'k],
+    cell_free: ArenaVec[usize, 'k],
 }
 
-/// Something to free at close: what it is and what frees it.
-struct Final { raw: *u8, run: unsafe fn(*u8) -> () }
+extern "C" fn kable_runner_serial() -> u64;
+
+struct CellSlot { gen: u32, live: bool, raw: *u8 }
+
+/// The name of a registered cell: the runner it belongs to, its slot and the slot's generation.
+struct CellRef { serial: u64, slot: usize, gen: u32 }
 
 struct Runner! { core: exists 'k. Core!['k] }
 
@@ -712,16 +718,55 @@ impl Runner! {
         ext
     }
 
-    /// Kernel. Has the runner call `run(raw)` once when it closes, after every task has ended. A
-    /// service keeps state there that handles may still name until then, so a handle is never left
-    /// pointing at freed memory while the runner it needs is alive. Contract: `run` frees `raw`
-    /// and nothing else, and `raw` is registered once.
-    unsafe fn on_close(&mut self, raw: *u8, run: unsafe fn(*u8) -> ()) {
+    /// Registers `raw` in the runner's table of cells and names it. The name is Copy and says nothing
+    /// by itself: only this runner's `cell`, while the cell is registered, turns it back into `raw`.
+    /// A service keeps its shared state behind such names, so a stale or foreign name is refused
+    /// (traps) before anything is read.
+    fn cell_new(&mut self, raw: *u8) -> CellRef {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        c.finals.push(&mut c.dom, Final.{ raw, run });
+        let serial = c.serial;
+        let r = match c.cell_free.pop(&mut c.dom) {
+            Some(slot) => {
+                let g = c.cells.at(&c.dom, slot).gen;
+                c.cells.set(&mut c.dom, slot, CellSlot.{ gen: g, live: true, raw });
+                CellRef.{ serial, slot, gen: g }
+            },
+            None => {
+                let slot = c.cells.len(&c.dom);
+                c.cells.push(&mut c.dom, CellSlot.{ gen: 1u32, live: true, raw });
+                CellRef.{ serial, slot, gen: 1u32 }
+            },
+        };
         self = Runner!.{ core: pack 'k. c };
+        r
+    }
+
+    /// The pointer a name stands for. Traps for a name from another runner or for a cell that was
+    /// dropped. Reading through the pointer is the caller's contract (`unsafe`): it is valid until
+    /// `cell_drop`, and no other task touches it while the caller runs.
+    fn cell(&mut self, r: CellRef) -> *u8 {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        if r.serial != c.serial || r.slot >= c.cells.len(&c.dom) { trap(); }
+        let s = c.cells.at(&c.dom, r.slot);
+        if !s.live || s.gen != r.gen { trap(); }
+        self = Runner!.{ core: pack 'k. c };
+        s.raw
+    }
+
+    /// Unregisters a cell: its name, and every copy of it, is refused from now on. Returns the
+    /// pointer, for the caller to free.
+    fn cell_drop(&mut self, r: CellRef) -> *u8 {
+        let raw = &mut self.cell(r);
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        c.cells.set(&mut c.dom, r.slot, CellSlot.{ gen: r.gen + 1u32, live: false, raw: std::ptr::null() });
+        c.cell_free.push(&mut c.dom, r.slot);
+        self = Runner!.{ core: pack 'k. c };
+        raw
     }
 
     /// Kernel. Gives the runner's one `ext` slot to a task model, with what frees it at close.
@@ -1263,7 +1308,7 @@ impl Scope!['s] {
 
 forall 'k.
 fn core_close(c: Core!['k]) {
-    let { dom, ops, free, links, link_free, ready, ready_head, tasks, task_gens, task_free, live, main_ctl, backend, vt, current, ext, ext_drop, finals } = c;
+    let { dom, ops, free, links, link_free, ready, ready_head, tasks, task_gens, task_free, live, main_ctl, backend, vt, current, ext, ext_drop, serial, cells, cell_free } = c;
     let n = tasks.len(&dom);
     let mut i = 0usize;
     while i < n {
@@ -1271,14 +1316,8 @@ fn core_close(c: Core!['k]) {
         if !t.done { trap(); }
         i = i + 1usize;
     }
-    let mut f = 0usize;
-    while f < finals.len(&dom) {
-        let item = finals.at(&dom, f);
-        // `on_close`'s contract: `run` frees `raw`.
-        let release = item.run;
-        unsafe release(item.raw);
-        f = f + 1usize;
-    }
+    // A cell still registered at the end belongs to a state that was never taken back; the runner
+    // does not own it.
     let close = vt.close;
     unsafe close(backend);
     if !(unsafe (ext as usize) == 0usize) { unsafe ext_drop(ext); }
@@ -1300,9 +1339,10 @@ fn with_runner(backend: B, body: closure[Env](&mut _: Runner!) -> Out) -> Out {
     let tasks = ArenaVec::new(&mut dom);
     let task_gens = ArenaVec::new(&mut dom);
     let task_free = ArenaVec::new(&mut dom);
-    let finals = ArenaVec::new(&mut dom);
+    let cells = ArenaVec::new(&mut dom);
+    let cell_free = ArenaVec::new(&mut dom);
     let core = Core!.{ dom, ops, free, links, link_free, ready, ready_head: 0usize, tasks, task_gens, task_free, live: 0u64, main_ctl: ctl_new(), backend: raw, vt: vtable[B](),
-        current: Option::None, ext: std::ptr::null(), ext_drop: no_drop, finals };
+        current: Option::None, ext: std::ptr::null(), ext_drop: no_drop, serial: unsafe kable_runner_serial(), cells, cell_free };
     let mut rt = Runner!.{ core: pack 'k. core };
     let out = body(&mut rt);
     let { core } = rt;

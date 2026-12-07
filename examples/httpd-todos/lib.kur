@@ -132,7 +132,7 @@ fn main() -> i32 {
             .get("/todos/:id", show)
             .patch("/todos/:id", patch);
         serve_routes(&mut runner, listener, todos, router);
-        let todos = state.into_inner();
+        let todos = state.into_inner(&mut runner);
         todos.items.dispose();
         0
     })

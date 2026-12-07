@@ -130,7 +130,7 @@ kursal's own libraries. `c_sources` and `link_flags` are per package.
 | `uvio` | libuv backend for the runtime: timers and TCP ops; the shim only records completions | `uvio.c`, `-luv` |
 | `tcp` | listen (`listen_at` for an address), accept, connect, read, write, shutdown, close as plans over the runtime | none |
 | `uv` | libuv backend | `-luv` only here |
-| `sync` | `State!`/`Shared` lock with fair hand-off: `acquire` is a plan, `lock` waits in a fiber or on the runner's stack; a waiter is one `new_flight` op that `unlock` completes. Channels to come | none |
+| `sync` | `State!`/`Shared` lock with fair hand-off: `acquire` is a plan, `lock` waits in a fiber or on the runner's stack; a waiter is one `new_flight` op that `unlock` completes. The state's cell is kept in the runner's cell table, so a `Shared` used on another runner or after `into_inner` traps before any read. Channels to come | none |
 | `net`, `fs` | capability traits returning plans | none |
 | `http`, `httpd` | Kursal HTTP/1.1 parser, server | none after the parser lands |
 
