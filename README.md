@@ -102,7 +102,7 @@ A backend is a type. `Uv` and `Sim` each have an instance of `Reactor`, and
 nothing is swapped at link time. `Net[R -> So, L]` names the socket and listener
 types a backend provides; callers never write them, because they follow from `R`.
 `httpd`'s connection loop is generic over all of it, so the same server runs on
-libuv and in the simulator. The C task layer (`sched.c`, `scope.c`) knows no backend.
+libuv and in the simulator. The task layer (`sched.kur`) and the scope engine (`scope.kur`) know no backend; the simulator is all Kursal, its cross-thread post queue included (`inbox.kur`, over the raw `libc::sync` lock).
 
 **Hosted loops.** Kable does not have to own the loop. A host such as a GUI toolkit
 calls `runner.step()` from its idle handler: it starts ready tasks, delivers pending

@@ -1,10 +1,12 @@
 [package]
 name="sim"
 source_root="."
-c_sources=["native/sim.c"]
 
 [dependencies.std]
 path="../../../kursal/lib/std"
+
+[dependencies.libc]
+path="../../../kursal/lib/libc"
 
 [dependencies.reactor]
 path="../reactor"
@@ -20,3 +22,6 @@ path="../task"
 
 [dependencies.fs]
 path="../fs"
+
+[dependencies.slot]
+path="../slot"

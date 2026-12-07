@@ -1,11 +1,14 @@
 [package]
 name="httpd"
 source_root="."
-c_sources=["native/httpd.c", "native/request.c", "native/metrics.c"]
+c_sources=["native/httpd.c", "native/request.c"]
 link_flags=["-lllhttp"]
 
 [dependencies.std]
 path="../../../kursal/lib/std"
+
+[dependencies.slot]
+path="../slot"
 
 [dependencies.http]
 path="../http"

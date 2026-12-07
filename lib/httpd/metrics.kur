@@ -1,14 +1,10 @@
 //! Counters for a running server, read while it runs and shown as text.
 use std::fmt::Write;
 use std::buffer::Buffer!;
-use std::ptr::null;
+use std::collections::vec::OwnedVec!;
+use slot::Slot;
 use std::str::Str;
 
-extern "C" fn kable_metrics_open() -> *u8;
-extern "C" fn kable_metrics_close(metrics: *u8) -> ();
-extern "C" fn kable_metrics_add(metrics: *u8, index: u32, delta: u64) -> ();
-extern "C" fn kable_metrics_sub(metrics: *u8, index: u32, delta: u64) -> ();
-extern "C" fn kable_metrics_get(metrics: *u8, index: u32) -> u64;
 
 const ACCEPTED: u32 = 0;
 const REFUSED: u32 = 1;
@@ -23,34 +19,58 @@ const IDLE_CLOSED: u32 = 9;
 const CANCELLED: u32 = 10;
 const BYTES_SENT: u32 = 11;
 
+const COUNTERS: u32 = 16;
+
 /// A handle to a server's counters. It is copied into every connection, and
 /// `none()` is a handle that counts nothing. Close an opened one after the
-/// server has stopped.
-exposed struct Metrics { raw: *u8 }
+/// server has stopped. One server updates its counters from one thread.
+exposed struct Metrics { cells: Slot[OwnedVec![u64]] }
+
+fn bump(&mut cells: OwnedVec![u64], index: u32, delta: u64, up: bool) {
+    let at = index as usize;
+    if index >= COUNTERS { return; }
+    let current = &mut cells.at(at);
+    let next = if up { current + delta } else if current >= delta { current - delta } else { 0u64 };
+    &mut cells.set(at, next);
+}
+
+fn read_cell(&mut cells: OwnedVec![u64], index: u32) -> u64 {
+    if index >= COUNTERS { 0u64 } else { &mut cells.at(index as usize) }
+}
+
+fn zeroed() -> OwnedVec![u64] {
+    let mut cells = OwnedVec![u64]::new();
+    let mut index = 0u32;
+    while index < COUNTERS {
+        &mut cells.push(0u64);
+        index = index + 1u32;
+    }
+    cells
+}
 
 impl Metrics {
-    fn none() -> Metrics { Metrics.{ raw: null() } }
+    fn none() -> Metrics { Metrics.{ cells: Slot::none() } }
 
-    fn open() -> Metrics { Metrics.{ raw: unsafe kable_metrics_open() } }
+    fn open() -> Metrics { Metrics.{ cells: Slot::new(zeroed()) } }
 
     fn close(self) {
-        let { raw } = self;
-        unsafe kable_metrics_close(raw);
+        let { cells } = self;
+        if !cells.is_none() { cells.free().dispose(); }
     }
 
     fn add(self, index: u32, delta: u64) {
-        let { raw } = self;
-        unsafe kable_metrics_add(raw, index, delta);
+        let { cells } = self;
+        if !cells.is_none() { cells.with(|&mut c| bump(&mut c, index, delta, true)); }
     }
 
     fn sub(self, index: u32, delta: u64) {
-        let { raw } = self;
-        unsafe kable_metrics_sub(raw, index, delta);
+        let { cells } = self;
+        if !cells.is_none() { cells.with(|&mut c| bump(&mut c, index, delta, false)); }
     }
 
     fn get(self, index: u32) -> u64 {
-        let { raw } = self;
-        unsafe kable_metrics_get(raw, index)
+        let { cells } = self;
+        if cells.is_none() { 0u64 } else { cells.with(|&mut c| read_cell(&mut c, index)) }
     }
 
     /// Counts a response by the class of its status.

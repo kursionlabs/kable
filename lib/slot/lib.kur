@@ -1,0 +1,108 @@
+//! A value on the heap that C callbacks and tasks reach through one copyable handle.
+//!
+//! This is the only place that turns a raw address back into a value. `with` lends the
+//! value to a closure for one step: the value leaves its cell while the closure runs, so a
+//! second `with` on the same slot (a callback re-entering) finds the cell empty and traps
+//! instead of reading state that is half way through a change. One thread uses a slot.
+use std::heap::HeapAllocator;
+use std::mem::sizeof;
+use std::option::Option;
+use std::process::trap;
+use std::ptr::{is_null, null};
+
+/// A copyable name for one heap cell. Make it with `new`; end it with `free`.
+forall T.
+struct Slot { raw: *u8 }
+
+forall T where Sized[T].
+impl Slot[T] {
+    fn new(value: T) -> Slot[T] {
+        let raw = HeapAllocator::alloc(sizeof[Option[T]]()).into_raw();
+        unsafe *(unsafe (raw as *Option[T])) = Option::Some.(value);
+        Slot.{ raw }
+    }
+
+    /// Lends the value to `f`. Traps when the slot is already lent out.
+    forall Env, Out.
+    fn with(self, f: closure[Env](&mut _: T) -> Out) -> Out {
+        let cell = unsafe (self.raw as *Option[T]);
+        let mut value = match unsafe *cell {
+            Some(value) => value,
+            None => trap(),
+        };
+        unsafe *cell = Option::None;
+        let out = f(&mut value);
+        unsafe *cell = Option::Some.(value);
+        out
+    }
+
+    /// Takes the value out and releases the cell. Traps when the slot is lent out.
+    fn free(self) -> T {
+        let cell = unsafe (self.raw as *Option[T]);
+        let value = match unsafe *cell {
+            Some(value) => value,
+            None => trap(),
+        };
+        (unsafe HeapAllocator::adopt_raw(self.raw)).dispose();
+        value
+    }
+
+    /// The address, for handing to C as a callback context.
+    fn address(self) -> *u8 { self.raw }
+
+    /// The slot a context address names. The address must come from `address` of a
+    /// live slot of the same `T`.
+    unsafe fn at(raw: *u8) -> Slot[T] { Slot.{ raw } }
+
+    /// A slot that names nothing, for the end of a list.
+    fn none() -> Slot[T] { Slot.{ raw: null() } }
+
+    fn is_none(self) -> bool { is_null(self.raw) }
+
+    /// Whether both name the same cell.
+    fn same(self, other: Slot[T]) -> bool { (unsafe (self.raw as usize)) == (unsafe (other.raw as usize)) }
+}
+
+forall T where Copy[T].
+impl Slot[T] {
+    /// A copy of the value. Nothing is lent out, so it works while `with` runs elsewhere.
+    fn read(self) -> T {
+        let cell = unsafe (self.raw as *Option[T]);
+        match unsafe *cell {
+            Some(value) => value,
+            None => trap(),
+        }
+    }
+
+    fn write(self, value: T) {
+        let cell = unsafe (self.raw as *Option[T]);
+        unsafe *cell = Option::Some.(value);
+    }
+}
+
+/// A heap cell with C's layout, for the out-parameter a native call fills in. Unlike
+/// `Slot`, what C writes there is exactly a `T`, so the call can take `address`.
+forall T.
+struct Out { raw: *T }
+
+forall T where Copy[T], Sized[T].
+impl Out[T] {
+    fn new(initial: T) -> Out[T] {
+        let raw = unsafe (HeapAllocator::alloc(sizeof[T]()).into_raw() as *T);
+        unsafe *raw = initial;
+        Out.{ raw }
+    }
+
+    fn none() -> Out[T] { Out.{ raw: null() } }
+
+    fn is_none(self) -> bool { is_null(self.raw) }
+
+    fn get(self) -> T { unsafe *self.raw }
+
+    fn set(self, value: T) { unsafe *self.raw = value; }
+
+    /// Where the native call writes. Valid until `free`.
+    fn address(self) -> *T { self.raw }
+
+    fn free(self) { (unsafe HeapAllocator::adopt_raw(unsafe (self.raw as *u8))).dispose(); }
+}

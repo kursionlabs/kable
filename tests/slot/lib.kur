@@ -1,0 +1,35 @@
+use std::fmt::Write;
+use std::buffer::Buffer!;
+use slot::Slot;
+
+fn append(&mut buffer: Buffer!) -> usize {
+    let taken = buffer.put("ab");
+    buffer = taken;
+    &buffer.len()
+}
+
+fn main() -> i32 {
+    let slot = Slot::new(Buffer!::new());
+    let copy = slot;
+    let first = slot.with(|&mut b| append(&mut b));
+    let second = copy.with(|&mut b| append(&mut b));
+    let through_address = (unsafe Slot::at(copy.address())).with(|&mut b| append(&mut b));
+    let owned = slot.free();
+    let ok = first == 2 && second == 4 && through_address == 6 && &owned.len() == 6;
+    owned.dispose();
+    if ok && check_copy() { 0 } else { 1 }
+}
+
+struct Node { value: i32, next: Slot[Node] }
+
+fn check_copy() -> bool {
+    let a = Slot::new(Node.{ value: 1, next: Slot::none() });
+    let b = Slot::new(Node.{ value: 2, next: a });
+    let mut node = b.read();
+    node.value = 5;
+    b.write(node);
+    let ok = b.read().value == 5 && !b.read().next.is_none() && a.read().next.is_none();
+    a.free();
+    b.free();
+    ok
+}

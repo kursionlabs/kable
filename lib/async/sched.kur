@@ -1,0 +1,381 @@
+//! The task layer: tasks on their own stacks, cancellation, shields, deadlines and wait
+//! queues. It knows no event source: whatever must wait for the backend (turning the
+//! reactor, timers) is done by the caller, which loops around the primitives here.
+//!
+//! A task is straight-line code on its own stack. Waiting on a plan parks the stack and
+//! returns to the loop, so one thread interleaves many tasks. All state lives in `Slot`s
+//! and is read and written in short steps; nothing is held across a switch of stacks,
+//! because the code that runs on the other side may call back into any of these.
+use package::scope;
+use package::scope::Scope;
+use slot::Slot;
+use std::option::Option;
+use std::ptr::{is_null, null};
+
+extern "C" fn kable_ctx_new(entry: unsafe fn(*u8) -> (), argument: *u8) -> *u8;
+extern "C" fn kable_ctx_resume(context: *u8) -> ();
+extern "C" fn kable_ctx_park(context: *u8) -> ();
+extern "C" fn kable_ctx_free(context: *u8) -> ();
+
+struct Task {
+    context: *u8,
+    runner: Slot[Tasks],
+    entry: unsafe fn(*u8, *u8) -> (),
+    argument: *u8,
+    finished: bool,
+    cancelled: bool,
+    detached: bool,
+    scope: Option[Scope],
+    waiting_on: Slot[Task],
+    shield: i32,
+    deadline: u64,
+    joiner: Slot[Task],
+    next: Slot[Task],
+    all_next: Slot[Task],
+    all_prev: Slot[Task],
+    swept: bool,
+    /// `done` ran while the task itself was running.
+    woken_inline: bool,
+}
+
+struct Tasks {
+    current: Slot[Task],
+    all: Slot[Task],
+    deadline: u64,
+    ready_head: Slot[Task],
+    ready_tail: Slot[Task],
+    live: u64,
+}
+
+struct WaitQueue { head: Slot[Task], tail: Slot[Task] }
+
+fn enqueue_task(task: Slot[Task]) {
+    let mut t = task.read();
+    t.next = Slot::none();
+    task.write(t);
+    let runner = t.runner;
+    let mut r = runner.read();
+    if r.ready_tail.is_none() {
+        r.ready_head = task;
+    } else {
+        let tail = r.ready_tail;
+        let mut tt = tail.read();
+        tt.next = task;
+        tail.write(tt);
+    }
+    r.ready_tail = task;
+    runner.write(r);
+}
+
+fn park_task(task: Slot[Task]) { unsafe kable_ctx_park(task.read().context); }
+
+fn resume_task(task: Slot[Task]) {
+    let before = task.read();
+    let runner = before.runner;
+    let mut r = runner.read();
+    let outer = r.current;
+    r.current = task;
+    runner.write(r);
+    unsafe kable_ctx_resume(before.context);
+    let mut r = runner.read();
+    r.current = outer;
+    let t = task.read();
+    if t.finished {
+        unsafe kable_ctx_free(t.context);
+        r.live = r.live - 1;
+        if t.all_prev.is_none() {
+            r.all = t.all_next;
+        } else {
+            let prior = t.all_prev;
+            let mut p = prior.read();
+            p.all_next = t.all_next;
+            prior.write(p);
+        }
+        if !t.all_next.is_none() {
+            let following = t.all_next;
+            let mut n = following.read();
+            n.all_prev = t.all_prev;
+            following.write(n);
+        }
+        runner.write(r);
+        if !t.joiner.is_none() { enqueue_task(t.joiner); }
+        if t.detached { task.free(); }
+    } else {
+        runner.write(r);
+    }
+}
+
+/// Starts tasks spawned while another was running, once it parks or ends.
+fn start_ready(runner: Slot[Tasks]) {
+    let mut r = runner.read();
+    if !r.current.is_none() || r.ready_head.is_none() { return; }
+    let task = r.ready_head;
+    r.ready_head = task.read().next;
+    if r.ready_head.is_none() { r.ready_tail = Slot::none(); }
+    runner.write(r);
+    resume_task(task);
+    start_ready(runner)
+}
+
+/// The scope calls this once it has joined, with the task that waited for it.
+unsafe fn wake_task(context: *u8) {
+    let task = unsafe Slot[Task]::at(context);
+    let runner = task.read().runner;
+    // A scope can join while its own task is still running, when the task cancels it before
+    // parking. There is nothing to resume: the task just must not park.
+    if runner.read().current.same(task) {
+        let mut t = task.read();
+        t.woken_inline = true;
+        task.write(t);
+        return;
+    }
+    resume_task(task);
+    start_ready(runner);
+}
+
+unsafe fn task_main(raw: *u8) {
+    let task = unsafe Slot[Task]::at(raw);
+    let t = task.read();
+    let entry = t.entry;
+    unsafe entry(t.runner.address(), t.argument);
+    let mut t = task.read();
+    t.finished = true;
+    task.write(t);
+}
+
+fn bound_of(runner: Slot[Tasks]) -> (Slot[Task], u64) {
+    let r = runner.read();
+    if r.current.is_none() { (Slot::none(), r.deadline) } else { (r.current, r.current.read().deadline) }
+}
+
+fn set_bound(runner: Slot[Tasks], value: u64) {
+    let r = runner.read();
+    if r.current.is_none() {
+        let mut r = r;
+        r.deadline = value;
+        runner.write(r);
+    } else {
+        let task = r.current;
+        let mut t = task.read();
+        t.deadline = value;
+        task.write(t);
+    }
+}
+
+unsafe fn ignore_done(context: *u8) {}
+
+/// Starts a scope for the running task and parks it, or starts it for code outside
+/// any task. Returns 1 when the caller is outside any task and must now drive the
+/// backend until the scope joins; otherwise the scope has finished.
+fn runner_run(runner: Slot[Tasks], scope: Scope, root: usize, end_ms: u64, timed: u8,
+    native: *u8,
+    timer_start: unsafe fn(*u8, u64, unsafe fn(*u8) -> (), unsafe fn(*u8, i32) -> (), *u8, *(*u8)) -> i32,
+    timer_cancel: unsafe fn(*u8) -> (), now: u64) -> i32 {
+    let (current, own) = bound_of(runner);
+    let mut end_ms = end_ms;
+    let mut timed = timed;
+    // A bound is stored as its time plus one, so that zero can mean "none".
+    if own != 0u64 && (timed == 0u8 || own - 1u64 < end_ms) { end_ms = own - 1u64; timed = 1u8; }
+    if !current.is_none() {
+        let started = scope::start(scope, root, native, timer_start, timer_cancel, now,
+            end_ms, timed, wake_task, current.address());
+        if started != 0 {
+            let mut t = current.read();
+            t.scope = Option::Some.(scope);
+            // A cancelled task cancels whatever it starts next.
+            t.woken_inline = false;
+            current.write(t);
+            if t.cancelled && t.shield == 0 { scope::cancel(scope); }
+            let mut t = current.read();
+            if !t.woken_inline { park_task(current); }
+            let mut t = current.read();
+            t.woken_inline = false;
+            t.scope = Option::None;
+            current.write(t);
+        }
+        return 0;
+    }
+    scope::start(scope, root, native, timer_start, timer_cancel, now, end_ms, timed,
+        ignore_done, null())
+}
+
+fn runner_new() -> Slot[Tasks] {
+    Slot::new(Tasks.{ current: Slot::none(), all: Slot::none(), deadline: 0u64,
+        ready_head: Slot::none(), ready_tail: Slot::none(), live: 0u64 })
+}
+
+fn runner_free(runner: Slot[Tasks]) { runner.free(); }
+
+/// Starts tasks that are ready and not started.
+fn runner_start_ready(runner: Slot[Tasks]) { start_ready(runner); }
+
+fn runner_ready_pending(runner: Slot[Tasks]) -> bool { !runner.read().ready_head.is_none() }
+
+/// Runs entry(runner, argument) as a task. It starts when the spawner parks or ends,
+/// or when wait is called, so spawning never reenters the caller.
+fn runner_spawn(runner: Slot[Tasks], entry: unsafe fn(*u8, *u8) -> (), argument: *u8,
+    detached: bool) -> Slot[Task] {
+    let task = Slot::new(Task.{ context: null(), runner, entry, argument, finished: false,
+        cancelled: false, detached, scope: Option::None, waiting_on: Slot::none(), shield: 0,
+        deadline: 0u64, joiner: Slot::none(), next: Slot::none(), all_next: Slot::none(),
+        all_prev: Slot::none(), swept: false, woken_inline: false });
+    let mut t = task.read();
+    t.context = unsafe kable_ctx_new(task_main, task.address());
+    let mut r = runner.read();
+    t.all_next = r.all;
+    task.write(t);
+    if !r.all.is_none() {
+        let first = r.all;
+        let mut f = first.read();
+        f.all_prev = task;
+        first.write(f);
+    }
+    r.all = task;
+    r.live = r.live + 1u64;
+    runner.write(r);
+    enqueue_task(task);
+    task
+}
+
+/// Asks a task to stop. Whatever plan it is parked on is cancelled, and every
+/// plan it starts afterwards is cancelled at once. It still runs to its end.
+fn task_cancel(task: Slot[Task]) {
+    let mut t = task.read();
+    if t.finished { return; }
+    t.cancelled = true;
+    task.write(t);
+    // A shielded task is marked cancelled but keeps its plans running.
+    if t.shield != 0 { return; }
+    // Cancelling a scope can run the task to its end, and a detached task frees itself
+    // there, so nothing may touch the task afterwards. A task is parked in a scope or in
+    // a join, never both.
+    match t.scope {
+        Some(scope) => scope::cancel(scope),
+        None => {
+            // A task parked in collect asks the task it waits for to stop too.
+            if !t.waiting_on.is_none() { task_cancel(t.waiting_on); }
+        },
+    }
+}
+
+/// Waits for a task to end. From another task this parks and returns false. From outside
+/// it returns true while the task still runs, and the caller drives the backend and asks again.
+fn task_join(task: Slot[Task]) -> bool {
+    let t = task.read();
+    if t.finished { return false; }
+    let runner = t.runner;
+    let current = runner.read().current;
+    if !current.is_none() {
+        let mut t = t;
+        t.joiner = current;
+        task.write(t);
+        let mut me = current.read();
+        me.waiting_on = task;
+        current.write(me);
+        if me.cancelled && me.shield == 0 { task_cancel(task); }
+        park_task(current);
+        let mut me = current.read();
+        me.waiting_on = Slot::none();
+        current.write(me);
+        return false;
+    }
+    true
+}
+
+fn task_finished(task: Slot[Task]) -> bool { task.read().finished }
+
+fn task_release(task: Slot[Task]) { task.free(); }
+
+/// Bounds every plan the current task, or the code outside any task, starts
+/// from now on, until the absolute time end_ms. Returns the previous bound, opaque, for
+/// `runner_restore_deadline`. A bound can only tighten inside another one.
+fn runner_deadline(runner: Slot[Tasks], end: u64) -> u64 {
+    let (current, previous) = bound_of(runner);
+    if previous == 0u64 || end + 1u64 < previous { set_bound(runner, end + 1u64); }
+    previous
+}
+
+fn runner_restore_deadline(runner: Slot[Tasks], previous: u64) { set_bound(runner, previous); }
+
+/// Whether the calling task has been asked to stop.
+fn runner_cancelled(runner: Slot[Tasks]) -> bool {
+    let current = runner.read().current;
+    !current.is_none() && current.read().cancelled
+}
+
+/// How many spawned tasks have not ended.
+fn runner_tasks(runner: Slot[Tasks]) -> u64 { runner.read().live }
+
+/// Cancels every live task but the caller. A cancelled task can end, and free
+/// itself, while it is being cancelled, so each pass restarts from the list head.
+fn runner_cancel_all(runner: Slot[Tasks]) {
+    let r = runner.read();
+    let mut next = r.all;
+    while !next.is_none() && skipped(next, r.current) { next = next.read().all_next; }
+    if next.is_none() { return; }
+    let mut t = next.read();
+    t.swept = true;
+    next.write(t);
+    task_cancel(next);
+    runner_cancel_all(runner)
+}
+
+fn skipped(task: Slot[Task], current: Slot[Task]) -> bool {
+    let t = task.read();
+    t.swept || task.same(current) || t.finished
+}
+
+// Wait queues.
+
+fn waitq_new() -> Slot[WaitQueue] { Slot::new(WaitQueue.{ head: Slot::none(), tail: Slot::none() }) }
+
+fn waitq_free(queue: Slot[WaitQueue]) { queue.free(); }
+
+/// Parks the calling task until a wake and returns true: the waker made it ready on
+/// purpose, so what it waited for was handed to it. Outside any task there is
+/// nothing to park, so this returns false and the caller lets the backend make one step
+/// of progress and looks again.
+fn waitq_park(runner: Slot[Tasks], queue: Slot[WaitQueue]) -> bool {
+    let task = runner.read().current;
+    if task.is_none() { return false; }
+    let mut t = task.read();
+    t.next = Slot::none();
+    task.write(t);
+    let mut q = queue.read();
+    if q.tail.is_none() {
+        q.head = task;
+    } else {
+        let tail = q.tail;
+        let mut tt = tail.read();
+        tt.next = task;
+        tail.write(tt);
+    }
+    q.tail = task;
+    queue.write(q);
+    park_task(task);
+    true
+}
+
+/// Makes the longest waiter ready and returns true, or returns false if none waits.
+/// The waiter runs once the waker parks or ends.
+fn waitq_wake(queue: Slot[WaitQueue]) -> bool {
+    let mut q = queue.read();
+    let task = q.head;
+    if task.is_none() { return false; }
+    q.head = task.read().next;
+    if q.head.is_none() { q.tail = Slot::none(); }
+    queue.write(q);
+    enqueue_task(task);
+    true
+}
+
+/// Plans the calling task starts while shielded run to their end even if the task
+/// is cancelled. The task stays cancelled, so its plans start cancelled afterwards.
+/// Calls nest. Outside any task there is nothing to shield.
+fn runner_shield(runner: Slot[Tasks], delta: i32) {
+    let current = runner.read().current;
+    if current.is_none() { return; }
+    let mut t = current.read();
+    t.shield = t.shield + delta;
+    current.write(t);
+}

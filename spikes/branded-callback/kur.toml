@@ -1,0 +1,8 @@
+[package]
+name="mx"
+source_root="."
+kind="executable"
+entry="main"
+
+[dependencies.std]
+path="../../../kursal/lib/std"

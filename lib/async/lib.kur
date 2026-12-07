@@ -1,6 +1,8 @@
 //! Structured waits, joins, and bounded operations on any backend that implements `Reactor`.
 use reactor::Backend;
-use package::{event, lock, operation};
+use package::{event, lock, operation, sched, scope};
+use package::sched::{Tasks, Task, WaitQueue};
+use slot::Slot;
 use package::operation::OperationPlan!;
 use package::file_request::{
     FileRequest!, collect_chunk_count, collect_descriptor, collect_read, kable_file_chunk, kable_file_free, kable_file_new,
@@ -26,45 +28,6 @@ export event;
 export lock;
 export OperationPlan!;
 
-extern "C" fn kable_scope_new(policy: *u8, add_leaf: unsafe fn(*u8) -> usize,
-    add_pair: unsafe fn(*u8, u8, usize, usize) -> usize,
-    event: unsafe fn(*u8, u8, usize) -> usize) -> *u8;
-extern "C" fn kable_scope_add_timer(scope: *u8, ms: u64) -> usize;
-extern "C" fn kable_scope_add_pair(scope: *u8, kind: u8, first: usize, second: usize) -> usize;
-extern "C" fn kable_scope_add_operation(scope: *u8, context: *u8,
-    start: unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32,
-    stop: unsafe fn(*u8) -> u8) -> usize;
-extern "C" fn kable_scope_fail_allocation(scope: *u8) -> ();
-extern "C" fn kable_runner_new() -> *u8;
-extern "C" fn kable_runner_run(runner: *u8, scope: *u8, root: usize, end_ms: u64, timed: u8,
-    native: *u8,
-    timer_start: unsafe fn(*u8, u64, unsafe fn(*u8) -> (), unsafe fn(*u8, i32) -> (), *u8, *(*u8)) -> i32,
-    timer_cancel: unsafe fn(*u8) -> (), now: u64) -> i32;
-extern "C" fn kable_runner_start_ready(runner: *u8) -> ();
-extern "C" fn kable_runner_ready_pending(runner: *u8) -> u8;
-extern "C" fn kable_runner_cancel_all(runner: *u8) -> ();
-extern "C" fn kable_task_finished(task: *u8) -> u8;
-extern "C" fn kable_scope_startable(scope: *u8) -> i32;
-extern "C" fn kable_scope_fail(scope: *u8, error: i32) -> ();
-extern "C" fn kable_scope_expired(scope: *u8) -> u8;
-extern "C" fn kable_scope_require_joined(scope: *u8) -> ();
-extern "C" fn kable_scope_joined(scope: *u8) -> u8;
-extern "C" fn kable_runner_free(loop: *u8) -> ();
-extern "C" fn kable_runner_spawn(runner: *u8, entry: unsafe fn(*u8, *u8) -> (), argument: *u8, detached: u8) -> *u8;
-extern "C" fn kable_runner_deadline(runner: *u8, end_ms: u64) -> u64;
-extern "C" fn kable_runner_restore_deadline(runner: *u8, previous: u64) -> ();
-extern "C" fn kable_task_cancel(task: *u8) -> ();
-extern "C" fn kable_task_join(task: *u8) -> i32;
-extern "C" fn kable_task_release(task: *u8) -> ();
-extern "C" fn kable_runner_shield(runner: *u8, delta: i32) -> ();
-extern "C" fn kable_waitq_new() -> *u8;
-extern "C" fn kable_waitq_free(queue: *u8) -> ();
-extern "C" fn kable_waitq_park(runner: *u8, queue: *u8) -> u8;
-extern "C" fn kable_waitq_wake(queue: *u8) -> u8;
-extern "C" fn kable_runner_cancelled(runner: *u8) -> u8;
-extern "C" fn kable_runner_tasks(runner: *u8) -> u64;
-extern "C" fn kable_scope_result(scope: *u8, id: usize) -> i32;
-extern "C" fn kable_scope_free(scope: *u8) -> ();
 extern "C" fn kable_file_close_descriptor(fd: i32) -> i32;
 extern "C" fn kable_file_error_kind(code: i32) -> u8;
 
@@ -352,7 +315,7 @@ instance Pull[FileChunks! ->
 
 // The scope is lent only while staging operations or reading their outcomes.
 // Owned payloads stay in Kursal throughout the native event loop.
-exposed(package) struct Scope! { raw: *u8 }
+exposed(package) struct Scope! { inner: scope::Scope }
 
 // A backend value is a handle copied out of its box for each call. The runner
 // and every task lane reach the same box through a pointer.
@@ -421,71 +384,9 @@ const SECOND: i32 = 3i32;
 const NOT_STARTED: i32 = 4;
 const INVALID_PLAN: i32 = 5;
 
-forall Env.
-unsafe fn register_node(raw: *u8, register: closure[Env](&mut _: ScopeState!) -> Option[usize]) -> usize {
-    let ptr = unsafe (raw as *ScopeState!);
-    let mut state = unsafe *ptr;
-    let id = register(&mut state);
-    unsafe *ptr = state;
-    id.unwrap_or(usize::MAX)
-}
-
-unsafe fn add_leaf(raw: *u8) -> usize {
-    unsafe register_node(raw, |&mut state| &mut state.add_leaf())
-}
-
-unsafe fn add_pair(raw: *u8, kind: u8, first: usize, second: usize) -> usize {
-    let kind = match kind {
-        0u8 => PairKind::Select,
-        1u8 => PairKind::Join,
-        _ => return usize::MAX,
-    };
-    unsafe register_node(raw, |&mut state| &mut state.add_pair(Pair.{ kind, first, second }))
-}
-
-fn resource_id(id: usize) -> Resource {
-    if id == usize::MAX { Resource::ParentTimer } else { Resource::Leaf.(id) }
-}
-
-// Messages sent by the libuv adapter. Only the portable state decides which
-// branch wins, what to cancel, and when all resources have retired.
-unsafe fn scope_event(raw: *u8, event: u8, id: usize) -> usize {
-    let ptr = unsafe (raw as *ScopeState!);
-    let mut state = unsafe *ptr;
-    if event == 8u8 {
-        state.destroy();
-        (unsafe HeapAllocator::adopt_raw(raw)).dispose();
-        return 0usize;
-    }
-    let result = match event {
-        0u8 => if &mut state.begin(registered(id)) { 1usize } else { 0usize },
-        1u8 => { &mut state.started(resource_id(id)); 0usize },
-        2u8 => { &mut state.retired(resource_id(id)); 0usize },
-        3u8 => if &mut state.pending() { 1usize } else { 0usize },
-        4u8 => if &mut state.complete(id) { 1usize } else { 0usize },
-        5u8 => { &mut state.cancel(); 0usize },
-        6u8 => (&mut state.take_cancel()).unwrap_or(usize::MAX),
-        7u8 => match &mut state.result(registered(id)) {
-            Some(result) => match result {
-                Cancelled => CANCELLED as usize,
-                Completed => COMPLETED as usize,
-                First => FIRST as usize,
-                Second => SECOND as usize,
-                Failed => usize::MAX,
-            },
-            None => usize::MAX,
-        },
-        9u8 => if &mut state.joined() { 1usize } else { 0usize },
-        _ => 0usize,
-    };
-    unsafe *ptr = state;
-    result
-}
-
 fn registered(id: usize) -> Option[usize] {
     if id == usize::MAX { Option::None } else { Option::Some.(id) }
 }
-
 // Round up so a positive timeout never becomes an immediate deadline.
 fn timer_millis(duration: Duration) -> u64 {
     let nanos = duration.as_nanos();
@@ -494,13 +395,7 @@ fn timer_millis(duration: Duration) -> u64 {
 }
 
 impl Scope! {
-    fn new() -> Scope! {
-        let policy = HeapAllocator::alloc(sizeof[ScopeState!]()).into_raw();
-        unsafe *(unsafe (policy as *ScopeState!)) = ScopeState!::new();
-        let raw = unsafe kable_scope_new(policy, add_leaf, add_pair, scope_event);
-        if is_null(raw) { unsafe scope_event(policy, 8u8, 0usize); }
-        Scope!.{ raw }
-    }
+    fn new() -> Scope! { Scope!.{ inner: scope::new() } }
 
     /// The context lives through collection. Start schedules an asynchronous
     /// completion on the supplied loop. Stop returns zero to retire now or
@@ -508,24 +403,31 @@ impl Scope! {
     unsafe fn add_operation(&mut self, context: *u8,
         start: unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32,
         stop: unsafe fn(*u8) -> u8) -> Option[usize] {
-        let mut { raw } = self;
-        let id = unsafe kable_scope_add_operation(raw, context, start, stop);
-        self = Scope!.{ raw };
-        registered(id)
+        let mut { inner } = self;
+        let id = scope::add_operation(inner, context, start, stop);
+        self = Scope!.{ inner };
+        id
+    }
+
+    /// Records an allocation failure during staging, before any work starts.
+    fn fail_allocation(&mut self) {
+        let mut { inner } = self;
+        scope::fail_allocation(inner);
+        self = Scope!.{ inner };
     }
 
     /// Runs the scope on the runner. Inside a task this parks it; outside any task
     /// it turns the backend until the scope has joined.
     forall R where Backend[R].
     unsafe fn run(&mut self, root: Option[usize], deadline: Option[Duration],
-        runner: *u8, reactor: *R) -> bool {
-        let mut { raw } = self;
-        self = Scope!.{ raw };
-        if unsafe kable_scope_startable(raw) == 0 { return false; }
+        runner: Slot[Tasks], reactor: *R) -> bool {
+        let mut { inner } = self;
+        self = Scope!.{ inner };
+        if !scope::startable(inner) { return false; }
         let error = unsafe alloca[i32]();
         let native = unsafe reactor_native(reactor, error);
         if is_null(native) {
-            unsafe kable_scope_fail(raw, unsafe *error);
+            scope::fail_with(inner, unsafe *error);
             return false;
         }
         let root = root.unwrap_or(usize::MAX);
@@ -535,33 +437,26 @@ impl Scope! {
         };
         unsafe reactor_refresh(reactor);
         let now = unsafe reactor_now(reactor);
-        let outside = unsafe kable_runner_run(runner, raw, root, end_ms, timed, native,
+        let outside = sched::runner_run(runner, inner, root, end_ms, timed, native,
             timer_start_for[R], timer_cancel_for[R], now);
         if outside != 0 {
-            unsafe turn_until_joined(raw, reactor);
-            unsafe kable_scope_require_joined(raw);
+            unsafe turn_until_joined(inner, reactor);
+            scope::require_joined(inner);
             unsafe reactor_require_idle(reactor);
         }
-        unsafe kable_scope_expired(raw) != 0u8
+        scope::expired(inner)
     }
 
     fn result(&mut self, id: Option[usize]) -> Resolution {
-        let mut { raw } = self;
-        let code = unsafe kable_scope_result(raw, id.unwrap_or(usize::MAX));
-        self = Scope!.{ raw };
-        if code == CANCELLED { return Resolution::Cancelled; }
-        if code == COMPLETED { return Resolution::Completed; }
-        if code == FIRST { return Resolution::First; }
-        if code == SECOND { return Resolution::Second; }
-        if code == NOT_STARTED { return Resolution::Failed.(Failure::NotStarted); }
-        if code == INVALID_PLAN { return Resolution::Failed.(Failure::InvalidPlan); }
-        if code < 0 { return Resolution::Failed.(Failure::Startup.(code)); }
-        Resolution::Failed.(Failure::InvalidResult)
+        let mut { inner } = self;
+        let resolution = scope::result(inner, id);
+        self = Scope!.{ inner };
+        resolution
     }
 
     fn close(self) {
-        let mut { raw } = self;
-        unsafe kable_scope_free(raw);
+        let { inner } = self;
+        scope::free(inner);
     }
 }
 
@@ -664,29 +559,25 @@ instance Plan[WriteChunk!, Scope! -> (OutputFile!, Buffer!, usize, Completion[()
 
 instance DrivePlan[Scope!] {
     fn timer(&mut scope: Scope!, duration: Duration) -> Option[usize] {
-        let mut { raw } = scope;
-        let id = unsafe kable_scope_add_timer(raw, timer_millis(duration));
-        scope = Scope!.{ raw };
-        registered(id)
+        let mut { inner } = scope;
+        let id = scope::add_timer(inner, timer_millis(duration));
+        scope = Scope!.{ inner };
+        id
     }
 
     fn pair(&mut scope: Scope!, pair: Pair) -> Option[usize] {
         let mut { kind, first, second } = pair;
-        let tag = match kind {
-            Select => 0u8,
-            Join => 1u8,
-        };
-        let mut { raw } = scope;
-        let id = unsafe kable_scope_add_pair(raw, tag, first, second);
-        scope = Scope!.{ raw };
-        registered(id)
+        let mut { inner } = scope;
+        let id = scope::add_pair(inner, Pair.{ kind, first, second });
+        scope = Scope!.{ inner };
+        id
     }
 
     fn result(&mut scope: Scope!, id: Option[usize]) -> Resolution { &mut scope.result(id) }
 }
 
 forall Task, Output, R where Backend[R], Plan[Task, Scope! -> Output].
-unsafe fn drive_on_loop(task: Task, deadline: Option[Duration], runner: *u8, reactor: *R)
+unsafe fn drive_on_loop(task: Task, deadline: Option[Duration], runner: Slot[Tasks], reactor: *R)
     -> StageResult[Output] {
     let (output, deadline_expired) = prepare(task, Scope!::new()).drive(
         |&mut scope, root| unsafe &mut scope.run(root, deadline, runner, reactor), Scope!::close);
@@ -701,24 +592,24 @@ struct JobResult { value: Option[Output] }
 
 /// A spawned task. Collect it to take its result; cancel it to ask it to stop.
 forall Output.
-struct Job! { task: *u8, out: *u8 }
+struct Job! { task: Slot[Task], out: *u8 }
 
 /// Waits for a task to end. From another task this parks. From outside any task it
 /// turns the backend until the task ends, even if others still have timers.
 forall R where Backend[R].
-unsafe fn join_task(runner: *u8, reactor: *R, task: *u8) -> () {
-    if unsafe kable_task_join(task) == 0 { return; }
-    unsafe kable_runner_start_ready(runner);
+unsafe fn join_task(runner: Slot[Tasks], reactor: *R, task: Slot[Task]) -> () {
+    if !sched::task_join(task) { return; }
+    sched::runner_start_ready(runner);
     unsafe join_outside(runner, reactor, task)
 }
 
 forall R where Backend[R].
-unsafe fn join_outside(runner: *u8, reactor: *R, task: *u8) -> () {
-    if unsafe kable_task_finished(task) != 0u8 { return; }
+unsafe fn join_outside(runner: Slot[Tasks], reactor: *R, task: Slot[Task]) -> () {
+    if sched::task_finished(task) { return; }
     unsafe reactor_turn(reactor, Turn::Once);
-    unsafe kable_runner_start_ready(runner);
-    if unsafe kable_task_finished(task) == 0u8 && !unsafe reactor_alive(reactor)
-        && unsafe kable_runner_ready_pending(runner) == 0u8 {
+    sched::runner_start_ready(runner);
+    if !sched::task_finished(task) && !unsafe reactor_alive(reactor)
+        && !sched::runner_ready_pending(runner) {
         trap();
     }
     unsafe join_outside(runner, reactor, task)
@@ -731,7 +622,7 @@ impl Job![Output] {
     /// handling of `Cancelled`. It still has to be collected.
     fn cancel(&mut self) {
         let mut { task, out } = self;
-        unsafe kable_task_cancel(task);
+        sched::task_cancel(task);
         self = Job!.{ task, out };
     }
 
@@ -741,7 +632,7 @@ impl Job![Output] {
         let (raw, reactor) = &mut runner.parts();
         let mut { task, out } = self;
         unsafe join_task(raw, reactor, task);
-        unsafe kable_task_release(task);
+        sched::task_release(task);
         let result = unsafe *(unsafe (out as *JobResult[Output]));
         (unsafe HeapAllocator::adopt_raw(out)).dispose();
         let { value } = result;
@@ -755,7 +646,7 @@ forall R, Env, Output.
 unsafe fn task_entry(runner: *u8, raw: *u8) -> () {
     let { f, out, reactor } = unsafe *(unsafe (raw as *TaskPayload[R, Env, Output]));
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
-    let mut lane = Runner!.{ raw: runner, reactor };
+    let mut lane = Runner!.{ raw: unsafe Slot[Tasks]::at(runner), reactor };
     let value = f(&mut lane);
     let { raw, reactor } = lane;
     unsafe *(unsafe (out as *JobResult[Output])) = JobResult.{ value: Option::Some.(value) };
@@ -766,15 +657,15 @@ forall R, Env.
 unsafe fn detached_entry(runner: *u8, raw: *u8) -> () {
     let { f, out, reactor } = unsafe *(unsafe (raw as *TaskPayload[R, Env, ()]));
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
-    let mut lane = Runner!.{ raw: runner, reactor };
+    let mut lane = Runner!.{ raw: unsafe Slot[Tasks]::at(runner), reactor };
     f(&mut lane);
     let { raw, reactor } = lane;
 }
 
 /// Drives every spawned task to its end.
 forall R where Backend[R].
-unsafe fn wait_all(runner: *u8, reactor: *R) -> () {
-    unsafe kable_runner_start_ready(runner);
+unsafe fn wait_all(runner: Slot[Tasks], reactor: *R) -> () {
+    sched::runner_start_ready(runner);
     unsafe wait_loop(runner, reactor)
 }
 
@@ -782,28 +673,28 @@ unsafe fn wait_all(runner: *u8, reactor: *R) -> () {
 /// handle that is held for the outside world (an open event) cannot keep this waiting after
 /// the scope is done.
 forall R where Backend[R].
-unsafe fn turn_until_joined(scope: *u8, reactor: *R) -> () {
-    if unsafe kable_scope_joined(scope) != 0u8 { return; }
+unsafe fn turn_until_joined(scope: scope::Scope, reactor: *R) -> () {
+    if scope::joined(scope) { return; }
     unsafe reactor_turn(reactor, Turn::Once);
-    if unsafe kable_scope_joined(scope) == 0u8 && !unsafe reactor_alive(reactor) { trap(); }
+    if !scope::joined(scope) && !unsafe reactor_alive(reactor) { trap(); }
     unsafe turn_until_joined(scope, reactor)
 }
 
 forall R where Backend[R].
-unsafe fn wait_loop(runner: *u8, reactor: *R) -> () {
-    if unsafe kable_runner_tasks(runner) == 0u64 { return; }
+unsafe fn wait_loop(runner: Slot[Tasks], reactor: *R) -> () {
+    if sched::runner_tasks(runner) == 0u64 { return; }
     unsafe reactor_turn(reactor, Turn::Once);
-    unsafe kable_runner_start_ready(runner);
-    if unsafe kable_runner_tasks(runner) != 0u64 && !unsafe reactor_alive(reactor) { trap(); }
+    sched::runner_start_ready(runner);
+    if sched::runner_tasks(runner) != 0u64 && !unsafe reactor_alive(reactor) { trap(); }
     unsafe wait_loop(runner, reactor)
 }
 
 /// Runs until every task has ended. Tasks still running when the grace period
 /// is over are cancelled and given time to unwind.
 forall R where Backend[R].
-unsafe fn drain_all(runner: *u8, reactor: *R, grace_ms: u64) -> () {
-    if unsafe kable_runner_tasks(runner) == 0u64 { return; }
-    unsafe kable_runner_start_ready(runner);
+unsafe fn drain_all(runner: Slot[Tasks], reactor: *R, grace_ms: u64) -> () {
+    if sched::runner_tasks(runner) == 0u64 { return; }
+    sched::runner_start_ready(runner);
     let error = unsafe alloca[i32]();
     let native = unsafe reactor_native(reactor, error);
     if is_null(native) { trap(); }
@@ -821,30 +712,30 @@ unsafe fn drain_all(runner: *u8, reactor: *R, grace_ms: u64) -> () {
 }
 
 forall R where Backend[R].
-unsafe fn drain_loop(runner: *u8, reactor: *R, end: u64, swept: bool) -> () {
-    if unsafe kable_runner_tasks(runner) == 0u64 { return; }
+unsafe fn drain_loop(runner: Slot[Tasks], reactor: *R, end: u64, swept: bool) -> () {
+    if sched::runner_tasks(runner) == 0u64 { return; }
     if !swept && unsafe reactor_now(reactor) >= end {
-        unsafe kable_runner_cancel_all(runner);
-        unsafe kable_runner_start_ready(runner);
+        sched::runner_cancel_all(runner);
+        sched::runner_start_ready(runner);
         return unsafe drain_loop(runner, reactor, end, true);
     }
     unsafe reactor_turn(reactor, Turn::Once);
-    unsafe kable_runner_start_ready(runner);
+    sched::runner_start_ready(runner);
     // With nothing left to wake it, the sweep at the end of the grace period is what ends the tasks.
     let sweep_due = !swept && unsafe reactor_now(reactor) >= end;
-    if unsafe kable_runner_tasks(runner) != 0u64 && !unsafe reactor_alive(reactor) && !sweep_due { trap(); }
+    if sched::runner_tasks(runner) != 0u64 && !unsafe reactor_alive(reactor) && !sweep_due { trap(); }
     unsafe drain_loop(runner, reactor, end, swept)
 }
 
 /// The runner's handle on the task layer and its backend. Copies of it, one per
 /// task lane, share both.
 forall R.
-struct Runner! { raw: *u8, reactor: *R }
+struct Runner! { raw: Slot[Tasks], reactor: *R }
 
 forall R.
 impl Runner![R] {
     /// The task layer and the box holding the backend handle.
-    fn parts(&mut self) -> (*u8, *R) {
+    fn parts(&mut self) -> (Slot[Tasks], *R) {
         let mut { raw, reactor } = self;
         self = Runner!.{ raw, reactor };
         (raw, reactor)
@@ -875,7 +766,7 @@ impl Runner![R] {
         unsafe *(unsafe (payload as *TaskPayload[R, Env, Output])) = TaskPayload.{ f: body, out, reactor };
         let error = unsafe alloca[i32]();
         if is_null(unsafe reactor_native(reactor, error)) { trap(); }
-        let task = unsafe kable_runner_spawn(raw, task_entry[R, Env, Output], payload, 0u8);
+        let task = sched::runner_spawn(raw, task_entry[R, Env, Output], payload, false);
         Job!.{ task, out }
     }
 
@@ -887,7 +778,7 @@ impl Runner![R] {
         unsafe *(unsafe (payload as *TaskPayload[R, Env, ()])) = TaskPayload.{ f: body, out: null(), reactor };
         let error = unsafe alloca[i32]();
         if is_null(unsafe reactor_native(reactor, error)) { trap(); }
-        let task = unsafe kable_runner_spawn(raw, detached_entry[R, Env], payload, 1u8);
+        let task = sched::runner_spawn(raw, detached_entry[R, Env], payload, true);
     }
 
     /// Bounds all the plans `body` starts, across any number of waits, by one
@@ -897,9 +788,9 @@ impl Runner![R] {
     fn within(&mut self, duration: Duration, body: closure[Env](&mut _: Runner![R]) -> Output) -> Output {
         let (raw, reactor) = &mut self.parts();
         let end = unsafe reactor_now(reactor) + duration.as_millis();
-        let previous = unsafe kable_runner_deadline(raw, end);
+        let previous = sched::runner_deadline(raw, end);
         let output = body(&mut self);
-        unsafe kable_runner_restore_deadline(raw, previous);
+        sched::runner_restore_deadline(raw, previous);
         output
     }
 
@@ -918,13 +809,13 @@ impl Runner![R] {
     /// and returns true. Outside any task nothing parks: the loop takes one step
     /// and this returns false, so the caller must look again.
     /// Caller: `queue` is live and from `kable_waitq_new`.
-    unsafe fn park_on(&mut self, queue: *u8) -> bool {
+    unsafe fn park_on(&mut self, queue: Slot[WaitQueue]) -> bool {
         let (raw, reactor) = &mut self.parts();
-        if unsafe kable_waitq_park(raw, queue) != 0u8 { return true; }
-        unsafe kable_runner_start_ready(raw);
-        if !unsafe reactor_alive(reactor) && unsafe kable_runner_ready_pending(raw) == 0u8 { trap(); }
+        if sched::waitq_park(raw, queue) { return true; }
+        sched::runner_start_ready(raw);
+        if !unsafe reactor_alive(reactor) && !sched::runner_ready_pending(raw) { trap(); }
         unsafe reactor_turn(reactor, Turn::Once);
-        unsafe kable_runner_start_ready(raw);
+        sched::runner_start_ready(raw);
         false
     }
 
@@ -934,9 +825,9 @@ impl Runner![R] {
     forall Env, Output.
     fn shielded(&mut self, body: closure[Env](&mut _: Runner![R]) -> Output) -> Output {
         let (raw, reactor) = &mut self.parts();
-        unsafe kable_runner_shield(raw, 1);
+        sched::runner_shield(raw, 1);
         let output = body(&mut self);
-        unsafe kable_runner_shield(raw, -1);
+        sched::runner_shield(raw, -1);
         output
     }
 
@@ -944,7 +835,7 @@ impl Runner![R] {
     /// through its waits, so code that must not act on a cancelled result checks this.
     fn cancelled(&mut self) -> bool {
         let (raw, reactor) = &mut self.parts();
-        unsafe kable_runner_cancelled(raw) != 0u8
+        sched::runner_cancelled(raw)
     }
 
     /// Milliseconds on the backend's monotonic clock. Deadlines are measured on it.
@@ -956,7 +847,7 @@ impl Runner![R] {
     /// How many spawned tasks have not ended.
     fn tasks(&mut self) -> u64 {
         let (raw, reactor) = &mut self.parts();
-        unsafe kable_runner_tasks(raw)
+        sched::runner_tasks(raw)
     }
 
     /// Drives every spawned task to its end. Tasks still running once the grace
@@ -974,10 +865,10 @@ impl Runner![R] {
         let (raw, reactor) = &mut self.parts();
         let error = unsafe alloca[i32]();
         if is_null(unsafe reactor_native(reactor, error)) { return false; }
-        unsafe kable_runner_start_ready(raw);
+        sched::runner_start_ready(raw);
         unsafe reactor_turn(reactor, Turn::Poll);
-        unsafe kable_runner_start_ready(raw);
-        unsafe kable_runner_tasks(raw) != 0u64
+        sched::runner_start_ready(raw);
+        sched::runner_tasks(raw) != 0u64
     }
 
     /// Drives every spawned task to its end.
@@ -1015,7 +906,7 @@ forall R, Env, Output where Backend[R].
 fn with_runner(backend: R, body: closure[Env](&mut _: Runner![R]) -> Output) -> Output {
     let boxed = unsafe (HeapAllocator::alloc(sizeof[R]()).into_raw() as *R);
     unsafe *boxed = backend;
-    let mut runner = Runner!.{ raw: unsafe kable_runner_new(), reactor: boxed };
+    let mut runner = Runner!.{ raw: sched::runner_new(), reactor: boxed };
     let output = body(&mut runner);
     let { raw, reactor } = runner;
     // Tasks nobody collected are cancelled and unwound, so their stacks are not leaked.
@@ -1023,7 +914,7 @@ fn with_runner(backend: R, body: closure[Env](&mut _: Runner![R]) -> Output) -> 
     let handle = unsafe *reactor;
     // Closing runs callbacks that may still reach the runner, so it goes last.
     Reactor[R]::close(handle);
-    unsafe kable_runner_free(raw);
+    sched::runner_free(raw);
     (unsafe HeapAllocator::adopt_raw(unsafe (reactor as *u8))).dispose();
     output
 }

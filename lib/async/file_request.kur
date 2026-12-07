@@ -1,5 +1,5 @@
 //! Owns a native file worker request from registration through collection.
-use package::{Scope!, kable_scope_fail_allocation};
+use package::Scope!;
 use std::buffer::Buffer!;
 use std::heap::HeapAllocator;
 use std::mem::alloca;
@@ -33,9 +33,7 @@ impl FileRequest! {
             return Option::None;
         }
         if is_null(raw) {
-            let mut { raw: scope_raw } = scope;
-            unsafe kable_scope_fail_allocation(scope_raw);
-            scope = Scope!.{ raw: scope_raw };
+            &mut scope.fail_allocation();
             self = FileRequest!::empty();
             return Option::None;
         }

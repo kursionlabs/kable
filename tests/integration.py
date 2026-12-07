@@ -1511,20 +1511,7 @@ def check_http_parser(directory):
     print("Kable HTTP parser memory checks passed")
 
 
-def check_native_registration(directory):
-    binary = directory / "native-registration"
-    subprocess.run([
-        "cc", str(ROOT / "tests/native_registration.c"),
-        str(ROOT / "lib/uv/native/uv.c"), "-Wl,--wrap=realloc",
-        "-luv", "-o", str(binary),
-    ], check=True)
-    subprocess.run([str(binary)], check=True, timeout=5)
-    print("Kable native registration fault checks passed")
-
-
 def check_timer_engines(directory):
-    check_native_registration(directory)
-
     def check(binary):
         result = subprocess.run([str(binary)], capture_output=True, timeout=5)
         assert result.returncode == 0, (binary, result.returncode, result.stdout, result.stderr)
@@ -1533,6 +1520,7 @@ def check_timer_engines(directory):
     check(build("tests/task-collection", directory / "task-collection"))
     check(build_virtual("tests/task-collection", directory))
     check(build("tests/virtual-clock", directory / "virtual-clock"))
+    check(build("tests/slot", directory / "slot"))
     check_virtual_file_rejected(directory)
     print("Kable task driver contract checks passed")
 
