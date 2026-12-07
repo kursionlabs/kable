@@ -10,7 +10,7 @@ instance Plan[Nap! -> ()] {
     fn stage(&mut task: Nap!, &mut rt: Runner!) { &mut task.inner.stage(&mut rt); }
     fn watch(&mut task: Nap!, &mut rt: Runner!, who: usize) { &mut task.inner.watch(&mut rt, who); }
     fn ready(&mut task: Nap!, &mut rt: Runner!) -> bool { &mut task.inner.ready(&mut rt) }
-    fn cancel(&mut task: Nap!, &mut rt: Runner!) { Plan[Sleep! -> i32]::cancel(&mut task.inner, &mut rt); }
+    fn cancel(&mut task: Nap!, &mut rt: Runner!) { &mut task.inner.cancel(&mut rt); }
     fn collect(task: Nap!, &mut rt: Runner!) -> () { let status = task.inner.collect(&mut rt); }
 }
 
@@ -120,7 +120,7 @@ fn checks(&mut rt: Runner!) -> u32 {
         run(&mut r, sleep(10u64));
         if &mut r.cancelled() { 0i32 } else { 1i32 }
     });
-    Plan[JobDone! -> i32]::cancel(&mut name, &mut rt);
+    &mut name.cancel(&mut rt);
     let alive = &mut scope.collect(&mut rt, next);
     if alive != 1i32 { failed = failed + 1u32; }
     let status = run(&mut rt, name);

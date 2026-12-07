@@ -44,7 +44,7 @@ instance Plan[Open! -> (Result[File!, i32], Buffer!)] {
     }
     fn watch(&mut task: Open!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Open!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Open!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Open!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Open!, &mut rt: Runner!) -> (Result[File!, i32], Buffer!) {
         let { call, path } = task;
         let (status, word) = call.collect(&mut rt);
@@ -68,7 +68,7 @@ instance Plan[Size! -> Result[u64, i32]] {
     }
     fn watch(&mut task: Size!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Size!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Size!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Size!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Size!, &mut rt: Runner!) -> Result[u64, i32] {
         let { call } = task;
         let (status, word) = call.collect(&mut rt);
@@ -100,7 +100,7 @@ instance Plan[ReadAt! -> (i32, Buffer!)] {
     }
     fn watch(&mut task: ReadAt!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: ReadAt!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: ReadAt!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
+    fn cancel(&mut task: ReadAt!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: ReadAt!, &mut rt: Runner!) -> (i32, Buffer!) {
         let { call, buffer } = task;
         let (status, word) = call.collect(&mut rt);
@@ -129,7 +129,7 @@ instance Plan[WriteAt! -> (i32, Buffer!)] {
     }
     fn watch(&mut task: WriteAt!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: WriteAt!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: WriteAt!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
+    fn cancel(&mut task: WriteAt!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: WriteAt!, &mut rt: Runner!) -> (i32, Buffer!) {
         let { call, buffer } = task;
         let (status, word) = call.collect(&mut rt);
@@ -155,7 +155,7 @@ instance Plan[Close! -> i32] {
     }
     fn watch(&mut task: Close!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Close!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Close!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Close!, &mut rt: Runner!) -> i32 {
         let { call } = task;
         let (status, word) = call.collect(&mut rt);

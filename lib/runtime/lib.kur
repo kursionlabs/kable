@@ -826,7 +826,7 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
         let late = match ctl.deadline { Some(d) => now >= d, None => false };
         let expired = fired || late;
         if !cut && ((ctl.shield == 0u32 && ctl.cancelled) || expired) {
-            Plan[P -> Out]::cancel(&mut plan, &mut rt);
+            &mut plan.cancel(&mut rt);
             cut = true;
         } else {
             if !cut {
@@ -1030,8 +1030,8 @@ instance Plan[Select![A, B] -> (X, Y, u8)] {
     }
     fn cancel(&mut task: Select![A, B], &mut rt: Runner!) {
         let mut { first, second } = task;
-        Plan[A -> X]::cancel(&mut first, &mut rt);
-        Plan[B -> Y]::cancel(&mut second, &mut rt);
+        &mut first.cancel(&mut rt);
+        &mut second.cancel(&mut rt);
         task = Select!.{ first, second };
     }
     fn collect(task: Select![A, B], &mut rt: Runner!) -> (X, Y, u8) {
@@ -1039,7 +1039,7 @@ instance Plan[Select![A, B] -> (X, Y, u8)] {
         let mut first = first;
         let mut second = second;
         let winner = if &mut first.ready(&mut rt) { 1u8 } else { 2u8 };
-        if winner == 1u8 { Plan[B -> Y]::cancel(&mut second, &mut rt); } else { Plan[A -> X]::cancel(&mut first, &mut rt); }
+        if winner == 1u8 { &mut second.cancel(&mut rt); } else { &mut first.cancel(&mut rt); }
         (first.collect(&mut rt), second.collect(&mut rt), winner)
     }
 }
@@ -1194,7 +1194,7 @@ unsafe fn plan_step(raw: *u8, &mut rt: Runner!) -> bool {
     // A spawned plan that is asked to stop (and is not shielded) is cancelled once.
     let ctl = &mut rt.ctl();
     if !cut && ctl.cancelled && ctl.shield == 0u32 {
-        Plan[P -> Out]::cancel(&mut plan, &mut rt);
+        &mut plan.cancel(&mut rt);
         cut = true;
     }
     if &mut plan.ready(&mut rt) {

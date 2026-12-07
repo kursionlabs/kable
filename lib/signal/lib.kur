@@ -17,7 +17,7 @@ instance Plan[Termination! -> i32] {
     }
     fn watch(&mut task: Termination!, &mut rt: Runner!, who: usize) { &mut task.call.watch(&mut rt, who) }
     fn ready(&mut task: Termination!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Termination!, &mut rt: Runner!) { Plan[Call! -> (i32, usize)]::cancel(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Termination!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
     fn collect(task: Termination!, &mut rt: Runner!) -> i32 {
         let { call } = task;
         let (status, word) = call.collect(&mut rt);
