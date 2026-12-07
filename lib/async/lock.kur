@@ -9,6 +9,9 @@
 //! just a name.
 use reactor::Backend;
 use package::Runner!;
+use package::sched;
+use package::sched::WaitQueue;
+use slot::Slot;
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -17,9 +20,6 @@ use std::cap::Exclusive!;
 use std::mem::Ref;
 use std::owned::{Allocation!, Owned!};
 
-extern "C" fn kable_waitq_new() -> *u8;
-extern "C" fn kable_waitq_free(queue: *u8) -> ();
-extern "C" fn kable_waitq_wake(queue: *u8) -> u8;
 
 /// The token while nobody holds the lock. `reserved` means `unlock` has already
 /// promised it to the longest waiter, so a newcomer must queue behind it.
@@ -29,7 +29,7 @@ struct Cell! { token: Option[Exclusive!['k]], reserved: bool }
 /// Where the token waits, and the tasks waiting for it. Copyable raw handles:
 /// only `lock` and `unlock` touch them, each in one step that no other task can interrupt.
 forall 'k.
-struct Gate { cell: *Cell!['k], queue: *u8 }
+struct Gate { cell: *Cell!['k], queue: Slot[WaitQueue] }
 
 /// The owner of shared state. It can end only once every task is done with it.
 forall S, 'k.
@@ -49,7 +49,7 @@ impl State![S] {
         let cell = HeapAllocator::alloc(sizeof[Cell!['k]]()).into_raw();
         let cell = unsafe (cell as *Cell!['k]);
         unsafe *cell = Cell!.{ token: Option::Some.(token), reserved: false };
-        let gate = Gate.{ cell, queue: unsafe kable_waitq_new() };
+        let gate = Gate.{ cell, queue: sched::waitq_new() };
         pack 'k. (State!.{ allocation, gate }, Shared.{ value, gate })
     }
 }
@@ -64,7 +64,7 @@ impl State![S, 'k] {
             Some(token) => token,
             None => trap(),
         };
-        unsafe kable_waitq_free(gate.queue);
+        sched::waitq_free(gate.queue);
         (unsafe HeapAllocator::adopt_raw(unsafe (gate.cell as *u8))).dispose();
         allocation.close(token).into_value()
     }
@@ -122,7 +122,7 @@ impl Shared[S, 'k] {
     /// Returns the capability, handing it to the longest waiter if there is one.
     fn unlock(self, token: Exclusive!['k]) {
         let { value, gate } = self;
-        let handed = unsafe kable_waitq_wake(gate.queue) != 0;
+        let handed = sched::waitq_wake(gate.queue);
         unsafe *gate.cell = Cell!.{ token: Option::Some.(token), reserved: handed };
     }
 
