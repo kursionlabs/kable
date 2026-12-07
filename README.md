@@ -46,12 +46,13 @@ number is an option; see [Configuring the server](#configuring-the-server).
 
 Kable is a few small libraries, each usable on its own.
 
-- `async` owns the event loop. `with_runner` gives a handler a `Runner!`.
+- `async` is the runtime. `with_runner(Uv::new(), ...)` gives a handler a `Runner![Uv]`, a runner on
+  the libuv backend (see [Layers and backends](#layers-and-backends)).
   `runner.spawn(task)` starts a task and returns a linear `Job!` that must be
   collected (`job.collect(&mut runner)`) or cancelled (`job.cancel()`).
   `runner.within(budget, ...)` bounds everything a task waits for, and
   `runner.shielded(...)` lets a response finish during shutdown.
-- `socket` has `Listener!` and `Socket!`. `listener.accept()`,
+- `socket` is the libuv implementation of `Net`: `Listener!` and `Socket!`. `listener.accept()`,
   `socket.next_within(duration)`, `socket.send_within(bytes, duration)` and
   `socket.linger()` are plans, and `runner.run(plan)` waits for one.
 - `async::lock` shares state between tasks. `State!::open(value)` returns the
@@ -67,11 +68,11 @@ Kable is a few small libraries, each usable on its own.
   `Allow`, serves HEAD from GET, and passes every handler one copyable context.
 
 ```kursal
-fn hello(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+fn hello(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
     Response!::text(200, "Hello from Kable!\n")
 }
 
-fn delay(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+fn delay(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
     &mut runner.run(sleep(Duration::from_secs(1)));
     Response!::text(200, "done\n")
 }
@@ -79,6 +80,45 @@ fn delay(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response!
 let router = Router!::new().get("/", hello).get("/delay", delay).post("/echo", echo);
 serve_routes(&mut runner, listener, (), router);
 ```
+
+## Layers and backends
+
+Kable is a continuation framework first and an I/O library second. Anything that
+resumes a suspended computation when an event arrives, whether a socket, a timer or
+a GUI toolkit's callback, goes through the same layers, and only the lowest one knows
+which event source it is.
+
+| Layer | Package | What it is |
+| --- | --- | --- |
+| Suspension | `thunk`, `task` | Resumable computations and plans. No loop, no I/O. |
+| Backend contract | `reactor` | The `Reactor` trait: native handle, `turn`, clock, timers, `post`, `hold`. |
+| Runtime | `async` | `Runner![R]`: tasks, cancellation, shields, budgets, locks, events. Written once against `Reactor`. |
+| Capabilities | `net`, `async` | `Net` and `Signals` traits. File I/O is still libuv-only (`Fs` is planned). |
+| Backends | `uv`, `sim` | libuv, and a simulator with virtual time and in-memory sockets. |
+| Applications | `httpd`, `http`, `json` | Written against `Reactor`, `Net` and `Signals`, never a backend. |
+
+A backend is a type. `Uv` and `Sim` each have an instance of `Reactor`, and
+`Runner![R]` takes the backend as a type parameter, so dispatch is static and
+nothing is swapped at link time. `Net[R -> So, L]` names the socket and listener
+types a backend provides; callers never write them, because they follow from `R`.
+`httpd`'s connection loop is generic over all of it, so the same server runs on
+libuv and in the simulator. The C task layer (`sched.c`, `scope.c`) knows no backend.
+
+**Hosted loops.** Kable does not have to own the loop. A host such as a GUI toolkit
+calls `runner.step()` from its idle handler: it starts ready tasks, delivers pending
+events without blocking, and returns whether tasks remain. Foreign code wakes tasks
+with an event: `open_event(&mut runner)` returns a `Trigger!` and a `Waiter!`. A task
+waits with `runner.run(waiter.wait())`, and `trigger.fire()` is safe from any thread
+because it only posts to the backend.
+
+**Testing without a network.** `Sim` runs the real server with no sockets. Waits cost
+nothing because time jumps to the next timer, so runs are instant and deterministic.
+`tests/runtime-conformance` runs the same scenarios on every backend: cancellation,
+nesting, budgets, a 300-task chain, a host-driven loop, a worker thread raising an event,
+and HTTP keep-alive and timeouts in virtual time.
+
+Writing a backend means implementing `Reactor`, plus `Net` and `Signals` if it has
+sockets. `lib/sim` is the smallest complete example.
 
 ## Connection lifetimes
 
@@ -188,7 +228,7 @@ steps it takes:
 
 ```kursal
 forall 'k.
-fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+fn create(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request![Socket!]) -> Response! {
     match &mut request.json(&mut runner, decode_as[NewTodo!]) {
         Ok(todo) => {
             let id = todos.with(&mut runner, |&mut todos| insert(&mut todos, todo));
@@ -314,7 +354,7 @@ virtual clock builds and links without libuv. The integration suite builds
 the same timer program against both drivers and compares its outcomes.
 
 Import plans, combinators, and outcome types from `task`. For standalone
-execution, import `run` or `run_with_deadline`. Inside a task, wait for a
+execution, import `run` or `run_with_deadline` from `uv`. Inside a task, wait for a
 plan with `runner.run(plan)` and bound a group of waits with `runner.within(...)`.
 
 Timers and deadlines take `std::time::Duration`.
