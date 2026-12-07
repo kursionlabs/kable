@@ -60,11 +60,11 @@ fn contend(&mut runner: Runner!, tally: Shared[Tally, 'k]) {
 
 fn main() -> i32 {
     with_runner(Uvio::new(), |&mut runner| -> i32 {
-        let exists 'k. (state, counter) = State!::open(0u32);
+        let exists 'k. (state, counter) = State!::open(&mut runner, 0u32);
         fan_out(&mut runner, counter, 50);
         let total = state.into_inner();
         f"count={total}\n".write(stdout()).dispose();
-        let exists 'f. (fair, tally) = State!::open(Tally.{ hog: 0, saw: 0 });
+        let exists 'f. (fair, tally) = State!::open(&mut runner, Tally.{ hog: 0, saw: 0 });
         contend(&mut runner, tally);
         let outcome = fair.into_inner();
         f"waited={outcome.saw} of {outcome.hog}\n".write(stdout()).dispose();

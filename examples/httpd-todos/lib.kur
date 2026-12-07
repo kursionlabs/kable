@@ -125,7 +125,7 @@ fn main() -> i32 {
             Err(code) => { f"todos: bind failed ({code})\n".write(stderr()).dispose(); return 1; },
         };
         f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose();
-        let exists 'k. (state, todos) = State!::open(Todos!.{ items: OwnedVec!::new[Todo!]() });
+        let exists 'k. (state, todos) = State!::open(&mut runner, Todos!.{ items: OwnedVec!::new[Todo!]() });
         let router = Router!::new()
             .get("/todos", list)
             .post("/todos", create)

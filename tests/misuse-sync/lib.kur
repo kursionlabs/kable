@@ -1,0 +1,18 @@
+//! A copy of `Shared` used after its state ended must trap, not read freed memory.
+use runtime::{with_runner, Runner!};
+use sim::Sim!;
+use sync::{Shared, State!};
+
+forall 'k.
+fn after(&mut rt: Runner!, state: State![u32, 'k], shared: Shared[u32, 'k]) -> u32 {
+    let n = state.into_inner();
+    // The state is gone, but its copyable reference still names the lock.
+    shared.with(&mut rt, |&mut v| v)
+}
+
+fn main() -> i32 {
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
+        let exists 'k. (state, shared) = State!::open(&mut rt, 7u32);
+        (after(&mut rt, state, shared) as i32)
+    })
+}

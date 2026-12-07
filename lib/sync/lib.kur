@@ -27,7 +27,7 @@ struct Node { id: OpId, next: *u8 }
 /// The token while nobody holds the lock. `reserved` means `unlock` has already promised it to the
 /// longest waiter, so a newcomer must queue behind it. `head` and `tail` are the line of waiters.
 forall 'k.
-struct Cell! { token: Option[Exclusive!['k]], reserved: bool, head: *u8, tail: *u8 }
+struct Cell! { token: Option[Exclusive!['k]], reserved: bool, head: *u8, tail: *u8, closed: bool }
 
 /// Where the token waits. A copyable raw handle: only `lock`, `unlock` and `acquire` touch it, each
 /// in one step that no other task can interrupt.
@@ -47,11 +47,14 @@ impl State![S] {
     /// Moves `value` onto the heap under a fresh brand and returns its owner and a reference. The
     /// brand is sealed, so only a function generic over `'k` can pass the reference on, which is
     /// what ties it to this state.
-    fn open(value: S) -> exists 'k. (State![S, 'k], Shared[S, 'k]) {
+    fn open(&mut rt: Runner!, value: S) -> exists 'k. (State![S, 'k], Shared[S, 'k]) {
         let exists 'k. (allocation, token, value) = Owned!::new(value).open();
-        let cell = HeapAllocator::alloc(sizeof[Cell!['k]]()).into_raw();
-        let cell = unsafe (cell as *Cell!['k]);
-        unsafe *cell = Cell!.{ token: Option::Some.(token), reserved: false, head: null(), tail: null() };
+        let raw = HeapAllocator::alloc(sizeof[Cell!['k]]()).into_raw();
+        let cell = unsafe (raw as *Cell!['k]);
+        unsafe *cell = Cell!.{ token: Option::Some.(token), reserved: false, head: null(), tail: null(), closed: false };
+        // The cell outlives the state, so a copy of `Shared` that is used after `into_inner` finds
+        // `closed` and traps; the runner frees the cell when it closes, and only then can no handle be used.
+        unsafe &mut rt.on_close(raw, free_cell);
         let gate = Gate.{ cell };
         pack 'k. (State!.{ allocation, gate }, Shared.{ value, gate })
     }
@@ -63,43 +66,47 @@ impl State![S, 'k] {
     /// avoids by ending every task first (`runner.drain`).
     fn into_inner(self) -> S {
         let { allocation, gate } = self;
-        let { token, reserved, head, tail } = unsafe *gate.cell;
-        if !is_null(head) || reserved { trap(); }
+        let { token, reserved, head, tail, closed } = unsafe *gate.cell;
+        if !is_null(head) || reserved || closed { trap(); }
         let token = match token {
             Some(token) => token,
             None => trap(),
         };
-        (unsafe HeapAllocator::adopt_raw(unsafe (gate.cell as *u8))).dispose();
+        unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail, closed: true };
         allocation.discharge(token).into_value()
     }
 }
 
-/// Takes the token if it is free and not promised to a waiter.
+/// Frees a state's cell once the runner closes.
+unsafe fn free_cell(raw: *u8) -> () { (unsafe HeapAllocator::adopt_raw(raw)).dispose(); }
+
+/// Takes the token if it is free and not promised to a waiter. Traps on a state that has ended.
 forall 'k.
 fn take_free(gate: Gate['k]) -> Option[Exclusive!['k]] {
-    let { token, reserved, head, tail } = unsafe *gate.cell;
+    let { token, reserved, head, tail, closed } = unsafe *gate.cell;
+    if closed { trap(); }
     if reserved {
-        unsafe *gate.cell = Cell!.{ token, reserved, head, tail };
+        unsafe *gate.cell = Cell!.{ token, reserved, head, tail, closed };
         return Option::None;
     }
-    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail };
+    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail, closed };
     token
 }
 
 /// Takes the token `unlock` promised to this task.
 forall 'k.
 fn take_reserved(gate: Gate['k]) -> Exclusive!['k] {
-    let { token, reserved, head, tail } = unsafe *gate.cell;
-    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail };
+    let { token, reserved, head, tail, closed } = unsafe *gate.cell;
+    unsafe *gate.cell = Cell!.{ token: Option::None, reserved: false, head, tail, closed };
     token.unwrap()
 }
 
 /// Puts the token back. The cell must be empty: a held lock's token is out with its holder.
 forall 'k.
 fn store(gate: Gate['k], token: Exclusive!['k], reserved: bool) {
-    let { token: old, reserved: was, head, tail } = unsafe *gate.cell;
+    let { token: old, reserved: was, head, tail, closed } = unsafe *gate.cell;
     match old { Some(extra) => trap(), None => () }
-    unsafe *gate.cell = Cell!.{ token: Option::Some.(token), reserved, head, tail };
+    unsafe *gate.cell = Cell!.{ token: Option::Some.(token), reserved, head, tail, closed };
 }
 
 /// Puts a waiter at the end of the line.
@@ -107,27 +114,27 @@ forall 'k.
 fn enqueue(gate: Gate['k], id: OpId) {
     let node = HeapAllocator::alloc(sizeof[Node]()).into_raw();
     unsafe *(unsafe (node as *Node)) = Node.{ id, next: null() };
-    let { token, reserved, head, tail } = unsafe *gate.cell;
+    let { token, reserved, head, tail, closed } = unsafe *gate.cell;
     if is_null(tail) {
-        unsafe *gate.cell = Cell!.{ token, reserved, head: node, tail: node };
+        unsafe *gate.cell = Cell!.{ token, reserved, head: node, tail: node, closed };
     } else {
         let last = unsafe *(unsafe (tail as *Node));
         unsafe *(unsafe (tail as *Node)) = Node.{ id: last.id, next: node };
-        unsafe *gate.cell = Cell!.{ token, reserved, head, tail: node };
+        unsafe *gate.cell = Cell!.{ token, reserved, head, tail: node, closed };
     }
 }
 
 /// Takes the longest waiter off the line, if there is one.
 forall 'k.
 fn dequeue(gate: Gate['k]) -> Option[OpId] {
-    let { token, reserved, head, tail } = unsafe *gate.cell;
+    let { token, reserved, head, tail, closed } = unsafe *gate.cell;
     if is_null(head) {
-        unsafe *gate.cell = Cell!.{ token, reserved, head, tail };
+        unsafe *gate.cell = Cell!.{ token, reserved, head, tail, closed };
         return Option::None;
     }
     let first = unsafe *(unsafe (head as *Node));
     (unsafe HeapAllocator::adopt_raw(head)).dispose();
-    unsafe *gate.cell = Cell!.{ token, reserved, head: first.next, tail: if is_null(first.next) { null() } else { tail } };
+    unsafe *gate.cell = Cell!.{ token, reserved, head: first.next, tail: if is_null(first.next) { null() } else { tail }, closed };
     Option::Some.(first.id)
 }
 
