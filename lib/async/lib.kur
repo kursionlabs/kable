@@ -1018,9 +1018,12 @@ fn with_runner(backend: R, body: closure[Env](&mut _: Runner![R]) -> Output) -> 
     let mut runner = Runner!.{ raw: unsafe kable_runner_new(), reactor: boxed };
     let output = body(&mut runner);
     let { raw, reactor } = runner;
-    unsafe kable_runner_free(raw);
+    // Tasks nobody collected are cancelled and unwound, so their stacks are not leaked.
+    unsafe drain_all(raw, reactor, 0u64);
     let handle = unsafe *reactor;
+    // Closing runs callbacks that may still reach the runner, so it goes last.
     Reactor[R]::close(handle);
+    unsafe kable_runner_free(raw);
     (unsafe HeapAllocator::adopt_raw(unsafe (reactor as *u8))).dispose();
     output
 }

@@ -626,6 +626,13 @@ fn main() -> i32 {
         root.collect(&mut runner)
     });
     f"accept cancel uv={accepted_uv} sim={accepted_sim}\n".write(stdout()).dispose();
+    // Tasks left running when the body returns are cancelled and unwound, not leaked.
+    let left = with_runner(Sim::new(), |&mut runner| {
+        &mut runner.spawn_detached(|&mut lane| { nap(&mut lane, 30000); });
+        &mut runner.step();
+        7u32
+    });
+    f"left={left}\n".write(stdout()).dispose();
     let confined = confined_scenario();
     f"confined={confined}\n".write(stdout()).dispose();
     let files = static_scenario();
