@@ -1,3 +1,4 @@
+use uv::Uv;
 use async::{Runner!, with_runner};
 use httpd::{serve_until_terminated, static_files};
 use socket::Listener!;
@@ -32,7 +33,7 @@ fn main(args: Args) -> i32 {
         return 1;
     }
 
-    with_runner(|&mut runner| {
+    with_runner(Uv::new(), |&mut runner| {
         let mut listener = match Listener!::open(&mut runner, port) {
             Ok(listener) => listener,
             Err(code) => {

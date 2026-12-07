@@ -1,4 +1,5 @@
 //! Keeps many tasks alive at once: each spawns the next and collects it.
+use uv::Uv;
 use std::fmt::Write;
 use std::io::stdout;
 use std::parse::parse_all;
@@ -8,7 +9,7 @@ use async::{Runner!, with_runner};
 use task::sleep;
 
 /// Counts the tasks beneath this one, parking in every collect on the way down.
-fn chain(&mut runner: Runner!, depth: u32) -> u32 {
+fn chain(&mut runner: Runner![Uv], depth: u32) -> u32 {
     if depth == 0 {
         &mut runner.run(sleep(Duration::from_millis(10)));
         return 1;
@@ -26,7 +27,7 @@ fn main(args: Args) -> i32 {
         },
         None => (),
     };
-    with_runner(|&mut runner| {
+    with_runner(Uv::new(), |&mut runner| {
         let root = &mut runner.spawn(|&mut lane| chain(&mut lane, depth));
         let count = root.collect(&mut runner);
         f"tasks={count}\n".write(stdout()).dispose();

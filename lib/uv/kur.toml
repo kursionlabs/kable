@@ -1,0 +1,17 @@
+[package]
+name="uv"
+source_root="."
+c_sources=["native/uv.c"]
+link_flags=["-luv"]
+
+[dependencies.std]
+path="../../../kursal/lib/std"
+
+[dependencies.reactor]
+path="../reactor"
+
+[dependencies.async]
+path="../async"
+
+[dependencies.task]
+path="../task"

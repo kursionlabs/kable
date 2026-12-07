@@ -1,0 +1,79 @@
+//! The libuv backend. `Uv` is the handle a runner is built on.
+use async::{Scope!, with_runner};
+use reactor::{Reactor, Turn};
+use std::time::Duration;
+use task::driver::Plan;
+use std::mem::alloca;
+
+extern "C" fn kable_uv_open(error: *i32) -> *u8;
+extern "C" fn kable_uv_close(loop: *u8) -> ();
+extern "C" fn kable_uv_now(loop: *u8) -> u64;
+extern "C" fn kable_uv_refresh(loop: *u8) -> ();
+extern "C" fn kable_uv_turn(loop: *u8, mode: u8) -> i32;
+extern "C" fn kable_uv_alive(loop: *u8) -> u8;
+extern "C" fn kable_uv_require_idle(loop: *u8) -> ();
+extern "C" fn kable_uv_timer_start(native: *u8, ms: u64, ready: unsafe fn(*u8) -> (),
+    closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32;
+extern "C" fn kable_uv_timer_cancel(timer: *u8) -> ();
+
+/// A libuv loop, opened on first use so a failure reaches plans as an outcome.
+exposed struct Uv { loop: *u8, error: i32, attempted: bool }
+
+impl Uv {
+    fn new() -> Uv { Uv.{ loop: unsafe (0usize as *u8), error: 0, attempted: false } }
+}
+
+fn mode_code(mode: Turn) -> u8 {
+    match mode {
+        Until => 0u8,
+        Once => 1u8,
+        Poll => 2u8,
+    }
+}
+
+instance Reactor[Uv] {
+    fn native(&mut r: Uv, error: *i32) -> *u8 {
+        if !r.attempted {
+            r.attempted = true;
+            let code = unsafe alloca[i32]();
+            r.loop = unsafe kable_uv_open(code);
+            r.error = unsafe *code;
+        }
+        unsafe *error = r.error;
+        r.loop
+    }
+
+    fn turn(&mut r: Uv, mode: Turn) -> bool { unsafe kable_uv_turn(r.loop, mode_code(mode)) != 0 }
+
+    fn alive(&mut r: Uv) -> bool { unsafe kable_uv_alive(r.loop) != 0u8 }
+
+    fn require_idle(&mut r: Uv) -> () { unsafe kable_uv_require_idle(r.loop); }
+
+    fn refresh(&mut r: Uv) -> () { unsafe kable_uv_refresh(r.loop); }
+
+    fn now(&mut r: Uv) -> u64 { unsafe kable_uv_now(r.loop) }
+
+    fn close(r: Uv) -> () {
+        let { loop, error, attempted } = r;
+        if attempted && error == 0 { unsafe kable_uv_close(loop); }
+    }
+
+    fn timer_start(native: *u8, ms: u64, ready: unsafe fn(*u8) -> (),
+        closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32 {
+        unsafe kable_uv_timer_start(native, ms, ready, closed, context, out)
+    }
+
+    fn timer_cancel(timer: *u8) -> () { unsafe kable_uv_timer_cancel(timer); }
+}
+
+/// Runs one plan on a fresh libuv loop and joins its children before returning.
+forall Task, Output where Plan[Task, Scope! -> Output].
+fn run(task: Task) -> Output {
+    with_runner(Uv::new(), |&mut runner| &mut runner.run(task))
+}
+
+/// Includes setup time in the parent budget and joins all children before returning.
+forall Task, Output where Plan[Task, Scope! -> Output].
+fn run_with_deadline(task: Task, duration: Duration) -> Output {
+    with_runner(Uv::new(), |&mut runner| &mut runner.run_with_deadline(task, duration))
+}

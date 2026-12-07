@@ -1,0 +1,39 @@
+//! The contract between the runtime and an event source.
+//!
+//! The runtime is written once against `Reactor`. A backend (libuv, a
+//! simulator, a GUI toolkit's loop) is a type with an instance of it, chosen by
+//! type parameter, so dispatch is static and nothing is swapped at link time.
+//!
+//! A backend value is a handle: the state that callbacks reach lives behind it.
+//! The runtime copies the handle out of its box while it calls a method, so
+//! state held directly in the handle would go stale across a nested callback.
+
+/// How much of the event queue one turn delivers.
+exposed enum Turn { Until, Once, Poll }
+
+forall Self.
+trait Reactor {
+    /// The backend's native handle, opened on first use, for operations such as
+    /// sockets and files. Returns null with a negative code if it cannot start.
+    fn native(&mut r: Self, error: *i32) -> *u8;
+    /// Delivers events. `Until` returns when nothing is left to wait for, `Once`
+    /// after one round (blocking for the first), `Poll` without blocking.
+    /// Returns true while work remains.
+    fn turn(&mut r: Self, mode: Turn) -> bool;
+    /// Whether anything is registered that can still produce an event.
+    fn alive(&mut r: Self) -> bool;
+    /// Traps if a handle is still doing work. Idle persistent handles are fine.
+    fn require_idle(&mut r: Self) -> ();
+    /// Refreshes the cached time so new timers measure from now.
+    fn refresh(&mut r: Self) -> ();
+    /// Milliseconds on the monotonic clock every deadline uses.
+    fn now(&mut r: Self) -> u64;
+    /// Releases the backend. Handles the owner closed finish closing first.
+    fn close(r: Self) -> ();
+    /// Starts a one-shot timer on the native handle. `ready` runs at expiry and
+    /// `closed(context, fired)` when the timer's handle is released. Cancelling
+    /// skips `ready`. Returns a negative code on failure, and neither runs.
+    fn timer_start(native: *u8, ms: u64, ready: unsafe fn(*u8) -> (),
+        closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32;
+    fn timer_cancel(timer: *u8) -> ();
+}

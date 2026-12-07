@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
-/* The scheduler: tasks on their own stacks, cancellation, shields, deadlines and
-   wait queues. It talks to the event source only through reactor.h. */
+/* The task layer: tasks on their own stacks, cancellation, shields, deadlines and
+   wait queues. It knows no event source. Whatever must wait for the backend
+   (turning the reactor, timers) is done by the caller, which loops around the
+   primitives here. */
 #include "scope.h"
 
 #include <stdlib.h>
@@ -31,9 +33,6 @@ typedef struct Task {
 } Task;
 
 typedef struct Runner {
-    KableReactor *reactor;
-    int start_error;
-    int attempted;
     Task *current;
     Task *all;
     uint64_t deadline;
@@ -46,20 +45,9 @@ typedef struct Runner {
 void kable_task_cancel(uint8_t *raw);
 static void park_task(struct Task *task);
 static void wake_task(void *context);
-static KableReactor *runner_reactor(Runner *runner, int32_t *error);
 enum { TASK_STACK = 256 * 1024 };
 static _Thread_local Task *starting_task;
 
-
-/* Opens the reactor on first use so a persistent handle can register on it. */
-static KableReactor *runner_reactor(Runner *runner, int32_t *error) {
-    if (!runner->attempted) {
-        runner->attempted = 1;
-        runner->reactor = kable_reactor_open(&runner->start_error);
-    }
-    *error = runner->start_error;
-    return runner->reactor;
-}
 
 static void enqueue_task(Task *task) {
     Runner *runner = task->runner;
@@ -113,85 +101,45 @@ static void task_main(void) {
     setcontext(task->caller);
 }
 
-static uint8_t runner_run(Runner *runner, uint8_t *scope, size_t root, uint64_t end_ms, uint8_t timed) {
-    if (!kable_scope_startable(scope)) return 0;
-
-    if (!runner) {
-        kable_scope_fail(scope, KABLE_ENOMEM);
-        return 0;
-    }
-    int32_t error;
-    KableReactor *reactor = runner_reactor(runner, &error);
-    if (!reactor) {
-        kable_scope_fail(scope, error);
-        return 0;
-    }
-
+/* Starts a scope for the running task and parks it, or starts it for code outside
+   any task. Returns 1 when the caller is outside any task and must now drive the
+   backend until the scope joins; otherwise the scope has finished. */
+int kable_runner_run(uint8_t *raw_runner, uint8_t *scope, size_t root, uint64_t end_ms, uint8_t timed,
+    uint8_t *native, KableTimerStart timer_start, KableTimerCancel timer_cancel, uint64_t now) {
+    Runner *runner = (Runner *)raw_runner;
     uint64_t *own = runner->current ? &runner->current->deadline : &runner->deadline;
     if (*own && (!timed || *own < end_ms)) { end_ms = *own; timed = 1; }
     if (runner->current) {
         Task *task = runner->current;
-        if (kable_scope_start(scope, root, reactor, end_ms, timed, wake_task, task)) {
+        if (kable_scope_start(scope, root, native, timer_start, timer_cancel, now, end_ms, timed,
+                wake_task, task)) {
             task->scope = scope;
             /* A cancelled task cancels whatever it starts next. */
             if (task->cancelled && !task->shield) kable_scope_cancel(task->scope);
             park_task(task);
             task->scope = NULL;
         }
-        return kable_scope_expired(scope);
+        return 0;
     }
-    kable_scope_start(scope, root, reactor, end_ms, timed, NULL, NULL);
-    if (kable_reactor_turn(reactor, KABLE_TURN_RUN) != 0) abort();
-    kable_scope_require_joined(scope);
-    /* Persistent handles may stay registered between runs, but none may still be
-       doing work for a joined scope. */
-    kable_reactor_require_idle(reactor);
-    return kable_scope_expired(scope);
-}
-
-static void runner_close(Runner *runner) {
-    if (runner->reactor) kable_reactor_close(runner->reactor);
-    runner->reactor = NULL;
-}
-
-/* The backend's native handle, so a persistent handle such as a socket can
-   register on the reactor. Opens the reactor on first use. */
-void *kable_runner_loop(uint8_t *raw, int32_t *error) {
-    Runner *runner = (Runner *)raw;
-    if (!runner) { *error = KABLE_ENOMEM; return NULL; }
-    KableReactor *reactor = runner_reactor(runner, error);
-    return reactor ? kable_reactor_native(reactor) : NULL;
-}
-
-uint8_t kable_scope_run(uint8_t *raw, size_t root, uint64_t end_ms, uint8_t timed) {
-    Runner runner = {0};
-    uint8_t expired = runner_run(&runner, raw, root, end_ms, timed);
-    runner_close(&runner);
-    return expired;
+    kable_scope_start(scope, root, native, timer_start, timer_cancel, now, end_ms, timed, NULL, NULL);
+    return 1;
 }
 
 uint8_t *kable_runner_new(void) {
     return (uint8_t *)calloc(1, sizeof(Runner));
 }
 
-uint8_t kable_runner_run(uint8_t *raw_runner, uint8_t *raw_scope, size_t root, uint64_t end_ms, uint8_t timed) {
-    return runner_run((Runner *)raw_runner, raw_scope, root, end_ms, timed);
-}
+void kable_runner_free(uint8_t *raw) { free(raw); }
 
-void kable_runner_free(uint8_t *raw) {
-    Runner *runner = (Runner *)raw;
-    if (!runner) return;
-    runner_close(runner);
-    free(runner);
-}
+/* Starts tasks that are ready and not started. */
+void kable_runner_start_ready(uint8_t *raw) { start_ready((Runner *)raw); }
 
+uint8_t kable_runner_ready_pending(uint8_t *raw) { return ((Runner *)raw)->ready_head != NULL; }
 
 /* Runs entry(runner, argument) as a task. It starts when the spawner parks or ends,
    or when wait is called, so spawning never reenters the caller. */
 uint8_t *kable_runner_spawn(uint8_t *raw, void (*entry)(uint8_t *, uint8_t *), uint8_t *argument, uint8_t detached) {
     Runner *runner = (Runner *)raw;
-    int32_t error;
-    if (!runner_reactor(runner, &error)) abort();
     Task *task = calloc(1, sizeof *task);
     if (!task) abort();
     task->stack = mmap(NULL, TASK_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
@@ -214,18 +162,6 @@ uint8_t *kable_runner_spawn(uint8_t *raw, void (*entry)(uint8_t *, uint8_t *), u
     return (uint8_t *)task;
 }
 
-/* Drives every task to the end. Tasks that wait on nothing the loop can deliver are a bug. */
-void kable_runner_wait(uint8_t *raw) {
-    Runner *runner = (Runner *)raw;
-    if (!runner->reactor) return;
-    start_ready(runner);
-    while (runner->live) {
-        kable_reactor_turn(runner->reactor, KABLE_TURN_RUN);
-        start_ready(runner);
-        if (runner->live && !kable_reactor_alive(runner->reactor)) abort();
-    }
-}
-
 /* Asks a task to stop. Whatever plan it is parked on is cancelled, and every
    plan it starts afterwards is cancelled at once. It still runs to its end. */
 void kable_task_cancel(uint8_t *raw) {
@@ -239,11 +175,12 @@ void kable_task_cancel(uint8_t *raw) {
     if (task->waiting_on) kable_task_cancel((uint8_t *)task->waiting_on);
 }
 
-/* Waits for a task to end. From another task this parks; from outside it drives the loop. */
-void kable_task_join(uint8_t *raw) {
+/* Waits for a task to end. From another task this parks and returns 0. From outside
+   it returns 1 while the task still runs, and the caller drives the backend and asks again. */
+int kable_task_join(uint8_t *raw) {
     Task *task = (Task *)raw;
     Runner *runner = task->runner;
-    if (task->finished) return;
+    if (task->finished) return 0;
     if (runner->current) {
         Task *self = runner->current;
         task->joiner = self;
@@ -251,27 +188,22 @@ void kable_task_join(uint8_t *raw) {
         if (self->cancelled && !self->shield) kable_task_cancel(raw);
         park_task(self);
         self->waiting_on = NULL;
-        return;
+        return 0;
     }
-    start_ready(runner);
-    while (!task->finished) {
-        /* Return as soon as this task ends, even if others still have timers. */
-        kable_reactor_turn(runner->reactor, KABLE_TURN_ONCE);
-        start_ready(runner);
-        if (!task->finished && !kable_reactor_alive(runner->reactor) && !runner->ready_head) abort();
-    }
+    return 1;
 }
+
+uint8_t kable_task_finished(uint8_t *raw) { return ((Task *)raw)->finished != 0; }
 
 void kable_task_release(uint8_t *raw) { free(raw); }
 
 /* Bounds every plan the current task, or the code outside any task, starts
-   from now on. Returns the previous bound for kable_runner_restore_deadline.
-   A bound can only tighten inside another one. */
-uint64_t kable_runner_deadline(uint8_t *raw, uint64_t ms) {
+   from now on, until the absolute time end_ms. Returns the previous bound for
+   kable_runner_restore_deadline. A bound can only tighten inside another one. */
+uint64_t kable_runner_deadline(uint8_t *raw, uint64_t end) {
     Runner *runner = (Runner *)raw;
     uint64_t *own = runner->current ? &runner->current->deadline : &runner->deadline;
     uint64_t previous = *own;
-    uint64_t end = kable_now_millis() + ms;
     if (!previous || end < previous) *own = end;
     return previous;
 }
@@ -292,7 +224,8 @@ uint64_t kable_runner_tasks(uint8_t *raw) { return ((Runner *)raw)->live; }
 
 /* Cancels every live task but the caller. A cancelled task can end, and free
    itself, while it is being cancelled, so each pass restarts from the list head. */
-static void cancel_every_task(Runner *runner) {
+void kable_runner_cancel_all(uint8_t *raw) {
+    Runner *runner = (Runner *)raw;
     for (;;) {
         Task *next = runner->all;
         while (next && (next->swept || next == runner->current || next->finished)) next = next->all_next;
@@ -300,32 +233,6 @@ static void cancel_every_task(Runner *runner) {
         next->swept = 1;
         kable_task_cancel((uint8_t *)next);
     }
-}
-
-/* Runs until every task has ended. Tasks still running when the grace period
-   is over are cancelled and given time to unwind. */
-void kable_runner_drain(uint8_t *raw, uint64_t grace_ms) {
-    Runner *runner = (Runner *)raw;
-    if (!runner->reactor) return;
-    start_ready(runner);
-    uint64_t end = kable_now_millis() + grace_ms;
-    /* A timer with no callback keeps the reactor waking at the end of the grace period. */
-    KableTimer *wake = NULL;
-    if (kable_timer_start(runner->reactor, grace_ms, NULL, NULL, NULL, &wake) < 0) abort();
-    int swept = 0;
-    while (runner->live) {
-        if (!swept && kable_now_millis() >= end) {
-            swept = 1;
-            cancel_every_task(runner);
-            start_ready(runner);
-            continue;
-        }
-        kable_reactor_turn(runner->reactor, KABLE_TURN_ONCE);
-        start_ready(runner);
-        if (runner->live && !kable_reactor_alive(runner->reactor)) abort();
-    }
-    kable_timer_cancel(wake);
-    kable_reactor_turn(runner->reactor, KABLE_TURN_NOWAIT);
 }
 
 /* ---- wait queues ---- */
@@ -341,19 +248,13 @@ void kable_waitq_free(uint8_t *raw) { free(raw); }
 
 /* Parks the calling task until a wake and returns 1: the waker made it ready on
    purpose, so what it waited for was handed to it. Outside any task there is
-   nothing to park, so this lets the loop make one step of progress and returns 0,
-   and the caller must look again. */
+   nothing to park, so this returns 0 and the caller lets the backend make one step
+   of progress and looks again. */
 uint8_t kable_waitq_park(uint8_t *raw_runner, uint8_t *raw) {
     Runner *runner = (Runner *)raw_runner;
     WaitQueue *queue = (WaitQueue *)raw;
     Task *task = runner->current;
-    if (!task) {
-        start_ready(runner);
-        if (!kable_reactor_alive(runner->reactor) && !runner->ready_head) abort();
-        kable_reactor_turn(runner->reactor, KABLE_TURN_ONCE);
-        start_ready(runner);
-        return 0;
-    }
+    if (!task) return 0;
     task->next = NULL;
     if (queue->tail) queue->tail->next = task; else queue->head = task;
     queue->tail = task;

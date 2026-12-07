@@ -1,5 +1,6 @@
 use std::fmt::Write;
-use async::{create_file, open_file, run};
+use async::{create_file, open_file};
+use uv::run;
 use std::buffer::Buffer!;
 use std::io::{print, stdout};
 use std::process::{Args, trap};

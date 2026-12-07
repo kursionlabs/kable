@@ -1305,13 +1305,17 @@ path="{(ROOT / '../kursal/lib/std').resolve()}"
 
 [dependencies.async]
 path="{ROOT / 'lib/async'}"
+
+[dependencies.uv]
+path="{ROOT / 'lib/uv'}"
 """)
     (package / "lib.kur").write_text("""
 use async::{Runner!, with_runner};
 use async::lock::{Shared, State!};
+use uv::Uv;
 
 forall 'k.
-fn nested(&mut runner: Runner!, shared: Shared[u32, 'k]) -> u32 {
+fn nested(&mut runner: Runner![Uv], shared: Shared[u32, 'k]) -> u32 {
     shared.with(&mut runner, |&mut outer| {
         outer = 10;
         shared.with(&mut runner, |&mut inner| { inner = 99; 0 })
@@ -1319,7 +1323,7 @@ fn nested(&mut runner: Runner!, shared: Shared[u32, 'k]) -> u32 {
 }
 
 fn main() -> i32 {
-    with_runner(|&mut runner| {
+    with_runner(Uv::new(), |&mut runner| {
         let exists 'k. (state, shared) = State!::open(1u32);
         nested(&mut runner, shared);
         let end = state.into_inner();
@@ -1446,6 +1450,9 @@ path="{(ROOT / '../kursal/lib/std').resolve()}"
 [dependencies.async]
 path="{ROOT / 'lib/virtual_clock'}"
 
+[dependencies.uv]
+path="{ROOT / 'lib/virtual_clock'}"
+
 [dependencies.task]
 path="{ROOT / 'lib/task'}"
 """)
@@ -1504,11 +1511,10 @@ def check_http_parser(directory):
 
 
 def check_native_registration(directory):
-    native = ROOT / "lib/async/native"
     binary = directory / "native-registration"
     subprocess.run([
         "cc", str(ROOT / "tests/native_registration.c"),
-        str(native / "reactor_uv.c"), str(native / "sched.c"), "-Wl,--wrap=realloc",
+        str(ROOT / "lib/uv/native/uv.c"), "-Wl,--wrap=realloc",
         "-luv", "-o", str(binary),
     ], check=True)
     subprocess.run([str(binary)], check=True, timeout=5)

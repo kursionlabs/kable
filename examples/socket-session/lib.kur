@@ -1,5 +1,6 @@
 //! The tcp-session behaviour as straight-line code: echo complete lines, retry
 //! one idle second, close on a second timeout or an oversized line.
+use uv::Uv;
 use std::fmt::Write;
 use std::buffer::Buffer!;
 use std::io::{eprint, stderr, stdout};
@@ -10,7 +11,7 @@ use socket::{Listener!, Socket!};
 use task::{Completion, StreamOutcome, Pull, WriteItem};
 
 /// Serves one connection. Every value has one owner at every line.
-fn serve(&mut runner: Runner!, socket: Socket!) {
+fn serve(&mut runner: Runner![Uv], socket: Socket!) {
     let mut socket = socket;
     let mut pending = Buffer!::new();
     let mut retried = false;
@@ -61,7 +62,7 @@ fn serve(&mut runner: Runner!, socket: Socket!) {
 
 /// Accepts connections and serves each as its own task, so a slow client
 /// never holds up another.
-fn accept_all(&mut runner: Runner!, listener: Listener!) {
+fn accept_all(&mut runner: Runner![Uv], listener: Listener!) {
     let mut listener = listener;
     let mut serving = true;
     while serving {
@@ -76,7 +77,7 @@ fn accept_all(&mut runner: Runner!, listener: Listener!) {
 }
 
 fn main() -> i32 {
-    with_runner(|&mut runner| {
+    with_runner(Uv::new(), |&mut runner| {
         let mut listener = match Listener!::open(&mut runner, 0) {
             Ok(listener) => listener,
             Err(code) => {

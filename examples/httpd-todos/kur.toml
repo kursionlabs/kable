@@ -24,3 +24,6 @@ path="../../lib/socket"
 
 [dependencies.httpd]
 path="../../lib/httpd"
+
+[dependencies.uv]
+path="../../lib/uv"

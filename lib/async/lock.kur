@@ -8,6 +8,7 @@
 //! `Shared` is a copyable reference any task may hold; without the token it is
 //! just a name.
 use package::Runner!;
+use reactor::Reactor;
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -93,8 +94,8 @@ fn take_reserved(gate: Gate['k]) -> Exclusive!['k] {
 /// `unlock` wakes is handed the token, so it never competes for it again. The
 /// retry runs only where nothing can park, outside any task. The self-call is a
 /// tail call, which Kursal emits as a jump.
-forall 'k.
-fn wait_for_token(&mut runner: Runner!, gate: Gate['k]) -> Exclusive!['k] {
+forall R, 'k where Reactor[R], Sized[R].
+fn wait_for_token(&mut runner: Runner![R], gate: Gate['k]) -> Exclusive!['k] {
     match take_free(gate) {
         Some(token) => token,
         None => {
@@ -112,7 +113,8 @@ impl Shared[S, 'k] {
     /// Takes the write capability, parking the task while another holds it.
     /// Tasks are served in the order they asked. A cancelled task still gets its
     /// turn, and its next wait is cancelled.
-    fn lock(self, &mut runner: Runner!) -> Exclusive!['k] {
+    forall R where Reactor[R], Sized[R].
+    fn lock(self, &mut runner: Runner![R]) -> Exclusive!['k] {
         let { value, gate } = self;
         wait_for_token(&mut runner, gate)
     }
@@ -134,8 +136,8 @@ impl Shared[S, 'k] {
     /// Runs `change` on the value under the lock. `change` cannot wait, so the
     /// lock is held only briefly, and it cannot reach this state again: the
     /// capability it would need is already lent.
-    forall Output.
-    fn with(self, &mut runner: Runner!, change: closure(&mut _: S) -> Output) -> Output {
+    forall R, Output where Reactor[R], Sized[R].
+    fn with(self, &mut runner: Runner![R], change: closure(&mut _: S) -> Output) -> Output {
         let mut token = self.lock(&mut runner);
         let output = self.value.update(&mut token, change);
         self.unlock(token);

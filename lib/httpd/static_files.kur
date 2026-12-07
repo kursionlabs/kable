@@ -1,5 +1,6 @@
 //! Serves regular files beneath the process working directory, one straight-line
 //! handler: open the file, pick the range from the head, stream the bytes.
+use uv::Uv;
 use std::fmt::Write;
 use async::{FileErrorKind, OpenedFile!, Runner!, file_error_kind, open_file_beneath_cwd};
 use http::{Method, Response!, ResponseHead};
@@ -11,7 +12,7 @@ use std::time::Duration;
 use task::Completion;
 
 /// Serves a request beneath the working directory. Keep that directory fixed while the server runs.
-fn serve_from_cwd(&mut runner: Runner!, &mut request: Request!) -> Response! {
+fn serve_from_cwd(&mut runner: Runner![Uv], &mut request: Request!) -> Response! {
     match &request.method() {
         Get | Head => (),
         _ => return Response!::method_not_allowed("GET, HEAD"),

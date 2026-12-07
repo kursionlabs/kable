@@ -3,6 +3,15 @@
 /* Check slot counts and reuse the adapter's private status codes. */
 #include "../lib/async/native/scope.c"
 
+/* The libuv backend, linked from lib/uv/native/uv.c. */
+uint8_t *kable_uv_open(int32_t *error);
+void kable_uv_close(uint8_t *loop);
+uint64_t kable_uv_now(uint8_t *loop);
+uint8_t kable_uv_alive(uint8_t *loop);
+int32_t kable_uv_timer_start(uint8_t *native, uint64_t ms, void (*ready)(void *),
+    void (*closed)(void *, int), void *context, uint8_t **out);
+void kable_uv_timer_cancel(uint8_t *timer);
+
 static int fail_next_realloc;
 void *__real_realloc(void *ptr, size_t size);
 
@@ -51,7 +60,6 @@ static uint8_t *new_scope(Policy *policy) {
 
 static void check_failed_scope(uint8_t *raw, Policy *policy, int32_t expected) {
     assert(((Scope *)raw)->count == policy->count);
-    kable_scope_run(raw, 0, 0, 0);
     assert(kable_scope_result(raw, 0) == expected);
     assert(kable_scope_result(raw, SIZE_MAX) == expected);
     kable_scope_free(raw);
@@ -105,16 +113,17 @@ static void unexpected_join(void *context) {
 
 static void check_expired_hosted_scope(void) {
     int32_t error;
-    KableReactor *reactor = kable_reactor_open(&error);
-    assert(reactor && error == 0);
+    uint8_t *loop = kable_uv_open(&error);
+    assert(loop && error == 0);
     Policy policy = {0};
     uint8_t *scope = kable_scope_new((uint8_t *)&policy, add_leaf, add_pair, cancelled_scope_event);
     assert(scope && kable_scope_add_timer(scope, 0) == 0);
-    uint64_t end_ms = kable_now_millis();
-    assert(!kable_scope_start(scope, 0, reactor, end_ms, 1, unexpected_join, NULL));
-    assert(policy.cancelled && !kable_reactor_alive(reactor));
+    uint64_t end_ms = kable_uv_now(loop);
+    assert(!kable_scope_start(scope, 0, loop, kable_uv_timer_start, kable_uv_timer_cancel,
+        end_ms, end_ms, 1, unexpected_join, NULL));
+    assert(policy.cancelled && !kable_uv_alive(loop));
     kable_scope_free(scope);
-    kable_reactor_close(reactor);
+    kable_uv_close(loop);
     assert(policy.destroyed == 1);
 }
 

@@ -1,5 +1,6 @@
 use std::fmt::Write;
-use async::{read_file, run_with_deadline};
+use async::read_file;
+use uv::run_with_deadline;
 use std::buffer::Buffer!;
 use std::io::{eprint, stderr, stdout};
 use std::option::Option;

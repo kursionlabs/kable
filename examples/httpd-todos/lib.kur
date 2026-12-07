@@ -1,4 +1,5 @@
 //! The todo API as straight-line handlers: each reads its input, updates the shared list, and replies.
+use uv::Uv;
 use async::{Runner!, with_runner};
 use http::path::parse_usize;
 use async::lock::{Shared, State!};
@@ -87,7 +88,7 @@ fn item_response(todo: Option[Todo!]) -> Response! {
 }
 
 forall 'k.
-fn list(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+fn list(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     let items = todos.with(&mut runner, |&mut todos| {
         let mut items = Array!::new();
         let mut index = 0usize;
@@ -101,7 +102,7 @@ fn list(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!)
 }
 
 forall 'k.
-fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+fn create(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     match &mut request.json(&mut runner, decode_as[NewTodo!]) {
         Ok(todo) => {
             let id = todos.with(&mut runner, |&mut todos| insert(&mut todos, todo));
@@ -112,7 +113,7 @@ fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request
 }
 
 forall 'k.
-fn show(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+fn show(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     let found = match &mut request.path_param("id", |&bytes| parse_usize(&bytes)) {
         Some(id) => todos.with(&mut runner, |&mut todos| lookup(&mut todos, id)),
         None => Option::None,
@@ -121,7 +122,7 @@ fn show(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!)
 }
 
 forall 'k.
-fn patch(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
+fn patch(&mut runner: Runner![Uv], todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     let id = &mut request.path_param("id", |&bytes| parse_usize(&bytes)).unwrap_or(0);
     if id == 0 { return Response!::rejected(404); }
     match &mut request.json(&mut runner, decode_as[Change]) {
@@ -131,7 +132,7 @@ fn patch(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!
 }
 
 fn main() -> i32 {
-    with_runner(|&mut runner| {
+    with_runner(Uv::new(), |&mut runner| {
         let mut listener = match Listener!::open(&mut runner, 0) {
             Ok(listener) => listener,
             Err(code) => { f"todos: bind failed ({code})\n".write(stderr()).dispose(); return 1; },

@@ -1,6 +1,7 @@
 //! Streamed responses as straight-line code: write the head, then pull a chunk from
 //! the source and write it, until the source ends. Each write waits with the
 //! runner, so other connections carry on, and each has its own idle limit.
+use uv::Uv;
 use std::fmt::Write;
 use async::{Runner!, Scope!};
 use http::{Response!, ResponseFraming, ResponseHead, StreamBody!, encode_chunk};
@@ -16,7 +17,7 @@ use task::driver::Plan;
 
 /// What the stream needs from the connection that is sending it: the runner and the
 /// socket, which the stream borrows for the send and hands back.
-struct Host! { runner: Runner!, socket: Socket!, idle_ms: u64, keep: bool, bytes: u64 }
+struct Host! { runner: Runner![Uv], socket: Socket!, idle_ms: u64, keep: bool, bytes: u64 }
 
 forall Source.
 struct Pending! { source: Source, length: Option[u64] }
@@ -45,7 +46,7 @@ unsafe fn take(context: *u8) -> Pending![Source] {
 }
 
 /// Sends a streamed response on the connection and returns the socket.
-fn send(&mut runner: Runner!, socket: Socket!, body: StreamBody!, response: ResponseHead,
+fn send(&mut runner: Runner![Uv], socket: Socket!, body: StreamBody!, response: ResponseHead,
     head: bool, http10: bool, idle_ms: u64, keep: bool) -> (Socket!, bool, u64) {
     let host = unsafe alloca[Host!]();
     unsafe *host = Host!.{ runner: unsafe &mut runner.alias(), socket, idle_ms, keep, bytes: 0 };
@@ -89,7 +90,7 @@ fn frame(framing: ResponseFraming, outcome: StreamOutcome[Buffer!]) -> Step! {
 }
 
 /// Writes one buffer and reports whether it went out.
-fn write(&mut runner: Runner!, socket: Socket!, bytes: Buffer!, idle_ms: u64) -> (Socket!, bool) {
+fn write(&mut runner: Runner![Uv], socket: Socket!, bytes: Buffer!, idle_ms: u64) -> (Socket!, bool) {
     // A write that has started finishes, within its idle limit, even during shutdown.
     let (socket, outcome) = &mut runner.shielded(|&mut lane| {
         &mut lane.run(socket.send_within(bytes, Duration::from_millis(idle_ms)))

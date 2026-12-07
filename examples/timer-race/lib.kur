@@ -1,5 +1,5 @@
 use std::fmt::Write;
-use async::{run, run_with_deadline};
+use uv::{run, run_with_deadline};
 use std::buffer::Buffer!;
 use std::io::print;
 use std::process::trap;

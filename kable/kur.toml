@@ -21,3 +21,6 @@ path="../lib/socket"
 
 [dependencies.task]
 path="../lib/task"
+
+[dependencies.uv]
+path="../lib/uv"

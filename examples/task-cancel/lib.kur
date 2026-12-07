@@ -1,3 +1,4 @@
+use uv::Uv;
 use std::fmt::Write;
 use std::io::stdout;
 use std::time::Duration;
@@ -5,7 +6,7 @@ use async::{Runner!, with_runner};
 use task::{Completion, sleep};
 
 /// 0 when the sleep ran its course, 1 when it was cancelled.
-fn nap(&mut runner: Runner!, ms: u64) -> u32 {
+fn nap(&mut runner: Runner![Uv], ms: u64) -> u32 {
     match &mut runner.run(sleep(Duration::from_millis(ms))) {
         Ready => 0,
         _ => 1,
@@ -13,7 +14,7 @@ fn nap(&mut runner: Runner!, ms: u64) -> u32 {
 }
 
 fn main() -> i32 {
-    with_runner(|&mut runner| {
+    with_runner(Uv::new(), |&mut runner| {
         let quick = &mut runner.spawn(|&mut lane| nap(&mut lane, 20));
         let mut slow = &mut runner.spawn(|&mut lane| nap(&mut lane, 30000));
         let first = quick.collect(&mut runner);

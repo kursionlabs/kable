@@ -1,4 +1,5 @@
 //! Prints a file read within a byte limit and an optional time budget, one chunk at a time.
+use uv::Uv;
 use std::fmt::Write;
 use async::{FileChunks!, Runner!, open_file, with_runner};
 use std::buffer::Buffer!;
@@ -23,7 +24,7 @@ fn usage() -> i32 {
 
 /// Reads chunks until the end, collecting at most `limit` bytes. Cancellation and the
 /// budget both arrive as the read's outcome, so the loop needs no clock of its own.
-fn collect(&mut runner: Runner!, source: FileChunks!, limit: usize) -> (u8, Buffer!) {
+fn collect(&mut runner: Runner![Uv], source: FileChunks!, limit: usize) -> (u8, Buffer!) {
     let mut source = source;
     let mut bytes = Buffer!::new();
     let mut state = READING;
@@ -51,7 +52,7 @@ fn collect(&mut runner: Runner!, source: FileChunks!, limit: usize) -> (u8, Buff
     (state, bytes)
 }
 
-fn read(&mut runner: Runner!, path: Str['static], limit: usize, deadline: Option[Duration]) -> i32 {
+fn read(&mut runner: Runner![Uv], path: Str['static], limit: usize, deadline: Option[Duration]) -> i32 {
     let mut file = match &mut runner.run(open_file(&(), path)) {
         Ready(file) => file,
         Failed(failure) => { f"collect-file: {failure}\n".write(stderr()).dispose(); return 1; },
@@ -84,5 +85,5 @@ fn main(args: Args) -> i32 {
         None => Option::None,
     };
     let path = args.bytes(1).unwrap();
-    with_runner(|&mut runner| read(&mut runner, path, limit, deadline))
+    with_runner(Uv::new(), |&mut runner| read(&mut runner, path, limit, deadline))
 }

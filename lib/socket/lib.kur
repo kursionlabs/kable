@@ -1,6 +1,7 @@
 //! Sockets that stay registered on a runner between plans, so sequential code
 //! can read, write, and decide on `&mut runner` without handing the
 //! connection to a callback.
+use uv::Uv;
 use std::fmt::Write;
 use async::{OperationPlan!, Runner!};
 use std::buffer::Buffer!;
@@ -51,13 +52,13 @@ impl Socket! {
 
 impl Listener! {
     /// Listens on 127.0.0.1. Port zero lets the OS choose.
-    fn open(&mut runner: Runner!, port: u16) -> Result[Listener!, i32] {
+    fn open(&mut runner: Runner![Uv], port: u16) -> Result[Listener!, i32] {
         Listener!::open_at(&mut runner, "127.0.0.1", port)
     }
 
     /// Listens on one IPv4 address, such as "0.0.0.0" for every interface.
     /// Port zero lets the OS choose.
-    fn open_at(&mut runner: Runner!, host: Str['static], port: u16) -> Result[Listener!, i32] {
+    fn open_at(&mut runner: Runner![Uv], host: Str['static], port: u16) -> Result[Listener!, i32] {
         let error = unsafe alloca[i32]();
         let loop = unsafe &mut runner.event_loop(error);
         if is_null(loop) { return Result::Err.(unsafe *error); }

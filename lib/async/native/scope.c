@@ -1,6 +1,9 @@
 #include "scope.h"
 
+#include <errno.h>
 #include <stdlib.h>
+
+#define KABLE_ENOMEM (-ENOMEM)
 
 enum { TIMER, PAIR, OPERATION };
 /* Matches the event bridge in async/lib.kur. */
@@ -16,9 +19,11 @@ typedef size_t (*policy_event)(uint8_t *, uint8_t, size_t);
 
 typedef struct Scope Scope;
 
+static void cancel_timer(Scope *scope, uint8_t *timer);
+
 typedef struct {
     Scope *scope;
-    KableTimer *timer;
+    uint8_t *timer;
     uint8_t *operation;
     KableOperationStart start;
     KableOperationStop stop;
@@ -29,7 +34,7 @@ typedef struct {
 } Node;
 
 struct Scope {
-    KableTimer *deadline;
+    uint8_t *deadline;
     void (*done)(void *);
     void *context;
     Node *nodes;
@@ -40,6 +45,8 @@ struct Scope {
     policy_add_pair add_pair;
     policy_event event;
     uint64_t deadline_ms;
+    KableTimerStart timer_start;
+    KableTimerCancel timer_cancel;
     int start_error;
     int invalid_plan;
     int driven;
@@ -131,7 +138,7 @@ static void cancel_operations(Scope *scope) {
     size_t id;
     while ((id = report(scope, TAKE_CANCEL, 0)) != SIZE_MAX) {
         Node *node = &scope->nodes[id];
-        if (node->kind == TIMER) kable_timer_cancel(node->timer);
+        if (node->kind == TIMER) cancel_timer(scope, node->timer);
         else if (node->kind == OPERATION && node->active) {
             node->active = 0;
             if (!node->stop(node->operation)) report(scope, RETIRED, id);
@@ -144,6 +151,10 @@ static void notify_joined(Scope *scope) {
     void (*done)(void *) = scope->done;
     scope->done = NULL;
     done(scope->context);
+}
+
+static void cancel_timer(Scope *scope, uint8_t *timer) {
+    if (timer) scope->timer_cancel(timer);
 }
 
 static void deadline_ready(void *context) {
@@ -168,7 +179,7 @@ static void deadline_closed(void *context, int fired) {
 
 static void settle_leaf(Node *node) {
     Scope *scope = node->scope;
-    if (report(scope, COMPLETE, node->id)) kable_timer_cancel(scope->deadline);
+    if (report(scope, COMPLETE, node->id)) cancel_timer(scope, scope->deadline);
     cancel_operations(scope);
 }
 
@@ -195,7 +206,7 @@ static void operation_done(uint8_t *context) {
 static void cancel_scope(Scope *scope) {
     report(scope, CANCEL, 0);
     cancel_operations(scope);
-    kable_timer_cancel(scope->deadline);
+    cancel_timer(scope, scope->deadline);
 }
 
 void kable_scope_cancel(uint8_t *raw) {
@@ -205,15 +216,9 @@ void kable_scope_cancel(uint8_t *raw) {
     notify_joined(scope);
 }
 
-uint8_t kable_scope_budget_expired(uint8_t *raw) {
-    Scope *scope = (Scope *)raw;
-    if (!scope || !scope->deadline_ms || kable_now_millis() < scope->deadline_ms) return 0;
-    scope->deadline_expired = 1;
-    return 1;
-}
-
-int kable_scope_start(uint8_t *raw, size_t root, KableReactor *reactor, uint64_t end_ms,
-    uint8_t timed, void (*done)(void *), void *context) {
+int kable_scope_start(uint8_t *raw, size_t root, uint8_t *native, KableTimerStart timer_start,
+    KableTimerCancel timer_cancel, uint64_t now, uint64_t end_ms, uint8_t timed,
+    void (*done)(void *), void *context) {
     Scope *scope = (Scope *)raw;
     if (!scope || scope->driven) return 0;
     scope->driven = 1;
@@ -223,8 +228,8 @@ int kable_scope_start(uint8_t *raw, size_t root, KableReactor *reactor, uint64_t
         scope->invalid_plan = 1;
         return 0;
     }
-    kable_reactor_refresh(reactor);
-    uint64_t now = timed ? kable_now_millis() : 0;
+    scope->timer_start = timer_start;
+    scope->timer_cancel = timer_cancel;
     if (timed && end_ms <= now) {
         scope->deadline_expired = 1;
         report(scope, CANCEL, 0);
@@ -235,18 +240,18 @@ int kable_scope_start(uint8_t *raw, size_t root, KableReactor *reactor, uint64_t
     scope->context = context;
 
     if (timed) {
-        scope->start_error = kable_timer_start(reactor, end_ms - now, deadline_ready, deadline_closed,
+        scope->start_error = scope->timer_start(native, end_ms - now, deadline_ready, deadline_closed,
             scope, &scope->deadline);
         if (scope->start_error == 0) report(scope, STARTED, PARENT_TIMER_ID);
     }
     for (size_t i = 0; i < scope->count && scope->start_error == 0; i++) {
         Node *node = &scope->nodes[i];
         if (node->kind == TIMER) {
-            scope->start_error = kable_timer_start(reactor, node->ms, timer_ready,
+            scope->start_error = scope->timer_start(native, node->ms, timer_ready,
                 clear_timer, node, &node->timer);
             if (scope->start_error == 0) report(scope, STARTED, node->id);
         } else if (node->kind == OPERATION) {
-            scope->start_error = node->start(node->operation, (uint8_t *)kable_reactor_native(reactor), operation_done, (uint8_t *)node);
+            scope->start_error = node->start(node->operation, native, operation_done, (uint8_t *)node);
             if (scope->start_error == 0) {
                 node->active = 1;
                 report(scope, STARTED, node->id);

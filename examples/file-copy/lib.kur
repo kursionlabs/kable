@@ -1,3 +1,4 @@
+use uv::Uv;
 use async::{FileChunks!, OutputFile!, Runner!, create_file, open_file, with_runner};
 use std::io::{eprint, stderr};
 use std::option::{Option, Result};
@@ -7,7 +8,7 @@ use std::str::Str;
 use std::time::Duration;
 use task::{Completion, WriteItem, Pull, TransferStep};
 
-fn transfer(&mut runner: Runner!, &mut source: FileChunks!, &mut destination: OutputFile!, deadline: Option[Duration]) -> bool {
+fn transfer(&mut runner: Runner![Uv], &mut source: FileChunks!, &mut destination: OutputFile!, deadline: Option[Duration]) -> bool {
     while &mut source.remaining() != 0 {
         let (next, step) = &mut runner.run(source.forward_next(destination));
         source = next;
@@ -45,7 +46,7 @@ fn transfer(&mut runner: Runner!, &mut source: FileChunks!, &mut destination: Ou
     true
 }
 
-fn copy(&mut runner: Runner!, source: Str['static], destination: Str['static], deadline: Option[Duration]) -> i32 {
+fn copy(&mut runner: Runner![Uv], source: Str['static], destination: Str['static], deadline: Option[Duration]) -> i32 {
     let mut input = match &mut runner.run(open_file(&(), source)) {
         Ready(file) => file,
         TimedOut | Cancelled => { eprint("file-copy: source open cancelled\n"); return 1; },
@@ -90,5 +91,5 @@ fn main(args: Args) -> i32 {
             None => return usage(),
         },
     };
-    with_runner(|&mut runner| copy(&mut runner, source, destination, deadline))
+    with_runner(Uv::new(), |&mut runner| copy(&mut runner, source, destination, deadline))
 }

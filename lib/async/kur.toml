@@ -1,7 +1,7 @@
 [package]
 name="async"
 source_root="."
-c_sources=["native/reactor_uv.c", "native/scope.c", "native/sched.c", "native/file.c"]
+c_sources=["native/scope.c", "native/sched.c", "native/file.c"]
 link_flags=["-luv"]
 
 [dependencies.std]
@@ -9,3 +9,6 @@ path="../../../kursal/lib/std"
 
 [dependencies.task]
 path="../task"
+
+[dependencies.reactor]
+path="../reactor"

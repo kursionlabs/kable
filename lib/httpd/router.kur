@@ -2,6 +2,7 @@
 //! the handler, serves HEAD with the GET handler, and answers 405 with an Allow
 //! header or 404 when nothing fits. Every handler is given the same context, so
 //! shared state, or `()` when there is none, is just a copyable value.
+use uv::Uv;
 use async::Runner!;
 use http::{Method, Response!};
 use package::{Config, Request!, serve_until_terminated_with};
@@ -14,7 +15,7 @@ use std::str::Str;
 
 /// A handler waits with the runner, reads the request, and returns the response.
 forall C.
-struct Route { path: Str['static], method: Method, handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response! }
+struct Route { path: Str['static], method: Method, handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response! }
 
 forall C.
 struct Router! { routes: OwnedVec![Route[C]] }
@@ -23,20 +24,20 @@ forall C.
 impl Router![C] {
     fn new() -> Router![C] { Router!.{ routes: OwnedVec!::new[Route[C]]() } }
 
-    fn get(self, path: Str['static], handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response!) -> Router![C] {
+    fn get(self, path: Str['static], handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response!) -> Router![C] {
         self.add(path, Method::Get, handler)
     }
 
-    fn post(self, path: Str['static], handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response!) -> Router![C] {
+    fn post(self, path: Str['static], handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response!) -> Router![C] {
         self.add(path, Method::Post, handler)
     }
 
-    fn patch(self, path: Str['static], handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response!) -> Router![C] {
+    fn patch(self, path: Str['static], handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response!) -> Router![C] {
         self.add(path, Method::Patch, handler)
     }
 
     fn add(self, path: Str['static], method: Method,
-        handler: fn(&mut _: Runner!, C, &mut _: Request!) -> Response!) -> Router![C] {
+        handler: fn(&mut _: Runner![Uv], C, &mut _: Request!) -> Response!) -> Router![C] {
         let mut { routes } = self;
         &mut routes.push(Route.{ path, method, handler });
         Router!.{ routes }
@@ -69,7 +70,7 @@ struct Table { cell: *u8 }
 /// Finds the handler for the request and calls it. The table is read without
 /// waiting, so no other task can be using it at the same moment.
 forall C where Copy[C].
-fn dispatch(table: Table[C], &mut runner: Runner!, context: C, &mut request: Request!) -> Response! {
+fn dispatch(table: Table[C], &mut runner: Runner![Uv], context: C, &mut request: Request!) -> Response! {
     let mut routes = unsafe *(unsafe (table.cell as *OwnedVec![Route[C]]));
     let requested = method_bit(&request.method());
     let mut allowed = 0u8;
@@ -93,7 +94,7 @@ fn dispatch(table: Table[C], &mut runner: Runner!, context: C, &mut request: Req
 
 /// Serves the routes until SIGINT or SIGTERM, as `serve_until_terminated_with` does.
 forall C where Copy[C].
-fn serve_routes_with(&mut runner: Runner!, listener: Listener!, config: Config, context: C, router: Router![C]) {
+fn serve_routes_with(&mut runner: Runner![Uv], listener: Listener!, config: Config, context: C, router: Router![C]) {
     let { routes } = router;
     let cell = HeapAllocator::alloc(sizeof[OwnedVec![Route[C]]]()).into_raw();
     unsafe *(unsafe (cell as *OwnedVec![Route[C]])) = routes;
@@ -107,6 +108,6 @@ fn serve_routes_with(&mut runner: Runner!, listener: Listener!, config: Config, 
 
 /// Serves the routes with the default `Config`.
 forall C where Copy[C].
-fn serve_routes(&mut runner: Runner!, listener: Listener!, context: C, router: Router![C]) {
+fn serve_routes(&mut runner: Runner![Uv], listener: Listener!, context: C, router: Router![C]) {
     serve_routes_with(&mut runner, listener, Config::default(), context, router)
 }

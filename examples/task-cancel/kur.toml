@@ -13,3 +13,5 @@ path="../../lib/task"
 [dependencies.async]
 path="../../lib/async"
 
+[dependencies.uv]
+path="../../lib/uv"

@@ -1,5 +1,6 @@
 use std::fmt::Write;
-use async::{Scope!, run, run_with_deadline};
+use async::Scope!;
+use uv::{run, run_with_deadline};
 use std::buffer::Buffer!;
 use std::option::Option;
 use std::process::trap;

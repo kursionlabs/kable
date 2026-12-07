@@ -15,3 +15,6 @@ path="../../lib/async"
 
 [dependencies.socket]
 path="../../lib/socket"
+
+[dependencies.uv]
+path="../../lib/uv"
