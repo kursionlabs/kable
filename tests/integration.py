@@ -1255,6 +1255,8 @@ def check_sim_examples(directory):
                         b"  try 2: timed out at t=50\n  try 3: cut by the overall budget at t=70\n  gave up after 70 ms\n"
                         b"  sockets left open: 0\n",
         "fan-out": b"worker 1 ended first, at t=10\nresults: -1 7 -1, done at t=10\n",
+        "bounded-channel": b"sum=36 (in order), producer's last send at t=50, consumer done at t=80, left over 0\n",
+        "connection-pool": b"4 served, 1 gave up: 41 (41 = yes), done at t=40, connections back in the pool: 2\n",
         "tcp-proxy": b"client sent 12 and got 12 back; server echoed 12; proxy moved 24; sockets left open: 0\n",
     }
     for name, output in expected.items():

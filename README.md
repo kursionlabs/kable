@@ -57,7 +57,7 @@ Each package is one word and usable on its own. The design, with the reasoning b
 | `tcp` | `listen`, `accept`, `connect`, `read`, `write`, `shutdown`, `close` as plans. |
 | `fsio` | `open`, `size`, `read_at`, `write_at`, `close` as plans. `Mode::ReadBeneath` refuses paths that leave the working directory. |
 | `signal` | `termination()`: a plan that completes on SIGINT or SIGTERM with the signal number. |
-| `sync` | `State!` and `Shared`: a fair lock whose capability token is a linear value. |
+| `sync` | `State!` and `Shared`: a fair lock whose capability token is a linear value, and a condition (`wait`, `notify_one`, `notify_all`). |
 | `uvio` | The libuv backend. The C shim only records completions. |
 | `sim` | A deterministic backend: virtual clock, in-process network, in-memory files. |
 | `http`, `httpd`, `json` | HTTP types and parsing, the server and router, and the JSON codec. |
@@ -144,10 +144,17 @@ takes the write capability with `lock`, which parks while another task holds it 
 order they asked, and returns it with `unlock`. `update` needs the capability, so two accesses cannot
 overlap, and a nested update is a compile error. `with(&mut rt, |&mut value| ...)` holds the lock for one
 call that cannot wait. `acquire()` is the same wait as a plan, for a task that is a state machine. The
-wait of `lock` can be cancelled (a deadline or a stop request): it then answers `None`, the task leaves the
+wait of `lock` can be cancelled (a deadline or a stop request): it then answers `Cancelled`, the task leaves the
 line, and a token `unlock` had already reserved for it is not lost. `with` shields its wait, since its
 closure must run exactly once; `try_with` is the cancellable form for a closure that captures nothing linear (`where Copy[Env]`), and answers
-`None` if the wait was cut short; use it or `lock` where a stuck lock must not hang the task.
+`Cancelled` if the wait was cut short; use it or `lock` where a stuck lock must not hang the task.
+
+Each state also has one condition. `shared.wait(&mut rt, token)` lets go of the lock, parks until
+`notify_one(&mut rt, &token)` or `notify_all` (which take the token by lend, so the notifier holds the lock),
+then takes the lock again and returns the token with an `Outcome[()]`: `Done` if notified, `Cancelled` if a
+deadline or stop cut the wait first. The token always comes back, so a cut wait unwinds with the lock held.
+Waiters wake in order and must recheck their condition in a loop. `examples/bounded-channel` and
+`examples/connection-pool` are built on it.
 
 ### Backends and testing without a network
 

@@ -125,6 +125,74 @@ fn cancelling(&mut rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
     failed
 }
 
+/// A condition: consumers wait for items, a producer adds them and notifies. Waiters wake in order, each
+/// rechecks the state, and a wait cut by a deadline comes back holding the lock with `Cancelled`.
+forall 'k.
+fn consume(&mut rt: Runner!, line: Shared[u32, 'k]) -> u32 {
+    let mut token = match line.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    let mut have = line.update(&mut token, |&mut n| n);
+    while have == 0u32 {
+        let (back, how) = line.wait(&mut rt, token);
+        token = back;
+        match how { Done(u) => (), Failed(code) => trap(), Cancelled => trap() }
+        have = line.update(&mut token, |&mut n| n);
+    }
+    line.update(&mut token, |&mut n| { n = n - 1u32; });
+    line.unlock(&mut rt, token);
+    have
+}
+
+forall 'k.
+fn condition(&mut rt: Runner!, line: Shared[u32, 'k]) -> u32 {
+    let mut failed = 0u32;
+    let base = (&mut rt.now()) as u32;
+    let mut exists 's. scope = open_scope();
+    // Three consumers wait on an empty line; two items arrive, then a third: all three finish, and the
+    // clock shows each woke only when its item came.
+    let a = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { consume(&mut lane, line); (&mut lane.now()) as u32 });
+    let b = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { consume(&mut lane, line); (&mut lane.now()) as u32 });
+    let c = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { consume(&mut lane, line); (&mut lane.now()) as u32 });
+    run(&mut rt, sleep(10u64));
+    let mut times = 0u32;
+    let mut round = 0u32;
+    while round < 3u32 {
+        let mut token = match line.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+        line.update(&mut token, |&mut n| { n = n + 1u32; });
+        line.notify_one(&mut rt, &token);
+        line.unlock(&mut rt, token);
+        run(&mut rt, sleep(10u64));
+        round = round + 1u32;
+    }
+    let ta = &mut scope.collect(&mut rt, a);
+    let tb = &mut scope.collect(&mut rt, b);
+    let tc = &mut scope.collect(&mut rt, c);
+    // Served in the order they waited: 10, 20, 30.
+    if ta != base + 10u32 || tb != base + 20u32 || tc != base + 30u32 { failed = failed + 1u32; }
+    // A wait cut by a deadline gives the lock back held, as Cancelled, and leaves the line.
+    let mut token = match line.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    let start = &mut rt.now();
+    let (back, how) = &mut rt.within(15u64, |&mut inner| -> (Exclusive!['k], Outcome[()]) { line.wait(&mut inner, token) });
+    token = back;
+    match how { Cancelled => (), Done(u) => { failed = failed + 1u32; }, Failed(code) => { failed = failed + 1u32; } }
+    if (&mut rt.now()) - start != 15u64 { failed = failed + 1u32; }
+    // Nobody is left in line to wake, and the token is still usable.
+    if line.notify_one(&mut rt, &token) { failed = failed + 1u32; }
+    line.unlock(&mut rt, token);
+    // notify_all wakes every waiter at once.
+    let w1 = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { consume(&mut lane, line) });
+    let w2 = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { consume(&mut lane, line) });
+    run(&mut rt, sleep(5u64));
+    let mut token = match line.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    line.update(&mut token, |&mut n| { n = 2u32; });
+    let woken = line.notify_all(&mut rt, &token);
+    line.unlock(&mut rt, token);
+    if woken != 2u32 { failed = failed + 1u32; }
+    &mut scope.collect(&mut rt, w1);
+    &mut scope.collect(&mut rt, w2);
+    scope.close();
+    failed
+}
+
 fn main() -> i32 {
     with_runner(Sim!::new(), |&mut rt| -> i32 {
         let exists 'k. (state, counter) = State!::open(&mut rt, 0u32);
@@ -141,6 +209,9 @@ fn main() -> i32 {
         let exists 'h. (gone, lock) = State!::open(&mut rt, 0u32);
         let cancelled = cancelling(&mut rt, lock);
         gone.into_inner(&mut rt);
-        if total == 50u32 && outcome.hog == 30u32 && outcome.saw < 10u32 && seen == 7u32 && cancelled == 0u32 { 0i32 } else { 1i32 }
+        let exists 'm. (monitor, line) = State!::open(&mut rt, 0u32);
+        let conditioned = condition(&mut rt, line);
+        monitor.into_inner(&mut rt);
+        if total == 50u32 && outcome.hog == 30u32 && outcome.saw < 10u32 && seen == 7u32 && cancelled == 0u32 && conditioned == 0u32 { 0i32 } else { 1i32 }
     })
 }

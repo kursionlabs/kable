@@ -38,11 +38,11 @@ struct Gate { r: CellRef }
 
 /// The owner of shared state. It can end only once every task is done with it.
 forall S, 'k.
-struct State! { allocation: Allocation![S, 'k], gate: Gate['k] }
+struct State! { allocation: Allocation![S, 'k], gate: Gate['k], cond: Gate['k] }
 
 /// A copyable reference to shared state.
 forall S, 'k.
-struct Shared { value: Ref[S, 'k], gate: Gate['k] }
+struct Shared { value: Ref[S, 'k], gate: Gate['k], cond: Gate['k] }
 
 /// The cell behind a gate. Valid until `into_inner`, and no other task runs while a step uses it.
 forall 'k.
@@ -62,7 +62,11 @@ impl State![S] {
         let cell = unsafe (raw as *Cell!['k]);
         unsafe *cell = Cell!.{ token: Option::Some.(token), reserved: false, head: null(), tail: null() };
         let gate = Gate.{ r: &mut rt.cell_new(raw) };
-        pack 'k. (State!.{ allocation, gate }, Shared.{ value, gate })
+        // The condition's line of waiters is a cell of its own (it never holds a token).
+        let craw = HeapAllocator::alloc(sizeof[Cell!['k]]()).into_raw();
+        unsafe *(unsafe (craw as *Cell!['k])) = Cell!.{ token: Option::None, reserved: false, head: null(), tail: null() };
+        let cond = Gate.{ r: &mut rt.cell_new(craw) };
+        pack 'k. (State!.{ allocation, gate, cond }, Shared.{ value, gate, cond })
     }
 }
 
@@ -72,9 +76,14 @@ impl State![S, 'k] {
     /// a task still holds the lock or waits for it, which the caller avoids by ending every task
     /// first (`runner.drain`).
     fn into_inner(self, &mut rt: Runner!) -> S {
-        let { allocation, gate } = self;
+        let { allocation, gate, cond } = self;
         let { token, reserved, head, tail } = unsafe *cell(&mut rt, gate);
         if !is_null(head) || reserved { trap(); }
+        let { token: none, reserved: unused, head: chead, tail: ctail } = unsafe *cell(&mut rt, cond);
+        if !is_null(chead) { trap(); }
+        match none { Some(extra) => trap(), None => () }
+        let craw = &mut rt.cell_drop(cond.r);
+        (unsafe HeapAllocator::adopt_raw(craw)).dispose();
         let token = match token {
             Some(token) => token,
             None => trap(),
@@ -223,11 +232,73 @@ instance Plan[Acquire!['k] -> Outcome[Exclusive!['k]]] {
     }
 }
 
+/// Waits to be notified: queued on a condition's line, completed by `notify_one` / `notify_all`.
+forall 'k.
+struct Parked! { gate: Gate['k], op: Flight! }
+
+forall 'k.
+instance Plan[Parked!['k] -> Outcome[()]] {
+    fn stage(&mut task: Parked!['k], &mut rt: Runner!) { }
+    fn watch(&mut task: Parked!['k], &mut rt: Runner!, who: Waiter) { &mut rt.watch((&task.op.id()), who); }
+    fn ready(&mut task: Parked!['k], &mut rt: Runner!) -> bool { &mut rt.op_done((&task.op.id())) }
+    // Still in line: leave it and end as cancelled. Already chosen by a notify: the notification stands.
+    fn cancel(&mut task: Parked!['k], &mut rt: Runner!) {
+        if unqueue(&mut rt, task.gate, (&task.op.id())) { &mut rt.cancel(&task.op); }
+    }
+    fn collect(task: Parked!['k], &mut rt: Runner!) -> Outcome[()] {
+        let { gate, op } = task;
+        let status = &mut rt.op_status((&op.id()));
+        &mut rt.release(op);
+        if status >= 0i32 { Outcome::Done.(()) } else { Outcome::from_failure(status) }
+    }
+}
+
 forall S, 'k where Sized[S].
 impl Shared[S, 'k] {
+    /// Waits on the state's condition: gives up the lock, parks until another task calls `notify_one`
+    /// or `notify_all`, then takes the lock again and returns the token. Check the condition in a
+    /// loop, since another task may have changed the state before this one got the lock back.
+    ///
+    /// The token always comes back, so the caller can unwind with the lock held. The outcome is
+    /// `Done` when notified, and `Cancelled` when the wait was cut (a stop request or a deadline)
+    /// before any notify; the lock is re-taken under a shield either way, so that wait is not cut.
+    /// Waiting and being notified cannot miss each other: the task is in line before it lets go.
+    fn wait(self, &mut rt: Runner!, token: Exclusive!['k]) -> (Exclusive!['k], Outcome[()]) {
+        let op = &mut rt.new_flight();
+        enqueue(&mut rt, self.cond, (&op.id()));
+        self.unlock(&mut rt, token);
+        let outcome = run(&mut rt, Parked!.{ gate: self.cond, op });
+        let back = match &mut rt.shielded(|&mut lane| -> Outcome[Exclusive!['k]] { self.lock(&mut lane) }) {
+            Done(held) => held,
+            Failed(code) => trap(),
+            Cancelled => trap(),
+        };
+        (back, outcome)
+    }
+
+    /// Wakes the longest waiter on the condition, if any. Taking `&token` means the caller holds the
+    /// lock, so the state it changed is what the waiter will see. Gives whether someone was woken.
+    fn notify_one(self, &mut rt: Runner!, &token: Exclusive!['k]) -> bool {
+        match dequeue(&mut rt, self.cond) {
+            Some(id) => {
+                // Caller: `id` is a waiter's op from `wait`, completed here once.
+                unsafe &mut rt.complete(id);
+                true
+            },
+            None => false,
+        }
+    }
+
+    /// Wakes every waiter on the condition. Gives how many.
+    fn notify_all(self, &mut rt: Runner!, &token: Exclusive!['k]) -> u32 {
+        let mut woken = 0u32;
+        while self.notify_one(&mut rt, &token) { woken = woken + 1u32; }
+        woken
+    }
+
     /// The plan that takes the write capability, parking while another task holds it.
     fn acquire(self) -> Acquire!['k] {
-        let { value, gate } = self;
+        let { value, gate, cond } = self;
         Acquire!.{ gate, op: Flight!::empty(), token: Option::None }
     }
 
@@ -238,7 +309,7 @@ impl Shared[S, 'k] {
 
     /// Returns the capability, handing it to the longest waiter if there is one.
     fn unlock(self, &mut rt: Runner!, token: Exclusive!['k]) {
-        let { value, gate } = self;
+        let { value, gate, cond } = self;
         match dequeue(&mut rt, gate) {
             Some(id) => {
                 store(&mut rt, gate, token, true);

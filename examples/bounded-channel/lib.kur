@@ -1,0 +1,126 @@
+//! A bounded channel with backpressure and close, built on `sync`'s lock and condition, run on the
+//! virtual clock. A fast producer sends into a channel of two; a slow consumer takes one item per
+//! 10 ms. The producer is held back by the full channel, so its pace is the consumer's. Closing the
+//! channel wakes everyone: the consumer drains what is left, then sees the end.
+//!
+//! What this shows: the condition is enough to build the channel in about 40 lines, in user code.
+//! The limit is that a state has one condition, so "not full" and "not empty" share it and every
+//! change wakes everybody (`notify_all`); each waiter rechecks and goes back to sleep if it has to.
+use fiber::spawn;
+use runtime::{open_scope, run, sleep, with_runner, Runner!};
+use sim::Sim!;
+use std::collections::vec::OwnedVec!;
+use std::fmt::Write;
+use std::io::stdout;
+use std::option::Option;
+use std::process::trap;
+use sync::{Shared, State!};
+
+struct Chan! { items: OwnedVec![u32], capacity: usize, closed: bool }
+
+/// Sends `value`, waiting while the channel is full. False if the channel was closed.
+forall 'k.
+fn send(&mut rt: Runner!, chan: Shared[Chan!, 'k], value: u32) -> bool {
+    let mut token = match chan.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    let mut full = chan.update(&mut token, |&mut c| (&mut c.items.len()) >= c.capacity && !c.closed);
+    while full {
+        let (back, how) = chan.wait(&mut rt, token);
+        token = back;
+        match how { Done(unit) => (), Failed(code) => trap(), Cancelled => trap() }
+        full = chan.update(&mut token, |&mut c| (&mut c.items.len()) >= c.capacity && !c.closed);
+    }
+    let open = chan.update(&mut token, |&mut c| !c.closed);
+    if open {
+        chan.update(&mut token, |&mut c| { &mut c.items.push(value); });
+        chan.notify_all(&mut rt, &token);
+    }
+    chan.unlock(&mut rt, token);
+    open
+}
+
+/// Takes the oldest item, waiting while the channel is empty. `None` once it is closed and drained.
+forall 'k.
+fn recv(&mut rt: Runner!, chan: Shared[Chan!, 'k]) -> Option[u32] {
+    let mut token = match chan.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    let mut idle = chan.update(&mut token, |&mut c| (&mut c.items.len()) == 0usize && !c.closed);
+    while idle {
+        let (back, how) = chan.wait(&mut rt, token);
+        token = back;
+        match how { Done(unit) => (), Failed(code) => trap(), Cancelled => trap() }
+        idle = chan.update(&mut token, |&mut c| (&mut c.items.len()) == 0usize && !c.closed);
+    }
+    let item = chan.update(&mut token, |&mut c| &mut c.items.remove(0usize));
+    if item.is_some() { chan.notify_all(&mut rt, &token); }
+    chan.unlock(&mut rt, token);
+    item
+}
+
+forall 'k.
+fn close(&mut rt: Runner!, chan: Shared[Chan!, 'k]) {
+    let mut token = match chan.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    chan.update(&mut token, |&mut c| { c.closed = true; });
+    chan.notify_all(&mut rt, &token);
+    chan.unlock(&mut rt, token);
+}
+
+/// Sends 1..=count, then closes. Gives the time the last send went through.
+forall 'k.
+fn producer(&mut rt: Runner!, chan: Shared[Chan!, 'k], count: u32) -> u32 {
+    let mut next = 1u32;
+    while next <= count {
+        send(&mut rt, chan, next);
+        next = next + 1u32;
+    }
+    let done = (&mut rt.now()) as u32;
+    close(&mut rt, chan);
+    done
+}
+
+/// Takes items, 10 ms apart, until the end. Gives the sum, and keeps the order check in the high bits.
+forall 'k.
+fn consumer(&mut rt: Runner!, chan: Shared[Chan!, 'k]) -> u32 {
+    let mut sum = 0u32;
+    let mut last = 0u32;
+    let mut ordered = true;
+    let mut live = true;
+    while live {
+        match recv(&mut rt, chan) {
+            Some(item) => {
+                if item != last + 1u32 { ordered = false; }
+                last = item;
+                sum = sum + item;
+                run(&mut rt, sleep(10u64));
+            },
+            None => { live = false; },
+        }
+    }
+    if ordered { sum } else { 0u32 }
+}
+
+/// Runs the pair (a function generic over the brand, since a closure cannot mention a brand opened in
+/// its own block). Gives when the producer's last send went through, the consumer's sum, and the end time.
+forall 'k.
+fn session(&mut rt: Runner!, chan: Shared[Chan!, 'k]) -> (u32, u32, u64) {
+    let mut exists 's. scope = open_scope();
+    let sender = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { producer(&mut lane, chan, 8u32) });
+    let taker = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { consumer(&mut lane, chan) });
+    let sent_at = &mut scope.collect(&mut rt, sender);
+    let sum = &mut scope.collect(&mut rt, taker);
+    let end = &mut rt.now();
+    scope.close();
+    (sent_at, sum, end)
+}
+
+fn main() -> i32 {
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
+        let exists 'k. (state, chan) = State!::open(&mut rt, Chan!.{ items: OwnedVec![u32]::new(), capacity: 2usize, closed: false });
+        let (sent_at, sum, end) = session(&mut rt, chan);
+        let left = state.into_inner(&mut rt);
+        let { items, capacity, closed } = left;
+        let mut items = items;
+        let remaining = &mut items.len();
+        items.dispose();
+        f"sum={sum} (in order), producer's last send at t={sent_at}, consumer done at t={end}, left over {remaining}\n".write(stdout()).dispose();
+        if sum == 36u32 && remaining == 0usize && closed { 0i32 } else { 1i32 }
+    })
+}

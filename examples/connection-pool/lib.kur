@@ -1,0 +1,96 @@
+//! A connection pool on `sync`'s lock and condition, on the virtual clock: two connections, five
+//! tasks. A task borrows one, holds it for 20 ms, and returns it; a task that cannot get one within its
+//! budget gives up, and its wait leaves the line without losing anybody's turn.
+//!
+//! What this shows: waiting for a resource with a deadline is the same `within` as everywhere else.
+//! A wait that is cut comes back *holding the lock* (`wait` always returns the token), so the code can
+//! unwind in the ordinary way: check, unlock, report.
+use fiber::spawn;
+use runtime::{open_scope, run, sleep, with_runner, Outcome, Runner!};
+use sim::Sim!;
+use std::collections::vec::OwnedVec!;
+use std::fmt::Write;
+use std::io::stdout;
+use std::option::Option;
+use std::process::trap;
+use sync::{Shared, State!};
+
+struct Pool! { free: OwnedVec![u32] }
+
+/// Borrows a connection (its id), waiting while none is free. `None` if the wait was cut first.
+forall 'k.
+fn borrow(&mut rt: Runner!, pool: Shared[Pool!, 'k]) -> Option[u32] {
+    let mut token = match pool.lock(&mut rt) { Done(held) => held, Failed(code) => { return Option::None; }, Cancelled => { return Option::None; } };
+    let mut empty = pool.update(&mut token, |&mut p| (&mut p.free.len()) == 0usize);
+    let mut cut = false;
+    while empty && !cut {
+        let (back, how) = pool.wait(&mut rt, token);
+        token = back;
+        match how { Done(unit) => (), Failed(code) => { cut = true; }, Cancelled => { cut = true; } }
+        empty = pool.update(&mut token, |&mut p| (&mut p.free.len()) == 0usize);
+    }
+    let got = if empty { Option::None } else { pool.update(&mut token, |&mut p| &mut p.free.remove(0usize)) };
+    pool.unlock(&mut rt, token);
+    got
+}
+
+/// Returns a connection and wakes the waiters.
+forall 'k.
+fn give_back(&mut rt: Runner!, pool: Shared[Pool!, 'k], id: u32) {
+    let mut token = match pool.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    pool.update(&mut token, |&mut p| { &mut p.free.push(id); });
+    pool.notify_all(&mut rt, &token);
+    pool.unlock(&mut rt, token);
+}
+
+/// Borrows within `budget` ms, holds it 20 ms, returns it. Gives the id it used, or 0 if it gave up.
+forall 'k.
+fn client(&mut rt: Runner!, pool: Shared[Pool!, 'k], budget: u64) -> u32 {
+    let got = &mut rt.within(budget, |&mut lane| -> Option[u32] { borrow(&mut lane, pool) });
+    match got {
+        Some(id) => {
+            run(&mut rt, sleep(20u64));
+            give_back(&mut rt, pool, id);
+            id
+        },
+        None => 0u32,
+    }
+}
+
+forall 'k.
+fn session(&mut rt: Runner!, pool: Shared[Pool!, 'k]) -> (u32, u64) {
+    let mut exists 's. scope = open_scope();
+    let a = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 100u64) });
+    let b = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 100u64) });
+    let c = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 100u64) });
+    let d = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 10u64) });
+    let e = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 100u64) });
+    let ra = &mut scope.collect(&mut rt, a);
+    let rb = &mut scope.collect(&mut rt, b);
+    let rc = &mut scope.collect(&mut rt, c);
+    let rd = &mut scope.collect(&mut rt, d);
+    let re = &mut scope.collect(&mut rt, e);
+    let end = &mut rt.now();
+    scope.close();
+    // Ids 1 and 2 are the connections: the four that got one used them, and the fifth gave up.
+    let served = (if ra > 0u32 { 1u32 } else { 0u32 }) + (if rb > 0u32 { 1u32 } else { 0u32 }) + (if rc > 0u32 { 1u32 } else { 0u32 })
+        + (if re > 0u32 { 1u32 } else { 0u32 });
+    (served * 10u32 + (if rd == 0u32 { 1u32 } else { 0u32 }), end)
+}
+
+fn main() -> i32 {
+    with_runner(Sim!::new(), |&mut rt| -> i32 {
+        let mut free = OwnedVec![u32]::new();
+        &mut free.push(1u32);
+        &mut free.push(2u32);
+        let exists 'k. (state, pool) = State!::open(&mut rt, Pool!.{ free });
+        let (outcome, end) = session(&mut rt, pool);
+        let left = state.into_inner(&mut rt);
+        let { free } = left;
+        let mut free = free;
+        let back = &mut free.len();
+        free.dispose();
+        f"4 served, 1 gave up: {outcome} (41 = yes), done at t={end}, connections back in the pool: {back}\n".write(stdout()).dispose();
+        if outcome == 41u32 && end == 40u64 && back == 2usize { 0i32 } else { 1i32 }
+    })
+}
