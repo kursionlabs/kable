@@ -1,43 +1,34 @@
 //! Deterministic driver for timer plans. Each step advances to the next event.
 use std::collections::vec::OwnedVec!;
-use std::heap::HeapAllocator;
-use std::mem::{alloca, sizeof};
 use std::option::Option;
-use std::ptr::null;
 use std::time::Duration;
 use task::Failure;
 use task::driver::{Pair, Plan, DrivePlan, Resolution, Resource, ScopeState!, StageResult, prepare};
 
-struct Virtual! { raw: *u8 }
+/// The whole simulation: the scope policy, one node per registered timer, and the clock.
+/// It is plain owned state, passed by `&mut`, so nothing here needs `unsafe`.
+struct Virtual! {
+    policy: ScopeState!,
+    nodes: OwnedVec![Node],
+    invalid: bool,
+    clock: Duration,
+}
 export Virtual! as Scope!;
 
 enum Node { Empty, Timer(Duration) }
 
-struct State! {
-    policy: ScopeState!,
-    nodes: OwnedVec![Node],
-    invalid: bool,
-    clock: *Duration,
-    deadline: Option[Duration],
-}
-
 fn new_scope() -> Virtual! {
-    let raw = HeapAllocator::alloc(sizeof[State!]()).into_raw();
-    unsafe *(unsafe (raw as *State!)) = State!.{ policy: ScopeState!::new(), nodes: OwnedVec!::new(),
-        invalid: false, clock: null(), deadline: Option::None };
-    Virtual!.{ raw }
+    Virtual!.{ policy: ScopeState!::new(), nodes: OwnedVec!::new(), invalid: false,
+        clock: Duration::from_nanos(0) }
 }
 
 forall Env where Copy[Env].
 fn register_node(&mut scope: Virtual!, node: Node,
     register: closure[Env](&mut _: ScopeState!) -> Option[usize]) -> Option[usize] {
-    let mut { raw } = scope;
-    let address = unsafe (raw as *State!);
-    let mut { policy, nodes, invalid, ..rest } = unsafe *address;
+    let mut { policy, nodes, invalid, clock } = scope;
     let id = if invalid { Option::None } else { register(&mut policy) };
     if id.is_some() { &mut nodes.push(node); }
-    unsafe *address = State!.{ policy, nodes, invalid: id.is_none(), ..rest };
-    scope = Virtual!.{ raw };
+    scope = Virtual!.{ policy, nodes, invalid: id.is_none(), clock };
     id
 }
 
@@ -51,12 +42,9 @@ instance DrivePlan[Virtual!] {
     }
 
     fn result(&mut scope: Virtual!, id: Option[usize]) -> Resolution {
-        let mut { raw } = scope;
-        let address = unsafe (raw as *State!);
-        let mut { policy, invalid, ..rest } = unsafe *address;
+        let mut { policy, nodes, invalid, clock } = scope;
         let result = &mut policy.result(id);
-        unsafe *address = State!.{ policy, invalid, ..rest };
-        scope = Virtual!.{ raw };
+        scope = Virtual!.{ policy, nodes, invalid, clock };
         let failure = if invalid { Failure::InvalidPlan } else { Failure::InvalidResult };
         result.unwrap_or(Resolution::Failed.(failure))
     }
@@ -66,30 +54,28 @@ fn expired(now: Duration, limit: Option[Duration]) -> bool {
     match limit { Some(end) => end.as_nanos() <= now.as_nanos(), None => false }
 }
 
-unsafe fn node_at(raw: *u8, id: usize) -> Node {
-    let address = unsafe (raw as *State!);
-    let mut { nodes, ..rest } = unsafe *address;
+fn node_at(&mut scope: Virtual!, id: usize) -> Node {
+    let mut { policy, nodes, invalid, clock } = scope;
     let node = &mut nodes.at(id);
-    unsafe *address = State!.{ nodes, ..rest };
+    scope = Virtual!.{ policy, nodes, invalid, clock };
     node
 }
 
-unsafe fn joined(raw: *u8) -> bool {
-    let address = unsafe (raw as *State!);
-    let mut { policy, invalid, ..rest } = unsafe *address;
+fn joined(&mut scope: Virtual!) -> bool {
+    let mut { policy, nodes, invalid, clock } = scope;
     let done = invalid || &mut policy.joined();
-    unsafe *address = State!.{ policy, invalid, ..rest };
+    scope = Virtual!.{ policy, nodes, invalid, clock };
     done
 }
 
-unsafe fn start(raw: *u8, root: Option[usize], clock: *Duration, deadline: Option[Duration]) {
-    let address = unsafe (raw as *State!);
-    let mut { policy, nodes, invalid, clock: old_clock, deadline: old_deadline } = unsafe *address;
+/// Begins the scope at time zero; false when the deadline has already passed.
+fn start(&mut scope: Virtual!, root: Option[usize], deadline: Option[Duration]) {
+    let mut { policy, nodes, invalid, clock } = scope;
     let invalid = invalid || !&mut policy.begin(root);
-    let now = unsafe *clock;
+    let now = clock;
     if invalid || expired(now, deadline) {
         if !invalid { &mut policy.cancel(); }
-        unsafe *address = State!.{ policy, nodes, invalid, clock, deadline };
+        scope = Virtual!.{ policy, nodes, invalid, clock };
         return;
     }
     let count = &mut nodes.len();
@@ -104,51 +90,46 @@ unsafe fn start(raw: *u8, root: Option[usize], clock: *Duration, deadline: Optio
         };
         index = index + 1;
     }
-    unsafe *address = State!.{ policy, nodes, invalid, clock, deadline };
+    scope = Virtual!.{ policy, nodes, invalid, clock };
 }
 
-unsafe fn take_cancel(raw: *u8) -> Option[usize] {
-    let address = unsafe (raw as *State!);
-    let mut { policy, ..rest } = unsafe *address;
+fn take_cancel(&mut scope: Virtual!) -> Option[usize] {
+    let mut { policy, nodes, invalid, clock } = scope;
     let id = &mut policy.take_cancel();
-    unsafe *address = State!.{ policy, ..rest };
+    scope = Virtual!.{ policy, nodes, invalid, clock };
     id
 }
 
-unsafe fn retire_cancelled(raw: *u8) {
-    let mut pending = unsafe take_cancel(raw);
+fn retire_cancelled(&mut scope: Virtual!) {
+    let mut pending = take_cancel(&mut scope);
     while pending.is_some() {
         let id = pending.unwrap();
-        let address = unsafe (raw as *State!);
-        let mut { policy, nodes, ..rest } = unsafe *address;
+        let mut { policy, nodes, invalid, clock } = scope;
         &mut nodes.set(id, Node::Empty);
         &mut policy.retired(Resource::Leaf.(id));
-        unsafe *address = State!.{ policy, nodes, ..rest };
-        pending = unsafe take_cancel(raw);
+        scope = Virtual!.{ policy, nodes, invalid, clock };
+        pending = take_cancel(&mut scope);
     }
 }
 
-unsafe fn cancel_scope(raw: *u8) {
-    let address = unsafe (raw as *State!);
-    let mut { policy, ..rest } = unsafe *address;
+fn cancel_scope(&mut scope: Virtual!) {
+    let mut { policy, nodes, invalid, clock } = scope;
     &mut policy.cancel();
-    unsafe *address = State!.{ policy, ..rest };
-    unsafe retire_cancelled(raw);
+    scope = Virtual!.{ policy, nodes, invalid, clock };
+    retire_cancelled(&mut scope);
 }
 
-unsafe fn settle(raw: *u8, id: usize) {
-    let address = unsafe (raw as *State!);
-    let mut { policy, nodes, ..rest } = unsafe *address;
+fn settle(&mut scope: Virtual!, id: usize) {
+    let mut { policy, nodes, invalid, clock } = scope;
     &mut nodes.set(id, Node::Empty);
     &mut policy.complete(id);
     &mut policy.retired(Resource::Leaf.(id));
-    unsafe *address = State!.{ policy, nodes, ..rest };
-    unsafe retire_cancelled(raw);
+    scope = Virtual!.{ policy, nodes, invalid, clock };
+    retire_cancelled(&mut scope);
 }
 
-unsafe fn next_event(raw: *u8) -> Option[(usize, Duration)] {
-    let address = unsafe (raw as *State!);
-    let mut { nodes, ..rest } = unsafe *address;
+fn next_event(&mut scope: Virtual!) -> Option[(usize, Duration)] {
+    let mut { policy, nodes, invalid, clock } = scope;
     let mut next = Option::None;
     let mut index = 0;
     while index < &mut nodes.len() {
@@ -168,46 +149,49 @@ unsafe fn next_event(raw: *u8) -> Option[(usize, Duration)] {
         };
         index = index + 1;
     }
-    unsafe *address = State!.{ nodes, ..rest };
+    scope = Virtual!.{ policy, nodes, invalid, clock };
     next
 }
 
-unsafe fn fire(raw: *u8, id: usize) {
-    match unsafe node_at(raw, id) {
-        Timer => unsafe settle(raw, id),
+fn set_clock(&mut scope: Virtual!, to: Duration) {
+    let mut { policy, nodes, invalid, clock } = scope;
+    scope = Virtual!.{ policy, nodes, invalid, clock: to };
+}
+
+fn fire(&mut scope: Virtual!, id: usize) {
+    match node_at(&mut scope, id) {
+        Timer => settle(&mut scope, id),
         Empty => (),
     }
 }
 
 fn advance(&mut scope: Virtual!, root: Option[usize], deadline: Option[Duration]) -> (Duration, bool) {
-    let mut { raw } = scope;
-    let mut clock = unsafe alloca[Duration]();
-    unsafe *clock = Duration::from_nanos(0);
-    unsafe start(raw, root, clock, deadline);
-    let mut deadline_expired = expired(unsafe *clock, deadline);
-    while !unsafe joined(raw) {
-        let (id, due) = (unsafe next_event(raw)).unwrap();
+    start(&mut scope, root, deadline);
+    let mut deadline_expired = expired(scope_clock(&mut scope), deadline);
+    while !joined(&mut scope) {
+        let (id, due) = (next_event(&mut scope)).unwrap();
         if expired(due, deadline) {
-            unsafe *clock = deadline.unwrap();
+            set_clock(&mut scope, deadline.unwrap());
             deadline_expired = true;
-            unsafe cancel_scope(raw);
+            cancel_scope(&mut scope);
         } else {
-            unsafe *clock = due;
-            unsafe fire(raw, id);
+            set_clock(&mut scope, due);
+            fire(&mut scope, id);
         }
     }
-    scope = Virtual!.{ raw };
-    (unsafe *clock, deadline_expired)
+    (scope_clock(&mut scope), deadline_expired)
 }
 
-fn ignore_node(node: Node) {}
+fn scope_clock(&mut scope: Virtual!) -> Duration {
+    let mut { policy, nodes, invalid, clock } = scope;
+    scope = Virtual!.{ policy, nodes, invalid, clock };
+    clock
+}
 
 fn close_scope(scope: Virtual!) {
-    let mut { raw } = scope;
-    let mut { policy, nodes, invalid, clock, deadline } = unsafe *(unsafe (raw as *State!));
+    let { policy, nodes, invalid, clock } = scope;
     policy.destroy();
     nodes.dispose();
-    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
 }
 
 forall Task, Output where Plan[Task, Virtual! -> Output].
