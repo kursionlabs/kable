@@ -1590,6 +1590,7 @@ def check_timer_engines(directory):
     check(plan_only)
     symbols = subprocess.run(["nm", str(plan_only)], capture_output=True, text=True).stdout
     assert "kable_ctx" not in symbols, "a stackless-only program linked the fiber shim"
+    check(build("tests/runtime-control", directory / "runtime-control"))
     check(build("tests/uvio", directory / "uvio"))
     check(build("tests/tcp", directory / "tcp"))
     check_runtime_boundary_rejected(directory)

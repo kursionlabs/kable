@@ -1,0 +1,83 @@
+//! Cancellation, deadlines, shielding and detached tasks, on the virtual clock.
+use fiber::{spawn, spawn_detached};
+use runtime::{run, sleep, select, with_runner, open_scope, Runner!};
+use simtime::Virtual!;
+
+fn checks(&mut rt: Runner!) -> u32 {
+    let mut failed = 0u32;
+    let exists 's. scope = open_scope();
+    let mut scope = scope;
+
+    // 1. A cancelled fiber's parked wait ends at once, reading as cancelled.
+    let victim = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
+        let status = run(&mut r, sleep(1000u64));
+        if &mut r.cancelled() { status } else { 99i32 }
+    });
+    run(&mut rt, sleep(5u64));
+    &victim.cancel(&mut rt);
+    let status = &mut scope.collect(&mut rt, victim);
+    if status != -1i32 || (&mut rt.now()) >= 1000u64 { failed = failed + 1u32; }
+
+    // 2. A budget cancels the waits it covers; one that is long enough does not.
+    let bounded = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
+        let late = &mut r.within(30u64, |&mut r2| -> i32 { run(&mut r2, sleep(100u64)) });
+        let early = &mut r.within(30u64, |&mut r2| -> i32 { run(&mut r2, sleep(10u64)) });
+        // Inside a bound a second bound can only tighten it.
+        let tight = &mut r.within(50u64, |&mut r2| -> i32 { &mut r2.within(5u64, |&mut r3| -> i32 { run(&mut r3, sleep(20u64)) }) });
+        let loose = &mut r.within(5u64, |&mut r2| -> i32 { &mut r2.within(500u64, |&mut r3| -> i32 { run(&mut r3, sleep(20u64)) }) });
+        // After the bounds, waits are free again.
+        let after = run(&mut r, sleep(7u64));
+        if late == -1i32 && early == 0i32 && tight == -1i32 && loose == -1i32 && after == 0i32 { 1i32 } else { 0i32 }
+    });
+    let ok = &mut scope.collect(&mut rt, bounded);
+    if ok != 1i32 { failed = failed + 1u32; }
+
+    // 3. A shielded wait finishes although the task is cancelled; waits after it are cancelled.
+    let shielded = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
+        let inside = &mut r.shielded(|&mut r2| -> i32 { run(&mut r2, sleep(20u64)) });
+        let after = run(&mut r, sleep(20u64));
+        if inside == 0i32 && after == -1i32 && (&mut r.cancelled()) { 1i32 } else { 0i32 }
+    });
+    run(&mut rt, sleep(5u64));
+    &shielded.cancel(&mut rt);
+    let ok = &mut scope.collect(&mut rt, shielded);
+    if ok != 1i32 { failed = failed + 1u32; }
+
+    // 4. A spawned plan that is cancelled ends early.
+    let plan = &mut scope.spawn_plan(&mut rt, sleep(1000u64));
+    run(&mut rt, sleep(3u64));
+    &plan.cancel(&mut rt);
+    let status = &mut scope.collect(&mut rt, plan);
+    if status != -1i32 { failed = failed + 1u32; }
+
+    // 5. Waiting for a task that is cancelled while collecting asks it to stop too: here the
+    // collector is a plan job waiting on a fiber job, and cancelling the collector's task
+    // cancels the fiber (see 6 for the plan side).
+    scope.close();
+    failed
+}
+
+fn detached(&mut rt: Runner!) -> u32 {
+    let mut failed = 0u32;
+    // Detached tasks nobody collects: `wait` returns once they all end.
+    spawn_detached(&mut rt, |&mut r| -> () { run(&mut r, sleep(10u64)); });
+    spawn_detached(&mut rt, |&mut r| -> () { run(&mut r, sleep(30u64)); });
+    spawn_detached(&mut rt, |&mut r| -> () { run(&mut r, sleep(20u64)); });
+    if (&mut rt.tasks()) != 3u64 { failed = failed + 1u32; }
+    &mut rt.wait();
+    if (&mut rt.tasks()) != 0u64 { failed = failed + 1u32; }
+    // A task that never ends by itself is cancelled by `drain` once the grace period is over.
+    spawn_detached(&mut rt, |&mut r| -> () {
+        let mut spins = 0u32;
+        while !(&mut r.cancelled()) && spins < 100000u32 { run(&mut r, sleep(10u64)); spins = spins + 1u32; }
+    });
+    let before = &mut rt.now();
+    &mut rt.drain(55u64);
+    if (&mut rt.tasks()) != 0u64 || (&mut rt.now()) < before + 55u64 || (&mut rt.now()) > before + 200u64 { failed = failed + 1u32; }
+    failed
+}
+
+fn main() -> i32 {
+    let failed = with_runner(Virtual!::new(), |&mut rt| -> u32 { checks(&mut rt) + detached(&mut rt) });
+    if failed == 0u32 { 0 } else { 1 }
+}

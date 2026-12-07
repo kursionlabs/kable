@@ -7,7 +7,7 @@
 //! package keeps with the runner (`ext`). Confinement to the home thread is checked at every
 //! switch. The only native code is the ucontext shim, `native/context.c`.
 
-use runtime::{leave, reserve, ticket_index, ticket_out, Job!, JobResult, Runner!, Scope!};
+use runtime::{install_detached, leave, reserve, ticket_index, ticket_out, Job!, JobResult, Runner!, Scope!};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -132,4 +132,17 @@ fn spawn(&mut scope: Scope!['s], &mut rt: Runner!, body: closure[Env](&mut _: Ru
     // `install`'s obligation: `context` is this fiber's, which `fiber_step` and `fiber_park` expect
     // and `fiber_drop` frees.
     unsafe &mut scope.install(&mut rt, ticket, context, fiber_step, fiber_park, fiber_drop)
+}
+
+/// Starts `body` on a fiber nobody collects: it runs until it returns, and the runtime frees it then.
+/// `Runner::wait` and `drain` wait for it.
+forall Env.
+fn spawn_detached(&mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> ()) {
+    let ticket = reserve[()](&mut rt);
+    let h = home(&mut rt);
+    let raw = HeapAllocator::alloc(sizeof[Payload[Env, ()]]()).into_raw();
+    unsafe *(unsafe (raw as *Payload[Env, ()])) = Payload.{ body, home: h, out: ticket_out(&ticket), index: ticket_index(&ticket) };
+    let context = unsafe kable_ctx_new(entry[Env, ()], raw);
+    // `install_detached`'s obligation: as `spawn`'s.
+    unsafe install_detached(&mut rt, ticket, context, fiber_step, fiber_park, fiber_drop);
 }

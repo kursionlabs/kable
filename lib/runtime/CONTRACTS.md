@@ -41,3 +41,14 @@ op's pointers. A completion recorded before the cancel may still be polled; the 
 because the op is already done. A backend that cannot cancel (a write already in the kernel)
 must copy what it reads at `submit`, as `uvio` does for writes. Backend handles are serial numbers,
 never pointers, so a stale handle finds nothing.
+
+## Task controls
+
+Every task (and the runner's own stack) has a `Ctl`: a request to stop, a shield count and a
+deadline. `run` cuts a wait short by cancelling the plan once the task is asked to stop and is not
+shielded, or its deadline has passed; leaves then read as cancelled (status -1) and `collect`
+returns them. `within` can only tighten a bound; `shielded` holds a stop request off for its body
+only (the task still reads as cancelled afterwards). `Job::cancel` and `JobDone` (waiting for a task
+that is stopped asks that task to stop too) are safe: cancelling frees nothing. A detached task
+(`fiber::spawn_detached`) has no job; the runtime frees its stack and result when it finishes, and
+`wait` / `drain` wait for it.
