@@ -1,84 +1,9 @@
-use runtime::{run, select, sleep, JobDone!, with_runner, open_scope, Runner!, Scope!, Job!, Backend, Completion, Op, Turn, timer_kind};
-use std::collections::vec::OwnedVec!;
+use fiber::spawn as spawn_fiber;
+use runtime::{run, select, sleep, JobDone!, with_runner, open_scope, Runner!, Scope!, Job!};
+use simtime::Virtual!;
 use std::io::stdout;
 use std::fmt::Write;
 use std::option::Option;
-
-/// A backend with a virtual clock: timers fire when `turn` jumps to them.
-exposed struct Due { due: u64, id: usize }
-
-exposed struct Virtual! { timers: OwnedVec![Due], done: OwnedVec![Completion], clock: u64 }
-
-impl Virtual! {
-    fn new() -> Virtual! { Virtual!.{ timers: OwnedVec![Due]::new(), done: OwnedVec![Completion]::new(), clock: 0u64 } }
-}
-
-fn find_id(&mut timers: OwnedVec![Due], id: usize) -> Option[usize] {
-    let mut i = 0usize;
-    let n = &mut timers.len();
-    let mut found = Option::None;
-    while i < n {
-        match &mut timers.update(i, |&mut t| -> usize { t.id }) {
-            Some(x) => { if x == id { found = Option::Some.(i); } },
-            None => (),
-        }
-        i = i + 1usize;
-    }
-    found
-}
-
-instance Backend[Virtual!] {
-    fn submit(&mut b: Virtual!, id: usize, op: Op) -> i32 {
-        if op.kind != timer_kind() { return -22i32; }
-        &mut b.timers.push(Due.{ due: b.clock + op.a, id });
-        0i32
-    }
-    fn cancel(&mut b: Virtual!, id: usize) -> () {
-        match find_id(&mut b.timers, id) {
-            Some(i) => { &mut b.timers.remove(i); },
-            None => (),
-        }
-    }
-    fn poll(&mut b: Virtual!, out: *Completion) -> bool {
-        match &mut b.done.remove(0usize) {
-            Some(c) => { unsafe *out = c; true },
-            None => false,
-        }
-    }
-    fn turn(&mut b: Virtual!, mode: Turn) -> bool {
-        let n = &mut b.timers.len();
-        if n == 0usize { return false; }
-        let mut due = 0u64;
-        let mut first = true;
-        let mut i = 0usize;
-        while i < n {
-            match &mut b.timers.update(i, |&mut t| -> u64 { t.due }) {
-                Some(d) => { if first || d < due { due = d; first = false; } },
-                None => (),
-            }
-            i = i + 1usize;
-        }
-        b.clock = due;
-        let mut i = 0usize;
-        while i < (&mut b.timers.len()) {
-            let t_due = match &mut b.timers.update(i, |&mut t| -> u64 { t.due }) { Some(x) => x, None => 0u64 };
-            let t_id = match &mut b.timers.update(i, |&mut t| -> usize { t.id }) { Some(x) => x, None => 0usize };
-            if t_due <= due {
-                &mut b.timers.remove(i);
-                &mut b.done.push(Completion.{ id: t_id, status: 0i32 });
-            } else {
-                i = i + 1usize;
-            }
-        }
-        true
-    }
-    fn now(&mut b: Virtual!) -> u64 { b.clock }
-    fn close(b: Virtual!) -> () {
-        let { timers, done, clock } = b;
-        timers.dispose();
-        done.dispose();
-    }
-}
 
 fn demo(&mut rt: Runner!) -> u32 {
     // Stackless, on the runner's own stack: no fiber at all.
@@ -89,7 +14,7 @@ fn demo(&mut rt: Runner!) -> u32 {
     let exists 's. scope = open_scope();
     let mut scope = scope;
     // A fiber running the same kind of plan with straight-line code around it.
-    let fiber = &mut scope.spawn_fiber(&mut rt, |&mut r| -> u8 {
+    let fiber = spawn_fiber(&mut scope, &mut rt, |&mut r| -> u8 {
         let (x, y, w) = run(&mut r, select(sleep(30u64), sleep(50u64)));
         let t = &mut r.now();
         f"fiber: winner {w} (statuses {x}, {y}) at t={t}\n".write(stdout()).dispose();
@@ -111,7 +36,7 @@ forall 's.
 fn fan(&mut scope: Scope!['s], &mut rt: Runner!, n: u32) -> u32 {
     if n == 0u32 { return 0u32; }
     let total = if n % 2u32 == 0u32 {
-        let job = &mut scope.spawn_fiber(&mut rt, |&mut r| -> u32 {
+        let job = spawn_fiber(&mut scope, &mut rt, |&mut r| -> u32 {
             let mut i = 0u32;
             while i < 5u32 { run(&mut r, sleep(((i + 1u32) as u64))); i = i + 1u32; }
             n

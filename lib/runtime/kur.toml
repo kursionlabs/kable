@@ -1,7 +1,6 @@
 [package]
 name="runtime"
 source_root="."
-c_sources=["native/context.c", "native/thread.c"]
 
 [dependencies.std]
 path="../../../kursal/lib/std"

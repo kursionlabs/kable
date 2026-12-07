@@ -1,0 +1,117 @@
+//! Stackful tasks: straight-line code on a stack of its own. A fiber waits by parking its
+//! stack, so `run(&mut rt, plan)` inside one reads like a blocking call.
+//!
+//! The runner is one value that moves by value across every switch: the stack that wakes
+//! takes it from a hand-off slot before touching the runtime, and gives it back before it
+//! switches away or its body ends. The slot and the runner's home thread are the state this
+//! package keeps with the runner (`ext`). Confinement to the home thread is checked at every
+//! switch. The only native code is the ucontext shim, `native/context.c`.
+
+use runtime::{leave, reserve, Job!, JobResult, Runner!, Scope!, Ticket};
+use std::heap::HeapAllocator;
+use std::mem::sizeof;
+use std::option::Option;
+use std::process::trap;
+
+extern "C" fn kable_ctx_new(entry: unsafe fn(*u8) -> (), argument: *u8) -> *u8;
+extern "C" fn kable_ctx_resume(context: *u8) -> ();
+extern "C" fn kable_ctx_park(context: *u8) -> ();
+extern "C" fn kable_ctx_free(context: *u8) -> ();
+extern "C" fn kable_thread_id() -> usize;
+
+/// The hand-off slot, and the thread the runner belongs to.
+exposed struct Home! { held: Option[Runner!], thread: usize }
+
+unsafe fn drop_home(raw: *u8) -> () { (unsafe HeapAllocator::adopt_raw(raw)).dispose(); }
+
+/// This runner's `Home!`, made on first use. Must be called on the runner's own thread.
+fn home(&mut rt: Runner!) -> *Home! {
+    let existing = &mut rt.ext();
+    if !(unsafe (existing as usize) == 0usize) { return unsafe (existing as *Home!); }
+    let raw = HeapAllocator::alloc(sizeof[Home!]()).into_raw();
+    let h = unsafe (raw as *Home!);
+    unsafe *h = Home!.{ held: Option::None, thread: unsafe kable_thread_id() };
+    &mut rt.set_ext(raw, drop_home);
+    h
+}
+
+fn thread_of(&h: Home!) -> usize { h.thread }
+
+unsafe fn give(h: *Home!, runner: Runner!) {
+    let { held, thread } = unsafe *h;
+    match held {
+        Some(other) => trap(),
+        None => (),
+    }
+    unsafe *h = Home!.{ held: Option::Some.(runner), thread };
+}
+
+unsafe fn take(h: *Home!) -> Runner! {
+    let { held, thread } = unsafe *h;
+    unsafe *h = Home!.{ held: Option::None, thread };
+    let runner = match held {
+        Some(runner) => runner,
+        None => trap(),
+    };
+    let mut runner = runner;
+    if (unsafe ((&mut runner.ext()) as usize)) != (unsafe (h as usize)) { trap(); }
+    runner
+}
+
+/// THE ONE SWITCH. Contract: `context` is a live context of this runner, made on this thread
+/// by `spawn` and not yet freed, and `h` is this runner's home, its slot empty. When resuming,
+/// `context` is a task that is not running; when parking, it is the task whose stack this is.
+/// The stack that wakes takes the runner from the slot before it touches the runtime, and puts
+/// it back before it switches away or its body ends. The calling thread is the home thread
+/// (checked).
+unsafe fn switch(h: *Home!, runner: Runner!, context: *u8, toward_task: bool) -> Runner! {
+    if thread_of(unsafe &*h) != unsafe kable_thread_id() { trap(); }
+    unsafe give(h, runner);
+    if toward_task { unsafe kable_ctx_resume(context); } else { unsafe kable_ctx_park(context); }
+    unsafe take(h)
+}
+
+/// The loop resumes a fiber: it runs until it parks or ends. True once it has ended.
+/// Caller: `context` is this fiber's, made by `spawn`.
+unsafe fn fiber_step(context: *u8, &mut rt: Runner!) -> bool {
+    let h = home(&mut rt);
+    let index = match &mut rt.current() { Some(i) => i, None => trap() };
+    let runner = rt;
+    rt = unsafe switch(h, runner, context, true);
+    match &mut rt.task(index) { Some(t) => t.done, None => trap() }
+}
+
+/// A `run` inside the fiber waits: park its stack. Caller: `context` is the running fiber's own.
+unsafe fn fiber_park(context: *u8, &mut rt: Runner!) -> () {
+    let h = home(&mut rt);
+    let runner = rt;
+    rt = unsafe switch(h, runner, context, false);
+}
+
+/// Frees a finished fiber's stack, once its job is collected.
+unsafe fn fiber_drop(context: *u8) -> () { unsafe kable_ctx_free(context); }
+
+forall Env, Out.
+exposed struct Payload { body: closure[Env](&mut _: Runner!) -> Out, home: *Home!, out: *JobResult[Out], index: usize }
+
+forall Env, Out.
+unsafe fn entry(raw: *u8) {
+    let { body, home, out, index } = unsafe *(unsafe (raw as *Payload[Env, Out]));
+    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
+    let mut rt = unsafe take(home);
+    let value = body(&mut rt);
+    unsafe leave(out, value);
+    &mut rt.finish_task(index);
+    unsafe give(home, rt);
+}
+
+/// Starts `body` on a fiber of its own, in `scope`. `body` may `run` plans, which parks it.
+forall 's, Env, Out.
+fn spawn(&mut scope: Scope!['s], &mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> Out) -> Job![Out, 's] {
+    let ticket = reserve[Out](&mut rt);
+    let h = home(&mut rt);
+    let raw = HeapAllocator::alloc(sizeof[Payload[Env, Out]]()).into_raw();
+    unsafe *(unsafe (raw as *Payload[Env, Out])) = Payload.{ body, home: h, out: ticket.out, index: ticket.index };
+    let context = unsafe kable_ctx_new(entry[Env, Out], raw);
+    &mut scope.install(&mut rt, ticket, context, fiber_step, fiber_park, fiber_drop)
+}

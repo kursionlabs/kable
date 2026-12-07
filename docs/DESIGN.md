@@ -124,9 +124,9 @@ kursal's own libraries. `c_sources` and `link_flags` are per package.
 
 | package | contents | native |
 |---|---|---|
-| `runtime` | Op, OpId, Completion, Backend premise, Runner!, domain, arena, timer heap, `Scope!`/`Job!`, cancellation | none |
-| `plan` | stackless driver and combinators | none |
-| `fiber` | stackful runner and switch | `context.c` only here |
+| `runtime` | Op, Completion, `Backend` trait (erased behind a vtable), `Runner!`, domain, op table with generations, ready queue, the `Plan` driver and combinators, `Scope!`/`Job!`, cancellation | none |
+| `fiber` | stackful tasks: `spawn`, the one switch | `context.c` only here |
+| `simtime` | virtual-clock timer backend (becomes part of `sim`) | none |
 | `sim` | deterministic backend | none |
 | `uv` | libuv backend | `-luv` only here |
 | `sync` | lock, channel (as plans) | none |
@@ -151,6 +151,14 @@ end delivered as a Completion.
 
 Then port, each step deleting C or unsafe: completion queue and ids, domain and
 Runner!, scopes, event counts as atomics, Kursal HTTP parser.
+
+## 10b. Ported (branch runtime-port)
+
+`runtime`, `fiber` and `simtime` exist in Kable. Tasks are erased records (`step`, `park`,
+`drop`), so the runtime knows no model: a plan task is polled, a fiber task is resumed by the
+`fiber` package, which keeps its hand-off slot and home thread in the runner's `ext`. A
+stackless-only program links no `context.c` (checked by the integration test). Timers are a
+backend op for now (the runtime-side heap is deferred).
 
 ## 11. Answers from the two-model spike
 

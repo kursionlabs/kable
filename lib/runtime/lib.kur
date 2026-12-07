@@ -28,12 +28,6 @@ use std::mem::{alloca, sizeof};
 use std::option::Option;
 use std::process::trap;
 
-extern "C" fn kable_ctx_new(entry: unsafe fn(*u8) -> (), argument: *u8) -> *u8;
-extern "C" fn kable_ctx_resume(context: *u8) -> ();
-extern "C" fn kable_ctx_park(context: *u8) -> ();
-extern "C" fn kable_ctx_free(context: *u8) -> ();
-extern "C" fn kable_thread_id() -> usize;
-
 // ================================================================= backend ==
 
 /// One thing a backend can be asked to do, as plain data. `kind` says which; the
@@ -121,9 +115,19 @@ fn vtable() -> VTable {
 /// an earlier user of the index is dropped.
 exposed struct OpSlot { gen: u32, live: bool, done: bool, status: i32, waiter: Option[usize] }
 
-/// One task: a fiber (`context`) or a spawned plan (`boxed`, polled by `step`).
-/// `job` is the op its end completes.
-exposed struct TaskRec { fiber: bool, context: *u8, boxed: *u8, step: unsafe fn(*u8, &mut _: Runner!) -> bool, done: bool, job: usize }
+/// One task. `step(boxed, rt)` runs it until it waits and says whether it has finished; a plan
+/// task is polled, a fiber task is resumed (see the `fiber` package). `park` is what a `run`
+/// inside the task does to wait, `drop` frees what `boxed` holds once the job is collected, and
+/// `job` is the op the task's end completes. The runtime sets `current` to the task's index
+/// around every `step`.
+exposed struct TaskRec {
+    boxed: *u8,
+    step: unsafe fn(*u8, &mut _: Runner!) -> bool,
+    park: unsafe fn(*u8, &mut _: Runner!) -> (),
+    drop: unsafe fn(*u8) -> (),
+    done: bool,
+    job: usize,
+}
 
 forall 'k.
 exposed struct Core! {
@@ -136,13 +140,15 @@ exposed struct Core! {
     backend: *u8,
     vt: VTable,
     current: Option[usize],
-    hand: *Hand!,
-    thread: usize,
+    /// State a task model keeps with the runner, opaque here, and what frees it at close.
+    ext: *u8,
+    ext_drop: unsafe fn(*u8) -> (),
 }
 
 exposed struct Runner! { core: exists 'k. Core!['k] }
 
-exposed struct Hand! { held: Option[Runner!] }
+unsafe fn no_drop(raw: *u8) -> () {}
+unsafe fn no_park(raw: *u8, &mut rt: Runner!) -> () { trap() }
 
 // ============================================== core, generic over 'k ==
 
@@ -404,6 +410,13 @@ impl Runner! {
         task
     }
 
+    /// Marks a task finished and completes its job op.
+    fn finish_task(&mut self, index: usize) {
+        let t = match &mut self.task(index) { Some(t) => t, None => trap() };
+        &mut self.put_task(index, TaskRec.{ boxed: t.boxed, step: t.step, park: t.park, drop: t.drop, done: true, job: t.job });
+        &mut self.complete(t.job);
+    }
+
     fn put_task(&mut self, index: usize, task: TaskRec) {
         let mut { core } = self;
         let exists 'k. c = core;
@@ -457,22 +470,28 @@ impl Runner! {
         task
     }
 
-    fn hand(&mut self) -> *Hand! {
+    /// The state a task model keeps with the runner (null until one sets it).
+    fn ext(&mut self) -> *u8 {
         let mut { core } = self;
         let exists 'k. c = core;
-        let hand = c.hand;
+        let ext = c.ext;
         self = Runner!.{ core: pack 'k. c };
-        hand
+        ext
     }
 
-    fn home(&mut self) -> usize {
+    /// Sets that state and what frees it at close. Only once.
+    fn set_ext(&mut self, ext: *u8, ext_drop: unsafe fn(*u8) -> ()) {
         let mut { core } = self;
         let exists 'k. c = core;
-        let home = c.thread;
+        let mut c = c;
+        if !(unsafe ((c.ext) as usize) == 0usize) { trap(); }
+        c.ext = ext;
+        c.ext_drop = ext_drop;
         self = Runner!.{ core: pack 'k. c };
-        home
     }
 }
+
+// ================================================================= plans ==}
 
 // ================================================================= plans ==
 
@@ -499,7 +518,7 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
         match &mut rt.current() {
             Some(task) => {
                 Plan[P -> Out]::watch(&mut plan, &mut rt, task);
-                park(&mut rt, task);
+                park_task(&mut rt, task);
             },
             None => loop_step(&mut rt),
         }
@@ -620,125 +639,81 @@ fn loop_step(&mut rt: Runner!) {
     }
 }
 
-/// Runs one woken task: resumes a fiber, or polls a spawned plan.
+/// Runs one woken task until it waits.
 fn run_task(&mut rt: Runner!, index: usize) {
     match &mut rt.task(index) {
         None => trap(),
         Some(t) => {
             if t.done { return; }
-            if t.fiber {
-                resume(&mut rt, index, t.context);
-            } else {
-                let step = t.step;
-                // `step`'s obligation: `boxed` is the box `spawn_plan` made for it.
-                if unsafe step(t.boxed, &mut rt) {
-                    &mut rt.put_task(index, TaskRec.{ fiber: t.fiber, context: t.context, boxed: t.boxed, step: t.step, done: true, job: t.job });
-                }
-            }
+            let step = t.step;
+            let outer = &mut rt.current();
+            &mut rt.set_current(Option::Some.(index));
+            // `step`'s obligation: `boxed` is what the task's spawner made for it.
+            let finished = unsafe step(t.boxed, &mut rt);
+            &mut rt.set_current(outer);
+            if finished { &mut rt.finish_task(index); }
         },
     }
 }
 
-// ======================================================= fibers (D2) ==
-
-unsafe fn give(hand: *Hand!, runner: Runner!) {
-    let { held } = unsafe *hand;
-    match held {
-        Some(other) => trap(),
-        None => (),
-    }
-    unsafe *hand = Hand!.{ held: Option::Some.(runner) };
-}
-
-unsafe fn take(hand: *Hand!) -> Runner! {
-    let { held } = unsafe *hand;
-    unsafe *hand = Hand!.{ held: Option::None };
-    let runner = match held {
-        Some(runner) => runner,
+/// What a `run` inside task `index` does to wait.
+fn park_task(&mut rt: Runner!, index: usize) {
+    match &mut rt.task(index) {
         None => trap(),
-    };
-    let mut runner = runner;
-    if (unsafe ((&mut runner.hand()) as usize)) != (unsafe (hand as usize)) { trap(); }
-    runner
-}
-
-/// THE ONE SWITCH. Contract: `context` is a live context of this runner, made on this
-/// thread by `spawn_fiber` and not yet freed, and `hand` is this runner's hand, empty.
-/// When resuming, `context` is a task that is not running; when parking, it is the task
-/// whose stack this is. The stack that wakes takes the runner from the hand before it
-/// touches the runtime, and puts it back before it switches away or its body ends. The
-/// calling thread is the runner's home thread (checked).
-unsafe fn switch(hand: *Hand!, runner: Runner!, context: *u8, toward_task: bool) -> Runner! {
-    let mut runner = runner;
-    if (&mut runner.home()) != unsafe kable_thread_id() { trap(); }
-    unsafe give(hand, runner);
-    if toward_task { unsafe kable_ctx_resume(context); } else { unsafe kable_ctx_park(context); }
-    unsafe take(hand)
-}
-
-fn resume(&mut rt: Runner!, index: usize, context: *u8) {
-    let hand = &mut rt.hand();
-    &mut rt.set_current(Option::Some.(index));
-    let runner = rt;
-    // `switch`'s obligation: `context` is a fiber of this runner that is not running.
-    rt = unsafe switch(hand, runner, context, true);
-    &mut rt.set_current(Option::None);
-}
-
-fn park(&mut rt: Runner!, index: usize) {
-    let hand = &mut rt.hand();
-    let context = match &mut rt.task(index) { Some(t) => t.context, None => trap() };
-    let runner = rt;
-    // `switch`'s obligation: `context` is the running fiber's own.
-    rt = unsafe switch(hand, runner, context, false);
+        Some(t) => {
+            let park = t.park;
+            // `park`'s obligation: it is the task's own and `index` is running.
+            unsafe park(t.boxed, &mut rt);
+        },
+    }
 }
 
 // ================================================================ jobs ==
 
+/// Where a finished job leaves its value for `collect`.
 forall Out.
 exposed struct JobResult { value: Option[Out] }
 
-forall Env, Out.
-exposed struct FiberPayload { body: closure[Env](&mut _: Runner!) -> Out, hand: *Hand!, out: *JobResult[Out], index: usize }
+/// A task's place, reserved before the task exists: the op its end completes, its index, and
+/// its result box. A task model builds what it needs from these, then `install`s it.
+forall Out.
+exposed struct Ticket { job: usize, index: usize, out: *JobResult[Out] }
 
-forall P, Out.
-exposed struct PlanBox { plan: P, staged: bool, out: *JobResult[Out], job: usize, index: usize }
-
-forall Env, Out.
-unsafe fn fiber_entry(raw: *u8) {
-    let { body, hand, out, index } = unsafe *(unsafe (raw as *FiberPayload[Env, Out]));
-    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
-    let mut rt = unsafe take(hand);
-    let value = body(&mut rt);
-    unsafe *out = JobResult.{ value: Option::Some.(value) };
-    let t = match &mut rt.task(index) { Some(t) => t, None => trap() };
-    &mut rt.put_task(index, TaskRec.{ fiber: t.fiber, context: t.context, boxed: t.boxed, step: t.step, done: true, job: t.job });
-    &mut rt.complete(t.job);
-    unsafe give(hand, rt);
+forall Out.
+fn reserve(&mut rt: Runner!) -> Ticket[Out] {
+    let job = &mut rt.new_op();
+    let index = &mut rt.task_count();
+    let out = unsafe (HeapAllocator::alloc(sizeof[JobResult[Out]]()).into_raw() as *JobResult[Out]);
+    unsafe *out = JobResult.{ value: Option::None };
+    Ticket.{ job, index, out }
 }
 
-/// Polls a spawned plan; true once it has finished and its job completed.
+/// Records a finished task's value where `collect` finds it.
+forall Out.
+unsafe fn leave(out: *JobResult[Out], value: Out) { unsafe *out = JobResult.{ value: Option::Some.(value) }; }
+
+forall P, Out.
+exposed struct PlanBox { plan: P, staged: bool, out: *JobResult[Out], index: usize }
+
+/// Polls a spawned plan; true once it has finished (its value is left for `collect`).
 /// Caller: `raw` is the `PlanBox[P, Out]` `spawn_plan` made.
 forall P, Out where Plan[P -> Out].
 unsafe fn plan_step(raw: *u8, &mut rt: Runner!) -> bool {
     let cell = unsafe (raw as *PlanBox[P, Out]);
-    let { plan, staged, out, job, index } = unsafe *cell;
+    let { plan, staged, out, index } = unsafe *cell;
     let mut plan = plan;
     if !staged { Plan[P -> Out]::stage(&mut plan, &mut rt); }
     if Plan[P -> Out]::ready(&mut plan, &mut rt) {
         let value = Plan[P -> Out]::collect(plan, &mut rt);
-        unsafe *out = JobResult.{ value: Option::Some.(value) };
+        unsafe leave(out, value);
         (unsafe HeapAllocator::adopt_raw(raw)).dispose();
-        &mut rt.complete(job);
         true
     } else {
         Plan[P -> Out]::watch(&mut plan, &mut rt, index);
-        unsafe *cell = PlanBox.{ plan, staged: true, out, job, index };
+        unsafe *cell = PlanBox.{ plan, staged: true, out, index };
         false
     }
 }
-
-unsafe fn no_step(raw: *u8, &mut rt: Runner!) -> bool { trap() }
 
 /// A scope: what its jobs are collected against. Its brand ties them to it.
 forall 's.
@@ -753,57 +728,41 @@ fn open_scope() -> exists 's. Scope!['s] {
     pack 's. Scope!.{ marker, open: 0u32 }
 }
 
-forall Out.
-fn new_result() -> *JobResult[Out] {
-    let out = unsafe (HeapAllocator::alloc(sizeof[JobResult[Out]]()).into_raw() as *JobResult[Out]);
-    unsafe *out = JobResult.{ value: Option::None };
-    out
-}
-
 forall 's.
 impl Scope!['s] {
-    /// Starts `body` on a fiber of its own.
-    forall Env, Out.
-    fn spawn_fiber(&mut self, &mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> Out) -> Job![Out, 's] {
+    /// Adds the task a model built for `ticket` and returns its job.
+    forall Out.
+    fn install(&mut self, &mut rt: Runner!, ticket: Ticket[Out], boxed: *u8,
+        step: unsafe fn(*u8, &mut _: Runner!) -> bool, park: unsafe fn(*u8, &mut _: Runner!) -> (),
+        drop: unsafe fn(*u8) -> ()) -> Job![Out, 's] {
         let mut { marker, open } = self;
         self = Scope!.{ marker, open: open + 1u32 };
-        let job = &mut rt.new_op();
-        let out = new_result[Out]();
-        let raw = HeapAllocator::alloc(sizeof[FiberPayload[Env, Out]]()).into_raw();
-        let index = &mut rt.add_task(TaskRec.{ fiber: true, context: std::ptr::null(), boxed: std::ptr::null(), step: no_step, done: false, job });
-        unsafe *(unsafe (raw as *FiberPayload[Env, Out])) = FiberPayload.{ body, hand: &mut rt.hand(), out, index };
-        let context = unsafe kable_ctx_new(fiber_entry[Env, Out], raw);
-        let t = match &mut rt.task(index) { Some(t) => t, None => trap() };
-        &mut rt.put_task(index, TaskRec.{ fiber: true, context, boxed: t.boxed, step: t.step, done: t.done, job: t.job });
+        let { job, index, out } = ticket;
+        let placed = &mut rt.add_task(TaskRec.{ boxed, step, park, drop, done: false, job });
+        if placed != index { trap(); }
         Job!.{ marker, op: job, task: index, out }
     }
 
-    /// Starts `plan` as a task of its own, polled by the loop: no stack.
+    /// Starts `plan` as a task of its own, polled by the loop when one of its ops completes: no stack.
     forall P, Out where Plan[P -> Out].
     fn spawn_plan(&mut self, &mut rt: Runner!, plan: P) -> Job![Out, 's] {
-        let mut { marker, open } = self;
-        self = Scope!.{ marker, open: open + 1u32 };
-        let job = &mut rt.new_op();
-        let out = new_result[Out]();
+        let ticket = reserve[Out](&mut rt);
         let raw = HeapAllocator::alloc(sizeof[PlanBox[P, Out]]()).into_raw();
-        let index = &mut rt.task_count();
-        unsafe *(unsafe (raw as *PlanBox[P, Out])) = PlanBox.{ plan, staged: false, out, job, index };
-        &mut rt.add_task(TaskRec.{ fiber: false, context: std::ptr::null(), boxed: raw, step: plan_step[P, Out], done: false, job });
-        Job!.{ marker, op: job, task: index, out }
+        unsafe *(unsafe (raw as *PlanBox[P, Out])) = PlanBox.{ plan, staged: false, out: ticket.out, index: ticket.index };
+        &mut self.install(&mut rt, ticket, raw, plan_step[P, Out], no_park, no_drop)
     }
 
-    /// Waits for the job's end (parking, or stepping the loop) and takes its value.
-    /// A fiber's stack is freed here.
+    /// Waits for the job's end (parking, or stepping the loop) and takes its value. What the
+    /// task kept (a fiber's stack) is freed here.
     forall Out.
     fn collect(&mut self, &mut rt: Runner!, job: Job![Out, 's]) -> Out {
         let { marker, op, task, out } = job;
         let status = run(&mut rt, JobDone!.{ op });
         let t = match &mut rt.task(task) { Some(t) => t, None => trap() };
-        if t.fiber && !(unsafe ((t.context) as usize) == 0usize) {
-            // `t.context` is this job's finished context, freed once.
-            unsafe kable_ctx_free(t.context);
-            &mut rt.put_task(task, TaskRec.{ fiber: t.fiber, context: std::ptr::null(), boxed: t.boxed, step: t.step, done: t.done, job: t.job });
-        }
+        let drop = t.drop;
+        // `drop`'s obligation: the task has finished and is collected once.
+        unsafe drop(t.boxed);
+        &mut rt.put_task(task, TaskRec.{ boxed: std::ptr::null(), step: t.step, park: t.park, drop: no_drop, done: t.done, job: t.job });
         let { value } = unsafe *out;
         (unsafe HeapAllocator::adopt_raw(unsafe (out as *u8))).dispose();
         let mut { marker, open } = self;
@@ -820,27 +779,24 @@ impl Scope!['s] {
 // =========================================================== with_runner ==
 
 forall 'k.
-fn core_close(c: Core!['k]) -> *Hand! {
-    let { dom, ops, free, ready, ready_head, tasks, backend, vt, current, hand, thread } = c;
+fn core_close(c: Core!['k]) {
+    let { dom, ops, free, ready, ready_head, tasks, backend, vt, current, ext, ext_drop } = c;
     let n = tasks.len(&dom);
     let mut i = 0usize;
     while i < n {
         let t = tasks.at(&dom, i);
         if !t.done { trap(); }
-        if t.fiber && !(unsafe ((t.context) as usize) == 0usize) { unsafe kable_ctx_free(t.context); }
         i = i + 1usize;
     }
     let close = vt.close;
     unsafe close(backend);
+    if !(unsafe (ext as usize) == 0usize) { unsafe ext_drop(ext); }
     dom.dispose();
-    hand
 }
 
 /// Runs `body` on a runner over `backend`. Every task must have finished and been collected.
 forall B, Env, Out where Backend[B], Sized[B].
 fn with_runner(backend: B, body: closure[Env](&mut _: Runner!) -> Out) -> Out {
-    let hand = unsafe (HeapAllocator::alloc(sizeof[Hand!]()).into_raw() as *Hand!);
-    unsafe *hand = Hand!.{ held: Option::None };
     let raw = HeapAllocator::alloc(sizeof[B]()).into_raw();
     unsafe *(unsafe (raw as *B)) = backend;
     let exists 'k. dom = Domain!::new(Seed::new(1u64, 2u64));
@@ -850,12 +806,11 @@ fn with_runner(backend: B, body: closure[Env](&mut _: Runner!) -> Out) -> Out {
     let ready = ArenaVec::new(&mut dom);
     let tasks = ArenaVec::new(&mut dom);
     let core = Core!.{ dom, ops, free, ready, ready_head: 0usize, tasks, backend: raw, vt: vtable[B](),
-        current: Option::None, hand, thread: unsafe kable_thread_id() };
+        current: Option::None, ext: std::ptr::null(), ext_drop: no_drop };
     let mut rt = Runner!.{ core: pack 'k. core };
     let out = body(&mut rt);
     let { core } = rt;
     let exists 'j. c = core;
-    let hand = core_close(c);
-    (unsafe HeapAllocator::adopt_raw(unsafe (hand as *u8))).dispose();
+    core_close(c);
     out
 }

@@ -1,0 +1,27 @@
+//! The stackless model alone: plans on the runner's own stack and as spawned jobs, with no
+//! fiber package linked (so no ucontext shim).
+use runtime::{run, select, sleep, with_runner, open_scope, Runner!, Scope!};
+use simtime::Virtual!;
+
+forall 's.
+fn chain(&mut scope: Scope!['s], &mut rt: Runner!, n: u32) -> u32 {
+    if n == 0u32 { return 0u32; }
+    let job = &mut scope.spawn_plan(&mut rt, select(sleep(((n % 7u32) as u64) + 1u64), sleep(50u64)));
+    let rest = chain(&mut scope, &mut rt, n - 1u32);
+    let (a, b, w) = &mut scope.collect(&mut rt, job);
+    rest + (w as u32)
+}
+
+fn main() -> i32 {
+    let total = with_runner(Virtual!::new(), |&mut rt| -> u32 {
+        let (a, b, w) = run(&mut rt, select(sleep(4u64), sleep(9u64)));
+        let t = &mut rt.now();
+        if w != 1u8 || t != 4u64 || a != 0i32 || b != -1i32 { return 1000u32; }
+        let exists 's. scope = open_scope();
+        let mut scope = scope;
+        let sum = chain(&mut scope, &mut rt, 300u32);
+        scope.close();
+        sum
+    });
+    if total == 300u32 { 0 } else { 1 }
+}

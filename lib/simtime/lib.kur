@@ -1,0 +1,83 @@
+//! A backend with a virtual clock and nothing else: timers fire when `turn` jumps the clock to
+//! the earliest one. Deterministic, and enough to test the runtime and anything built on timers.
+
+use runtime::{Backend, Completion, Op, Turn, timer_kind};
+use std::collections::vec::OwnedVec!;
+use std::option::Option;
+
+/// A backend with a virtual clock: timers fire when `turn` jumps to them.
+exposed struct Due { due: u64, id: usize }
+
+exposed struct Virtual! { timers: OwnedVec![Due], done: OwnedVec![Completion], clock: u64 }
+
+impl Virtual! {
+    fn new() -> Virtual! { Virtual!.{ timers: OwnedVec![Due]::new(), done: OwnedVec![Completion]::new(), clock: 0u64 } }
+}
+
+fn find_id(&mut timers: OwnedVec![Due], id: usize) -> Option[usize] {
+    let mut i = 0usize;
+    let n = &mut timers.len();
+    let mut found = Option::None;
+    while i < n {
+        match &mut timers.update(i, |&mut t| -> usize { t.id }) {
+            Some(x) => { if x == id { found = Option::Some.(i); } },
+            None => (),
+        }
+        i = i + 1usize;
+    }
+    found
+}
+
+instance Backend[Virtual!] {
+    fn submit(&mut b: Virtual!, id: usize, op: Op) -> i32 {
+        if op.kind != timer_kind() { return -22i32; }
+        &mut b.timers.push(Due.{ due: b.clock + op.a, id });
+        0i32
+    }
+    fn cancel(&mut b: Virtual!, id: usize) -> () {
+        match find_id(&mut b.timers, id) {
+            Some(i) => { &mut b.timers.remove(i); },
+            None => (),
+        }
+    }
+    fn poll(&mut b: Virtual!, out: *Completion) -> bool {
+        match &mut b.done.remove(0usize) {
+            Some(c) => { unsafe *out = c; true },
+            None => false,
+        }
+    }
+    fn turn(&mut b: Virtual!, mode: Turn) -> bool {
+        let n = &mut b.timers.len();
+        if n == 0usize { return false; }
+        let mut due = 0u64;
+        let mut first = true;
+        let mut i = 0usize;
+        while i < n {
+            match &mut b.timers.update(i, |&mut t| -> u64 { t.due }) {
+                Some(d) => { if first || d < due { due = d; first = false; } },
+                None => (),
+            }
+            i = i + 1usize;
+        }
+        b.clock = due;
+        let mut i = 0usize;
+        while i < (&mut b.timers.len()) {
+            let t_due = match &mut b.timers.update(i, |&mut t| -> u64 { t.due }) { Some(x) => x, None => 0u64 };
+            let t_id = match &mut b.timers.update(i, |&mut t| -> usize { t.id }) { Some(x) => x, None => 0usize };
+            if t_due <= due {
+                &mut b.timers.remove(i);
+                &mut b.done.push(Completion.{ id: t_id, status: 0i32 });
+            } else {
+                i = i + 1usize;
+            }
+        }
+        true
+    }
+    fn now(&mut b: Virtual!) -> u64 { b.clock }
+    fn close(b: Virtual!) -> () {
+        let { timers, done, clock } = b;
+        timers.dispose();
+        done.dispose();
+    }
+}
+

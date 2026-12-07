@@ -1522,6 +1522,10 @@ def check_timer_engines(directory):
     check(build("tests/virtual-clock", directory / "virtual-clock"))
     check(build("tests/slot", directory / "slot"))
     check(build("tests/runtime", directory / "runtime"))
+    plan_only = build("tests/runtime-plan", directory / "runtime-plan")
+    check(plan_only)
+    symbols = subprocess.run(["nm", str(plan_only)], capture_output=True, text=True).stdout
+    assert "kable_ctx" not in symbols, "a stackless-only program linked the fiber shim"
     check_virtual_file_rejected(directory)
     print("Kable task driver contract checks passed")
 
