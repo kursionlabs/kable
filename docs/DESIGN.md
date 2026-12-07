@@ -1,124 +1,162 @@
 # Kable whiteboard: async in Kursal as a set of libraries
 
-Status: proposal, nothing here is built. Replaces the "one runtime" framing.
+Status: proposal (revision 2, after review by the kursal session). Nothing here is built
+except two spikes in the kursal session's scratchpad (see section 10).
 
 ## 1. Goal
 
 Kable is not one runtime. It is a set of small libraries that together let async
 work happen in Kursal, in Kursal's own style (capabilities, domains, linear
-receipts, no hidden global state). A program picks a *suspension model* and a
-*backend*; the rest (net, fs, time, http) is written once.
+receipts, no hidden global state). A program picks a *suspension model* (stackless
+or stackful) and a *backend*; services (net, fs, time, http) are written once.
 
-Anything that proves generally useful moves into `std` (candidates in section 8).
+Anything that proves generally useful moves into `std` (section 8).
 
-## 2. The one idea everything shares
+## 2. What everything shares
 
-A completion-based event source and a one-shot wake-up.
+**The plan value is the contract.** A direct-style "park here, resume with the
+completion" needs a frame to come back to; a stackless driver has none, so no single
+trait can offer it to both models. The narrow waist is therefore a value:
 
-```
-   op (plain value)  --submit-->  Backend  --complete-->  Completion { id, status, len }
-                                                              |
-                                              wakes whoever waits on `id`
-```
+- Services build *plans*: an op description (a Copy op plus linear `prepare`/`finish`
+  state, today's `OperationPlan!`) or a combinator tree (select, join, zip, within).
+- The stackless model *drives* plans: `Plan[Task, Driver -> Out]`, one instance per shape.
+- The stackful model is a plan driver that can also park a stack:
+  `fiber_runner.run(plan) -> Out`.
+Services are generic over neither model nor backend-specific. There is no `Suspend`
+trait and no `as_plan` / `await_in_fiber` pair: the op is a plan, and the fiber's
+adapter is `run`.
 
-- Operations (timer, read, write, accept, connect, file read, post) are plain
-  Copy values. `submit` returns an `OpId` (index + generation).
-- A backend only ever *appends* Completion records. No callback reaches user or
-  runtime state, so there is no re-entry.
-- Cancel is by `OpId`; a completion for a stale id is dropped. This is the one
-  rule that makes deferral safe.
-- Runtime state lives in one domain `'k`; the loop holds `Exclusive!['k]`.
-  Handles are Copy `Ref[_, 'k]` / arena indices. The token is passed, never shared.
+**A completion-based backend.** Operations are plain Copy values; `submit` returns an
+`OpId` (index + generation); the backend only appends `Completion { id, status, len }`
+records, never calling back into runtime state; cancel is by `OpId` and a completion
+for a stale id is dropped.
+
+**One domain.** All runtime state (tasks, wait queues, scope nodes, timers) lives in
+one capability domain `'k`. Its root is inside the one `Runner!` value, which moves
+by value across fiber switches. `Runner!` holds the brand as an existential field, so
+user types stay brandless and `with_runner(|&mut runner| ..)` keeps its shape.
+Handles are Copy `Ref[_, 'k]` / arena indices. A plan driver is code running with
+`&mut Runner!` lent; it never holds nodes of `'k` itself. With one holder, passing
+the token through a switch has no soundness problem.
 
 ## 3. Layers
 
 ```
   apps        httpd, clients, tools
-  ----------------------------------------------------------------
-  services    net  fs  time  signal  sync(lock, channel)      <- written once,
-              (capability traits: Net, Files, Clock, ...)        over `Ops`
-  ----------------------------------------------------------------
-  suspension  [ stackless: plan ]      [ stackful: fiber ]    <- user chooses
-              both implement `Suspend['k]`: park on an OpId, be woken with a value
-  ----------------------------------------------------------------
-  scope       branded structured concurrency  Scope!['s], Job!['s, T]
-              (shared by both models; the spawn primitive is the model's)
-  ----------------------------------------------------------------
-  backend     ops + completion queue:  uv | sim | (io_uring/epoll later)
+  --------------------------------------------------------------------
+  services    net  fs  time  signal  sync            plans, written once
+  --------------------------------------------------------------------
+  models      [ plan: stackless driver ]   [ fiber: stackful runner ]   user chooses
+  --------------------------------------------------------------------
+  runtime     Runner! (domain 'k, arena, timer heap), Scope!['s], Job!['s,T],
+              completion queue, cancellation, deadlines
+  --------------------------------------------------------------------
+  backend     ops + Completion queue:  uv | sim | (epoll/io_uring later)
               one thread-safe call: post
 ```
 
-## 4. Two suspension models, one contract
+## 4. The two models
 
-`Suspend['k]` is the narrow waist: "register interest in OpId, give up control,
-resume with its Completion". Services only use it, so they work in both.
+Stackless (`plan`): a task is a linear state machine. Zero extra stacks, fully static,
+good for many small ops and for embedding in another loop.
 
-Stackless (`plan`): a task is a linear state machine (`Plan[Task, Ctx -> Out]`).
-Combinators (select, join, zip, within, map) are values. Zero extra stacks,
-fully static, good for many small ops and for embedding in another loop.
+Stackful (`fiber`): a task is straight-line code on its own stack. The only native
+code is the ucontext shim (`context.c`, 64 lines); the one unsafe switch is a single
+Kursal function (spike: `switch`). Rules: only values cross a park (no lend live
+across it, enforced because closures cannot capture a lend); each context runs to
+completion with cancellation observed as a value; guard pages and
+`-fstack-clash-protection`; the runner value is handed to the waking stack through a
+hand-off slot, taken before touching the runtime and given back before switching away.
 
-Stackful (`fiber`): a task is straight-line code on its own stack (ucontext, a
-64-line C shim, the only native part). `park` switches out, resume switches in.
-Good for deep call chains and for code that cannot be restructured as plans.
-Soundness rules (from kursal): only values cross a park (no lend live), every
-fiber runs to completion with cancellation observed as a value, a fiber is
-resumed only on its creating thread, guard pages, `-fstack-clash-protection`.
-The runner is lend-only in user code, so closures cannot carry it to another
-thread: confinement is static, no Send trait.
+**Thread confinement is checked at every switch, not static.** A `&mut` lend's value
+can be moved out and put back before the lend ends, including via another thread, so
+the runner records its home thread and the switch traps elsewhere: one comparison.
+(Whether lent places should be movable across threads is a language question kursal
+is taking to its user; the check stays meanwhile.)
 
-Interop: a fiber can `run(plan)` (park until the plan finishes); a plan can
-wrap a fiber as one step (`fiber_step`). Mixing is explicit, never implicit.
+Interop is a plan: a fiber drives plans with `run`; waiting on a fiber is an ordinary
+plan leaf, because a job's end is delivered as a Completion like any other op.
 
-## 5. Capabilities are the user-facing API
+## 5. Services
 
-`Net`, `Files`, `Clock` are traits over operations, independent of both the
-suspension model and the backend. Each service exposes:
-- an *op builder* (the plain value), and
-- two thin adapters: `as_plan(op)` and `await_in_fiber(op)`.
-So `socket.next_within(d)` is one definition, usable as a plan or as a call.
+`Net`, `Files`, `Clock` are capability traits whose operations return plans. They are
+independent of the model and of the backend. `socket.next_within(d)` is one
+definition used by both models.
 
-## 6. Structured concurrency from brands
+## 6. Structured concurrency from brand plus linearity
 
-`runner.scope(|&mut runner, &mut s: Scope!['s]| ..)`; `s.spawn(..) -> Job!['s, T]`
-carries a node of `'s` split off the scope root; `job.collect` returns it; the
-scope ends by discharging its `Split!` receipts. A child outliving its scope is a
-type error. `spawn_detached` is the explicit, runner-owned escape.
-Cancellation, deadlines and shielding are runtime state read as values.
+No per-spawn `Split!` tree is needed, and dynamic fan-out (an accept loop) works:
+
+- `Scope!['s]` and `Job!['s, T]` share the brand; `collect` needs `&mut Scope!['s]`;
+  `close` consumes the scope; `Job!` has no `Dispose`.
+- A program that compiles collected every job before its scope closed: a leftover
+  `Job!['s]` can never be consumed, which is a linearity error. A closure cannot
+  capture a `Job!['s]`, so a job cannot ride a detached task out of its scope.
+- Open the scope in straight-line code: `let exists 's. (scope, ..) = runner.scope();`
+  (like `Mutex::new`). A closure form `runner.scope(|.., &mut s: Scope!['s]| ..)` is not
+  expressible (no higher-rank closure brands; language gap, not planned, not needed).
+  Child bodies never mention `'s`, so `spawn(&mut scope, |&mut runner| ..)` is fine.
+- Cancellation on early exit is runtime: `close` cancels, then must still collect.
+  `spawn_detached` is the explicit escape, owned by the runner's own drain.
 
 ## 7. Backends
 
-- `sim`: deterministic virtual clock and network, same ops, used for tests.
+- `sim`: deterministic virtual clock and network; determinism comes from completion
+  order plus the virtual clock, so it needs no hooks into the suspension models.
 - `uv`: thin C shim, marshalling only; one `CONTRACTS.md` line per extern.
-- later: epoll/io_uring in Kursal (completion queue is already their shape).
-Cross-thread: only `post`. Refcounts for foreign-thread handles use atomics (or
-std Arc once it exists).
+- later: epoll/io_uring in Kursal (the completion queue is already their shape).
+- Timers: a runtime-side timer heap in domain `'k` over one backend timer (fewer FFI
+  ops; sim gets determinism for free).
+- Cross-thread: only `post`. Foreign-thread handle counts use atomics until std has Arc.
 
-## 8. Candidates for std
+## 8. std candidates (kursal proposes to its user)
 
-- safe atomic counter / Arc (foreign-thread handles)
-- `Arena!['k]` / `Ref` ergonomics for linked queues
-- a completion ring type if it proves general
-- NOT: coroutines, a `Slot` cell (domains are the cell)
+- a safe Arc-like box: `clone`, drop reports whether last, payload freed by the last
+- a thread-identity call in `std::thread` (the spike used a 4-line C shim)
+- Arena/Ref ergonomics: collect concrete pain during the port, no speculative API
+- NOT in std: completion ring (until a second user exists), coroutines, a `Slot` cell
 
-## 9. Packages (proposed split)
+## 9. Packages
 
-| package | contents | depends on |
+Dependency aliases are identifiers (`use ops::..`), so names are single words like
+kursal's own libraries. `c_sources` and `link_flags` are per package.
+
+| package | contents | native |
 |---|---|---|
-| `kable-ops` | Op, OpId, Completion, `Backend` trait | std |
-| `kable-sim`, `kable-uv` | backends | ops |
-| `kable-scope` | branded scopes, cancellation, deadlines | ops |
-| `kable-plan` | stackless Plan driver and combinators | scope |
-| `kable-fiber` | stackful runner over context shim | scope |
-| `kable-sync` | lock, channel (both models) | plan/fiber via `Suspend` |
-| `kable-net`, `kable-fs` | capability traits + adapters | ops |
-| `kable-http`, `kable-httpd` | parser (Kursal), server | net |
+| `runtime` | Op, OpId, Completion, Backend premise, Runner!, domain, arena, timer heap, `Scope!`/`Job!`, cancellation | none |
+| `plan` | stackless driver and combinators | none |
+| `fiber` | stackful runner and switch | `context.c` only here |
+| `sim` | deterministic backend | none |
+| `uv` | libuv backend | `-luv` only here |
+| `sync` | lock, channel (as plans) | none |
+| `net`, `fs` | capability traits returning plans | none |
+| `http`, `httpd` | Kursal HTTP/1.1 parser, server | none after the parser lands |
 
-## 10. Open questions
+No facade depending on everything (it would force libuv on everyone). A facade per
+backend (`kable_uv`, `kable_sim`) re-exporting the common pieces is fine.
+`scope` is merged into `runtime` (one fewer edge).
 
-1. Is `Suspend['k]` expressible as a Kursal premise without making every
-   service generic over the model, or do services take the model as a parameter?
-2. Does a branded scope compose across plan and fiber (a fiber spawning plans)?
-3. Where do timers live: backend op, or a runtime-side wheel over one backend timer?
-4. Does `sim` need its own suspension model hooks for deterministic scheduling?
-5. Migration: keep the current `async` crate as the fiber+plan union until the
-   split lands, then split without behaviour change?
+## 10. Status and next steps
+
+Done (kursal scratchpad, not Kable code): D2 spike. Two stackful tasks over the
+unchanged `context.c`, runner token passed by value through the switch, task state in
+`Arena!['k]`, brand hidden in `Runner!`, valgrind clean, thread-smuggling traps,
+parking inside a user `update` closure is rejected by the compiler.
+
+Next spike (both models over one domain): a fake backend appending Completions; a
+stackless driver running a plan (timer leaf plus select); a fiber that `run`s the same
+plan; a scope with two jobs, one per model, collected by brand and linearity; a job's
+end delivered as a Completion.
+
+Then port, each step deleting C or unsafe: completion queue and ids, domain and
+Runner!, scopes, event counts as atomics, Kursal HTTP parser.
+
+## 11. Open questions
+
+1. Does `Plan` stay one trait with one instance per shape, or does the driver need a
+   second trait so services can add leaf kinds without touching the driver?
+2. Handles that must survive between calls live inside `Core!` (the brand reopens per
+   call). Does that make plan combinators awkward, since they hold handles?
+3. Migration: keep the current `async` crate as the plan-plus-fiber union until the
+   split lands, then split with no behaviour change (kursal: fine).
