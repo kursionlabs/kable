@@ -1,7 +1,7 @@
 [package]
 name="async"
 source_root="."
-c_sources=["native/scope.c", "native/context.c", "native/event.c", "native/file.c"]
+c_sources=["native/context.c", "native/event.c", "native/file.c"]
 link_flags=["-luv"]
 
 [dependencies.std]

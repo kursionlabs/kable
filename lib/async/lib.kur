@@ -1,6 +1,6 @@
 //! Structured waits, joins, and bounded operations on any backend that implements `Reactor`.
 use reactor::Backend;
-use package::{event, lock, operation, sched};
+use package::{event, lock, operation, sched, scope};
 use package::sched::{Tasks, Task, WaitQueue};
 use slot::Slot;
 use package::operation::OperationPlan!;
@@ -28,22 +28,6 @@ export event;
 export lock;
 export OperationPlan!;
 
-extern "C" fn kable_scope_new(policy: *u8, add_leaf: unsafe fn(*u8) -> usize,
-    add_pair: unsafe fn(*u8, u8, usize, usize) -> usize,
-    event: unsafe fn(*u8, u8, usize) -> usize) -> *u8;
-extern "C" fn kable_scope_add_timer(scope: *u8, ms: u64) -> usize;
-extern "C" fn kable_scope_add_pair(scope: *u8, kind: u8, first: usize, second: usize) -> usize;
-extern "C" fn kable_scope_add_operation(scope: *u8, context: *u8,
-    start: unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32,
-    stop: unsafe fn(*u8) -> u8) -> usize;
-extern "C" fn kable_scope_fail_allocation(scope: *u8) -> ();
-extern "C" fn kable_scope_startable(scope: *u8) -> i32;
-extern "C" fn kable_scope_fail(scope: *u8, error: i32) -> ();
-extern "C" fn kable_scope_expired(scope: *u8) -> u8;
-extern "C" fn kable_scope_require_joined(scope: *u8) -> ();
-extern "C" fn kable_scope_joined(scope: *u8) -> u8;
-extern "C" fn kable_scope_result(scope: *u8, id: usize) -> i32;
-extern "C" fn kable_scope_free(scope: *u8) -> ();
 extern "C" fn kable_file_close_descriptor(fd: i32) -> i32;
 extern "C" fn kable_file_error_kind(code: i32) -> u8;
 
@@ -331,7 +315,7 @@ instance Pull[FileChunks! ->
 
 // The scope is lent only while staging operations or reading their outcomes.
 // Owned payloads stay in Kursal throughout the native event loop.
-exposed(package) struct Scope! { raw: *u8 }
+exposed(package) struct Scope! { inner: scope::Scope }
 
 // A backend value is a handle copied out of its box for each call. The runner
 // and every task lane reach the same box through a pointer.
@@ -400,71 +384,9 @@ const SECOND: i32 = 3i32;
 const NOT_STARTED: i32 = 4;
 const INVALID_PLAN: i32 = 5;
 
-forall Env.
-unsafe fn register_node(raw: *u8, register: closure[Env](&mut _: ScopeState!) -> Option[usize]) -> usize {
-    let ptr = unsafe (raw as *ScopeState!);
-    let mut state = unsafe *ptr;
-    let id = register(&mut state);
-    unsafe *ptr = state;
-    id.unwrap_or(usize::MAX)
-}
-
-unsafe fn add_leaf(raw: *u8) -> usize {
-    unsafe register_node(raw, |&mut state| &mut state.add_leaf())
-}
-
-unsafe fn add_pair(raw: *u8, kind: u8, first: usize, second: usize) -> usize {
-    let kind = match kind {
-        0u8 => PairKind::Select,
-        1u8 => PairKind::Join,
-        _ => return usize::MAX,
-    };
-    unsafe register_node(raw, |&mut state| &mut state.add_pair(Pair.{ kind, first, second }))
-}
-
-fn resource_id(id: usize) -> Resource {
-    if id == usize::MAX { Resource::ParentTimer } else { Resource::Leaf.(id) }
-}
-
-// Messages sent by the libuv adapter. Only the portable state decides which
-// branch wins, what to cancel, and when all resources have retired.
-unsafe fn scope_event(raw: *u8, event: u8, id: usize) -> usize {
-    let ptr = unsafe (raw as *ScopeState!);
-    let mut state = unsafe *ptr;
-    if event == 8u8 {
-        state.destroy();
-        (unsafe HeapAllocator::adopt_raw(raw)).dispose();
-        return 0usize;
-    }
-    let result = match event {
-        0u8 => if &mut state.begin(registered(id)) { 1usize } else { 0usize },
-        1u8 => { &mut state.started(resource_id(id)); 0usize },
-        2u8 => { &mut state.retired(resource_id(id)); 0usize },
-        3u8 => if &mut state.pending() { 1usize } else { 0usize },
-        4u8 => if &mut state.complete(id) { 1usize } else { 0usize },
-        5u8 => { &mut state.cancel(); 0usize },
-        6u8 => (&mut state.take_cancel()).unwrap_or(usize::MAX),
-        7u8 => match &mut state.result(registered(id)) {
-            Some(result) => match result {
-                Cancelled => CANCELLED as usize,
-                Completed => COMPLETED as usize,
-                First => FIRST as usize,
-                Second => SECOND as usize,
-                Failed => usize::MAX,
-            },
-            None => usize::MAX,
-        },
-        9u8 => if &mut state.joined() { 1usize } else { 0usize },
-        _ => 0usize,
-    };
-    unsafe *ptr = state;
-    result
-}
-
 fn registered(id: usize) -> Option[usize] {
     if id == usize::MAX { Option::None } else { Option::Some.(id) }
 }
-
 // Round up so a positive timeout never becomes an immediate deadline.
 fn timer_millis(duration: Duration) -> u64 {
     let nanos = duration.as_nanos();
@@ -473,13 +395,7 @@ fn timer_millis(duration: Duration) -> u64 {
 }
 
 impl Scope! {
-    fn new() -> Scope! {
-        let policy = HeapAllocator::alloc(sizeof[ScopeState!]()).into_raw();
-        unsafe *(unsafe (policy as *ScopeState!)) = ScopeState!::new();
-        let raw = unsafe kable_scope_new(policy, add_leaf, add_pair, scope_event);
-        if is_null(raw) { unsafe scope_event(policy, 8u8, 0usize); }
-        Scope!.{ raw }
-    }
+    fn new() -> Scope! { Scope!.{ inner: scope::new() } }
 
     /// The context lives through collection. Start schedules an asynchronous
     /// completion on the supplied loop. Stop returns zero to retire now or
@@ -487,10 +403,17 @@ impl Scope! {
     unsafe fn add_operation(&mut self, context: *u8,
         start: unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32,
         stop: unsafe fn(*u8) -> u8) -> Option[usize] {
-        let mut { raw } = self;
-        let id = unsafe kable_scope_add_operation(raw, context, start, stop);
-        self = Scope!.{ raw };
-        registered(id)
+        let mut { inner } = self;
+        let id = scope::add_operation(inner, context, start, stop);
+        self = Scope!.{ inner };
+        id
+    }
+
+    /// Records an allocation failure during staging, before any work starts.
+    fn fail_allocation(&mut self) {
+        let mut { inner } = self;
+        scope::fail_allocation(inner);
+        self = Scope!.{ inner };
     }
 
     /// Runs the scope on the runner. Inside a task this parks it; outside any task
@@ -498,13 +421,13 @@ impl Scope! {
     forall R where Backend[R].
     unsafe fn run(&mut self, root: Option[usize], deadline: Option[Duration],
         runner: Slot[Tasks], reactor: *R) -> bool {
-        let mut { raw } = self;
-        self = Scope!.{ raw };
-        if unsafe kable_scope_startable(raw) == 0 { return false; }
+        let mut { inner } = self;
+        self = Scope!.{ inner };
+        if !scope::startable(inner) { return false; }
         let error = unsafe alloca[i32]();
         let native = unsafe reactor_native(reactor, error);
         if is_null(native) {
-            unsafe kable_scope_fail(raw, unsafe *error);
+            scope::fail_with(inner, unsafe *error);
             return false;
         }
         let root = root.unwrap_or(usize::MAX);
@@ -514,33 +437,26 @@ impl Scope! {
         };
         unsafe reactor_refresh(reactor);
         let now = unsafe reactor_now(reactor);
-        let outside = sched::runner_run(runner, raw, root, end_ms, timed, native,
+        let outside = sched::runner_run(runner, inner, root, end_ms, timed, native,
             timer_start_for[R], timer_cancel_for[R], now);
         if outside != 0 {
-            unsafe turn_until_joined(raw, reactor);
-            unsafe kable_scope_require_joined(raw);
+            unsafe turn_until_joined(inner, reactor);
+            scope::require_joined(inner);
             unsafe reactor_require_idle(reactor);
         }
-        unsafe kable_scope_expired(raw) != 0u8
+        scope::expired(inner)
     }
 
     fn result(&mut self, id: Option[usize]) -> Resolution {
-        let mut { raw } = self;
-        let code = unsafe kable_scope_result(raw, id.unwrap_or(usize::MAX));
-        self = Scope!.{ raw };
-        if code == CANCELLED { return Resolution::Cancelled; }
-        if code == COMPLETED { return Resolution::Completed; }
-        if code == FIRST { return Resolution::First; }
-        if code == SECOND { return Resolution::Second; }
-        if code == NOT_STARTED { return Resolution::Failed.(Failure::NotStarted); }
-        if code == INVALID_PLAN { return Resolution::Failed.(Failure::InvalidPlan); }
-        if code < 0 { return Resolution::Failed.(Failure::Startup.(code)); }
-        Resolution::Failed.(Failure::InvalidResult)
+        let mut { inner } = self;
+        let resolution = scope::result(inner, id);
+        self = Scope!.{ inner };
+        resolution
     }
 
     fn close(self) {
-        let mut { raw } = self;
-        unsafe kable_scope_free(raw);
+        let { inner } = self;
+        scope::free(inner);
     }
 }
 
@@ -643,22 +559,18 @@ instance Plan[WriteChunk!, Scope! -> (OutputFile!, Buffer!, usize, Completion[()
 
 instance DrivePlan[Scope!] {
     fn timer(&mut scope: Scope!, duration: Duration) -> Option[usize] {
-        let mut { raw } = scope;
-        let id = unsafe kable_scope_add_timer(raw, timer_millis(duration));
-        scope = Scope!.{ raw };
-        registered(id)
+        let mut { inner } = scope;
+        let id = scope::add_timer(inner, timer_millis(duration));
+        scope = Scope!.{ inner };
+        id
     }
 
     fn pair(&mut scope: Scope!, pair: Pair) -> Option[usize] {
         let mut { kind, first, second } = pair;
-        let tag = match kind {
-            Select => 0u8,
-            Join => 1u8,
-        };
-        let mut { raw } = scope;
-        let id = unsafe kable_scope_add_pair(raw, tag, first, second);
-        scope = Scope!.{ raw };
-        registered(id)
+        let mut { inner } = scope;
+        let id = scope::add_pair(inner, Pair.{ kind, first, second });
+        scope = Scope!.{ inner };
+        id
     }
 
     fn result(&mut scope: Scope!, id: Option[usize]) -> Resolution { &mut scope.result(id) }
@@ -761,10 +673,10 @@ unsafe fn wait_all(runner: Slot[Tasks], reactor: *R) -> () {
 /// handle that is held for the outside world (an open event) cannot keep this waiting after
 /// the scope is done.
 forall R where Backend[R].
-unsafe fn turn_until_joined(scope: *u8, reactor: *R) -> () {
-    if unsafe kable_scope_joined(scope) != 0u8 { return; }
+unsafe fn turn_until_joined(scope: scope::Scope, reactor: *R) -> () {
+    if scope::joined(scope) { return; }
     unsafe reactor_turn(reactor, Turn::Once);
-    if unsafe kable_scope_joined(scope) == 0u8 && !unsafe reactor_alive(reactor) { trap(); }
+    if !scope::joined(scope) && !unsafe reactor_alive(reactor) { trap(); }
     unsafe turn_until_joined(scope, reactor)
 }
 

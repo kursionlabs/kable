@@ -6,6 +6,8 @@
 //! returns to the loop, so one thread interleaves many tasks. All state lives in `Slot`s
 //! and is read and written in short steps; nothing is held across a switch of stacks,
 //! because the code that runs on the other side may call back into any of these.
+use package::scope;
+use package::scope::Scope;
 use slot::Slot;
 use std::option::Option;
 use std::ptr::{is_null, null};
@@ -15,13 +17,6 @@ extern "C" fn kable_ctx_resume(context: *u8) -> ();
 extern "C" fn kable_ctx_park(context: *u8) -> ();
 extern "C" fn kable_ctx_free(context: *u8) -> ();
 
-// The scope engine, for now still native.
-extern "C" fn kable_scope_start(scope: *u8, root: usize, native: *u8,
-    timer_start: unsafe fn(*u8, u64, unsafe fn(*u8) -> (), unsafe fn(*u8, i32) -> (), *u8, *(*u8)) -> i32,
-    timer_cancel: unsafe fn(*u8) -> (), now: u64, end_ms: u64, timed: u8,
-    done: unsafe fn(*u8) -> (), context: *u8) -> i32;
-extern "C" fn kable_scope_cancel(scope: *u8) -> ();
-
 struct Task {
     context: *u8,
     runner: Slot[Tasks],
@@ -30,7 +25,7 @@ struct Task {
     finished: bool,
     cancelled: bool,
     detached: bool,
-    scope: *u8,
+    scope: Option[Scope],
     waiting_on: Slot[Task],
     shield: i32,
     deadline: u64,
@@ -172,7 +167,7 @@ unsafe fn ignore_done(context: *u8) {}
 /// Starts a scope for the running task and parks it, or starts it for code outside
 /// any task. Returns 1 when the caller is outside any task and must now drive the
 /// backend until the scope joins; otherwise the scope has finished.
-fn runner_run(runner: Slot[Tasks], scope: *u8, root: usize, end_ms: u64, timed: u8,
+fn runner_run(runner: Slot[Tasks], scope: Scope, root: usize, end_ms: u64, timed: u8,
     native: *u8,
     timer_start: unsafe fn(*u8, u64, unsafe fn(*u8) -> (), unsafe fn(*u8, i32) -> (), *u8, *(*u8)) -> i32,
     timer_cancel: unsafe fn(*u8) -> (), now: u64) -> i32 {
@@ -182,25 +177,25 @@ fn runner_run(runner: Slot[Tasks], scope: *u8, root: usize, end_ms: u64, timed: 
     // A bound is stored as its time plus one, so that zero can mean "none".
     if own != 0u64 && (timed == 0u8 || own - 1u64 < end_ms) { end_ms = own - 1u64; timed = 1u8; }
     if !current.is_none() {
-        let started = unsafe kable_scope_start(scope, root, native, timer_start, timer_cancel, now,
+        let started = scope::start(scope, root, native, timer_start, timer_cancel, now,
             end_ms, timed, wake_task, current.address());
         if started != 0 {
             let mut t = current.read();
-            t.scope = scope;
+            t.scope = Option::Some.(scope);
             // A cancelled task cancels whatever it starts next.
             t.woken_inline = false;
             current.write(t);
-            if t.cancelled && t.shield == 0 { unsafe kable_scope_cancel(scope); }
+            if t.cancelled && t.shield == 0 { scope::cancel(scope); }
             let mut t = current.read();
             if !t.woken_inline { park_task(current); }
             let mut t = current.read();
             t.woken_inline = false;
-            t.scope = null();
+            t.scope = Option::None;
             current.write(t);
         }
         return 0;
     }
-    unsafe kable_scope_start(scope, root, native, timer_start, timer_cancel, now, end_ms, timed,
+    scope::start(scope, root, native, timer_start, timer_cancel, now, end_ms, timed,
         ignore_done, null())
 }
 
@@ -221,7 +216,7 @@ fn runner_ready_pending(runner: Slot[Tasks]) -> bool { !runner.read().ready_head
 fn runner_spawn(runner: Slot[Tasks], entry: unsafe fn(*u8, *u8) -> (), argument: *u8,
     detached: bool) -> Slot[Task] {
     let task = Slot::new(Task.{ context: null(), runner, entry, argument, finished: false,
-        cancelled: false, detached, scope: null(), waiting_on: Slot::none(), shield: 0,
+        cancelled: false, detached, scope: Option::None, waiting_on: Slot::none(), shield: 0,
         deadline: 0u64, joiner: Slot::none(), next: Slot::none(), all_next: Slot::none(),
         all_prev: Slot::none(), swept: false, woken_inline: false });
     let mut t = task.read();
@@ -254,11 +249,12 @@ fn task_cancel(task: Slot[Task]) {
     // Cancelling a scope can run the task to its end, and a detached task frees itself
     // there, so nothing may touch the task afterwards. A task is parked in a scope or in
     // a join, never both.
-    if !is_null(t.scope) {
-        unsafe kable_scope_cancel(t.scope);
-    } else if !t.waiting_on.is_none() {
-        // A task parked in collect asks the task it waits for to stop too.
-        task_cancel(t.waiting_on);
+    match t.scope {
+        Some(scope) => scope::cancel(scope),
+        None => {
+            // A task parked in collect asks the task it waits for to stop too.
+            if !t.waiting_on.is_none() { task_cancel(t.waiting_on); }
+        },
     }
 }
 

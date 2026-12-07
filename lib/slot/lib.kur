@@ -79,3 +79,30 @@ impl Slot[T] {
         unsafe *cell = Option::Some.(value);
     }
 }
+
+/// A heap cell with C's layout, for the out-parameter a native call fills in. Unlike
+/// `Slot`, what C writes there is exactly a `T`, so the call can take `address`.
+forall T.
+struct Out { raw: *T }
+
+forall T where Copy[T], Sized[T].
+impl Out[T] {
+    fn new(initial: T) -> Out[T] {
+        let raw = unsafe (HeapAllocator::alloc(sizeof[T]()).into_raw() as *T);
+        unsafe *raw = initial;
+        Out.{ raw }
+    }
+
+    fn none() -> Out[T] { Out.{ raw: null() } }
+
+    fn is_none(self) -> bool { is_null(self.raw) }
+
+    fn get(self) -> T { unsafe *self.raw }
+
+    fn set(self, value: T) { unsafe *self.raw = value; }
+
+    /// Where the native call writes. Valid until `free`.
+    fn address(self) -> *T { self.raw }
+
+    fn free(self) { (unsafe HeapAllocator::adopt_raw(unsafe (self.raw as *u8))).dispose(); }
+}
