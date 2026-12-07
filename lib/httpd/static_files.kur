@@ -1,23 +1,52 @@
 //! Serves regular files beneath the process working directory, one straight-line
 //! handler: open the file, pick the range from the head, stream the bytes.
-use task::{Completion, Discard, Pull, StreamOutcome};
-use task::driver::Plan;
 use std::fmt::Write;
-use net::Net;
-use net::Networked;
+use fsio::{close, open, read_at, size, File!, Mode};
+use http::{Method, Pulled!, Response!, ResponseHead};
 use package::stream::ByteSource;
-use fs::Files;
-use async::{FileErrorKind, Runner!, Scope!};
-use http::{Method, Response!, ResponseHead};
 use package::{Request!, stream};
+use runtime::{run, Runner!};
 use std::buffer::Buffer!;
-use std::option::Option;
+use std::cmp::min;
+use std::option::{Option, Result};
 use std::str::Str;
-use std::time::Duration;
+
+/// The chunks of a file: `remaining` bytes from `offset`, read in pieces.
+struct Chunks! { file: File!, offset: u64, remaining: u64 }
+
+instance ByteSource[Chunks!] {
+    fn pull(&mut source: Chunks!, &mut rt: Runner!) -> Pulled! {
+        if source.remaining == 0 { return Pulled!::Eof; }
+        let want = min(source.remaining, 65536u64) as usize;
+        let (count, bytes) = run(&mut rt, read_at(&source.file, source.offset, Buffer!::with_capacity(want)));
+        if count <= 0i32 {
+            bytes.dispose();
+            return if count == 0i32 { Pulled!::Eof } else { Pulled!::Failed };
+        }
+        source.offset = source.offset + count as u64;
+        source.remaining = source.remaining - count as u64;
+        Pulled!::Bytes.(bytes)
+    }
+    fn discard(source: Chunks!, &mut rt: Runner!) {
+        let { file, offset, remaining } = source;
+        // Letting go of the file finishes even during shutdown.
+        let guard = &mut rt.shield();
+        run(&mut rt, close(file));
+        &mut rt.unshield(guard);
+    }
+}
+
+/// How an open failure reads to the client: a path that is not there, or leaves the directory, is a
+/// 404; one that is not allowed or too large is a 403; anything else is a server error.
+fn open_status(code: i32) -> u16 {
+    // libuv's negated errno: ENOENT, ENOTDIR, ELOOP, EXDEV, EINVAL; then EPERM, EACCES, EFBIG.
+    if code == -2i32 || code == -20i32 || code == -40i32 || code == -18i32 || code == -22i32 { 404u16 }
+    else if code == -1i32 || code == -13i32 || code == -27i32 { 403u16 }
+    else { 500u16 }
+}
 
 /// Serves a request beneath the working directory. Keep that directory fixed while the server runs.
-forall R, So, L, F, S, Read where Networked[R -> So, L], Files[R -> F, S], ByteSource[S -> Read].
-fn serve_from_cwd(&mut runner: Runner![R], &mut request: Request![So]) -> Response! {
+fn serve_from_cwd(&mut rt: Runner!, &mut request: Request!) -> Response! {
     match &request.method() {
         Get | Head => (),
         _ => return Response!::method_not_allowed("GET, HEAD"),
@@ -28,27 +57,32 @@ fn serve_from_cwd(&mut runner: Runner![R], &mut request: Request![So]) -> Respon
     };
     let mut path = path;
     let content_type = path_type(&mut path);
-    let plan = Files[R -> F, S]::open(path);
-
-    match &mut runner.run_with_deadline(plan, Duration::from_secs(2)) {
-        Ready(file) => file_reply(&mut runner, &mut request, file, content_type),
-        TimedOut => Response!::rejected(504),
-        Cancelled => Response!::rejected(408),
-        Failed(failure) => Response!::rejected(match Files[R -> F, S]::error_kind(failure) {
-            NotFound | NotADirectory | SymlinkLoop | CrossDevice | InvalidInput => 404,
-            PermissionDenied | TooLarge => 403,
-            Other => 500,
-        }),
+    // The backend wants the path to end in a NUL byte.
+    let named = path.write_byte(0u8);
+    let (opened, named) = &mut rt.within(2000u64, |&mut lane| -> (Result[File!, i32], Buffer!) {
+        run(&mut lane, open(named, Mode::ReadBeneath))
+    });
+    named.dispose();
+    match opened {
+        Ok(file) => file_reply(&mut rt, &mut request, file, content_type),
+        Err(code) => if code == -1i32 {
+            // Cancelled: the budget ran out (504), or the server is shutting down (408).
+            Response!::rejected(if &mut rt.cancelled() { 408u16 } else { 504u16 })
+        } else { Response!::rejected(open_status(code)) },
     }
 }
 
-forall R, So, L, F, S, Read where Networked[R -> So, L], Files[R -> F, S], ByteSource[S -> Read].
-fn file_reply(&mut runner: Runner![R], &mut request: Request![So], file: F, content_type: Str['static]) -> Response! {
-    let mut file = file;
-    let total = Files[R -> F, S]::length(&mut file);
+fn file_reply(&mut rt: Runner!, &mut request: Request!, file: File!, content_type: Str['static]) -> Response! {
+    let total = match run(&mut rt, size(&file)) {
+        Ok(total) => total,
+        Err(code) => {
+            run(&mut rt, close(file));
+            return Response!::rejected(500);
+        },
+    };
     let (status, start, count) = &mut request.select_range(total);
     let head = ResponseHead::new(200, content_type).with_range(status, start, total);
-    stream::stream(&mut runner, head, Option::Some.(count), Files[R -> F, S]::chunks(file, start, count))
+    stream::stream(head, Option::Some.(count), Chunks!.{ file, offset: start, remaining: count })
 }
 
 fn hex(byte: u8) -> Option[u8] {

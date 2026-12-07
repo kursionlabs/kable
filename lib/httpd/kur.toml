@@ -13,17 +13,17 @@ path="../slot"
 [dependencies.http]
 path="../http"
 
-[dependencies.async]
-path="../async"
+[dependencies.runtime]
+path="../runtime"
 
-[dependencies.task]
-path="../task"
+[dependencies.tcp]
+path="../tcp"
 
-[dependencies.net]
-path="../net"
+[dependencies.fsio]
+path="../fsio"
 
-[dependencies.reactor]
-path="../reactor"
+[dependencies.signal]
+path="../signal"
 
-[dependencies.fs]
-path="../fs"
+[dependencies.fiber]
+path="../fiber"

@@ -1,14 +1,14 @@
-use uv::Uv;
-use async::{Runner!, with_runner};
+use uvio::Uvio;
+use runtime::{run, with_runner};
 use httpd::{serve_until_terminated, static_files};
-use socket::Listener!;
+use tcp::listen;
 use std::fmt::Write;
 use std::io::{eprint, stderr, stdout};
 use std::option::{Option, Result};
 use std::parse::parse_all;
 use std::process::Args;
 
-extern "C" fn uv_chdir(path: *u8) -> i32;
+extern "C" fn chdir(path: *u8) -> i32;
 
 fn usage() -> i32 {
     eprint("usage: static-files ROOT [PORT]\n");
@@ -27,21 +27,20 @@ fn main(args: Args) -> i32 {
         },
     };
     let root = args.get(1).unwrap();
-    let status = unsafe uv_chdir(root.as_ptr());
+    let status = unsafe chdir(root.as_ptr());
     if status < 0 {
-        f"static-files: cannot enter the document root (libuv error {status})\n".write(stderr()).dispose();
+        f"static-files: cannot enter the document root (error {status})\n".write(stderr()).dispose();
         return 1;
     }
 
-    with_runner(Uv::new(), |&mut runner| {
-        let mut listener = match Listener!::open(&mut runner, port) {
-            Ok(listener) => listener,
+    with_runner(Uvio::new(), |&mut runner| -> i32 {
+        let (listener, port) = match run(&mut runner, listen(port)) {
+            Ok(opened) => opened,
             Err(code) => {
                 f"static-files: cannot listen (libuv error {code})\n".write(stderr()).dispose();
                 return 1;
             },
         };
-        let port = &mut listener.port();
         f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose();
         serve_until_terminated(&mut runner, listener,
             |&mut lane, &mut request| static_files::serve_from_cwd(&mut lane, &mut request));

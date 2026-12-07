@@ -1,26 +1,24 @@
-use uv::Uv;
+use uvio::Uvio;
 use std::fmt::Write;
 use std::buffer::Buffer!;
 use std::io::{stderr, stdout};
 use std::ptr::offset;
 use std::option::Option;
-use std::time::Duration;
-use async::{Runner!, with_runner};
+use runtime::{run, sleep, with_runner, Runner!};
 use httpd::{Request!, Response!};
 use httpd::router::{Router!, serve_routes};
-use socket::{Listener!, Socket!};
-use task::sleep;
+use tcp::listen;
 
-fn hello(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
+fn hello(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
     Response!::text(200, "Hello from Kable!\n")
 }
 
-fn delay(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
-    &mut runner.run(sleep(Duration::from_secs(1)));
+fn delay(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+    run(&mut runner, sleep(1000u64));
     Response!::text(200, "done\n")
 }
 
-fn echo(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
+fn echo(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
     match &mut request.body(&mut runner, 1048576) {
         Ok(bytes) => Response!::bytes(bytes, "application/octet-stream"),
         Err(status) => Response!::rejected(status),
@@ -28,7 +26,7 @@ fn echo(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) 
 }
 
 /// Sums the bytes of a body as they arrive, without ever holding the whole body.
-fn upload(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]) -> Response! {
+fn upload(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
     let mut total = 0u64;
     let mut sum = 0u64;
     let mut failure = 0u16;
@@ -58,15 +56,14 @@ fn upload(&mut runner: Runner![Uv], nothing: (), &mut request: Request![Socket!]
 }
 
 fn main() -> i32 {
-    with_runner(Uv::new(), |&mut runner| {
-        let mut listener = match Listener!::open(&mut runner, 0) {
-            Ok(listener) => listener,
+    with_runner(Uvio::new(), |&mut runner| -> i32 {
+        let (listener, port) = match run(&mut runner, listen(0u16)) {
+            Ok(opened) => opened,
             Err(code) => {
                 f"httpd-hello: cannot listen (libuv error {code})\n".write(stderr()).dispose();
                 return 1;
             },
         };
-        let port = &mut listener.port();
         f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose();
         let router = Router!::new().get("/", hello).get("/delay", delay).post("/echo", echo).post("/upload", upload);
         serve_routes(&mut runner, listener, (), router);

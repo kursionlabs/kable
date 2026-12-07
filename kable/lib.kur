@@ -1,35 +1,33 @@
-use uv::Uv;
-use async::{Runner!, with_runner};
+use uvio::Uvio;
+use runtime::{run, sleep, with_runner, Runner!};
 use httpd::{Config, Metrics, Request!, Response!};
 use httpd::router::{Router!, serve_routes_with};
-use socket::{Listener!, Socket!};
+use tcp::listen_at;
 use std::io::{eprint, stderr, stdout};
 use std::fmt::Write;
 use std::option::{Option, Result};
 use std::process::Args;
 use std::str::Str;
 use std::parse::parse_all;
-use std::time::Duration;
-use task::sleep;
 
-fn home(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
+fn home(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
     Response!::text(200, "Kable\n")
 }
 
-fn health(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
+fn health(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
     Response!::text(200, "ok\n")
 }
 
-fn delay(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
-    &mut runner.run(sleep(Duration::from_secs(1)));
+fn delay(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
+    run(&mut runner, sleep(1000u64));
     Response!::text(200, "done\n")
 }
 
-fn show_metrics(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
+fn show_metrics(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
     Response!::buffered(200, "text/plain; version=0.0.4", metrics.render())
 }
 
-fn echo(&mut runner: Runner![Uv], metrics: Metrics, &mut request: Request![Socket!]) -> Response! {
+fn echo(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
     match &mut request.body(&mut runner, 1024 * 1024) {
         Ok(bytes) => Response!::ok(bytes),
         Err(status) => Response!::rejected(status),
@@ -95,6 +93,33 @@ fn parse_args(args: Args) -> Option[Settings] {
     if valid { Option::Some.(Settings.{ config, host, port, metrics }) } else { Option::None }
 }
 
+/// Reads `a.b.c.d` as an IPv4 address, packed `a<<24 | b<<16 | c<<8 | d`.
+fn ipv4(text: Str['static]) -> Option[u32] {
+    let mut packed = 0u32;
+    let mut part = 0u32;
+    let mut digits = 0u32;
+    let mut dots = 0u32;
+    let mut valid = text.len() > 0;
+    let mut at = 0usize;
+    while valid && at < text.len() {
+        let byte = text.at(&(), at);
+        if byte >= b'0' && byte <= b'9' {
+            part = part * 10u32 + (byte - b'0') as u32;
+            digits = digits + 1u32;
+            valid = part <= 255u32;
+        } else if byte == b'.' && digits > 0u32 && dots < 3u32 {
+            packed = packed * 256u32 + part;
+            part = 0u32;
+            digits = 0u32;
+            dots = dots + 1u32;
+        } else {
+            valid = false;
+        }
+        at = at + 1;
+    }
+    if valid && dots == 3u32 && digits > 0u32 { Option::Some.(packed * 256u32 + part) } else { Option::None }
+}
+
 fn usage() -> i32 {
     eprint("usage: kable [--host ADDRESS] [--read-ms N] [--idle-ms N] [--write-ms N]\n");
     eprint("             [--max-connections N] [--max-requests N] [--max-head BYTES]\n");
@@ -108,17 +133,20 @@ fn main(args: Args) -> i32 {
         None => return usage(),
     };
     let { config, host, port, metrics: counting } = settings;
-    with_runner(Uv::new(), |&mut runner| {
-        let mut listener = match Listener!::open_at(&mut runner, host, port) {
-            Ok(listener) => listener,
+    let address = match ipv4(host) {
+        Some(address) => address,
+        None => return usage(),
+    };
+    with_runner(Uvio::new(), |&mut runner| -> i32 {
+        let (listener, port) = match run(&mut runner, listen_at(address, port)) {
+            Ok(opened) => opened,
             Err(code) => {
-                f"kable: cannot listen (libuv error {code})\n".write(stderr()).dispose();
+                f"kable: cannot listen (error {code})\n".write(stderr()).dispose();
                 return 1i32;
             },
         };
-        let port = &mut listener.port();
         if f"Listening on http://{host}:{port}\n".write(stdout()).dispose().is_err() {
-            listener.close();
+            run(&mut runner, tcp::close_listener(listener));
             return 1i32;
         }
         let metrics = if counting { Metrics::open() } else { Metrics::none() };

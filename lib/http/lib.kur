@@ -9,6 +9,7 @@ use std::cmp::min;
 use std::option::Option;
 use std::str::Str;
 use std::cap::Read;
+use runtime::Runner!;
 
 exposed enum Method { Other, Get, Head, Post, Patch }
 
@@ -166,22 +167,33 @@ impl ResponseHead {
     }
 }
 
+/// What a streamed body gives when pulled: a chunk, the end, or a failure.
+exposed enum Pulled! { Bytes(Buffer!), Eof, Failed }
+
+/// A streamed body, erased: the owner's state, how to pull the next chunk (waiting with the runner,
+/// on the stack of whoever sends), and how to drop it unfinished.
 struct StreamBody! {
     context: *u8,
-    start: unsafe fn(*u8, *u8, ResponseHead, bool, bool) -> i32,
-    release: unsafe fn(*u8) -> (),
+    length: Option[u64],
+    pull: unsafe fn(*u8, &mut _: Runner!) -> Pulled!,
+    release: unsafe fn(*u8, &mut _: Runner!) -> (),
 }
 
 impl StreamBody! {
-    /// Starts the body on the live host that owns this response.
-    unsafe fn send(self, host: *u8, response: ResponseHead, head: bool, http10: bool) -> i32 {
-        let mut { context, start, release } = self;
-        unsafe start(context, host, response, head, http10)
+    /// The next chunk. Caller: `context` is the live state `pull` expects, not yet released.
+    unsafe fn next(&mut self, &mut rt: Runner!) -> Pulled! {
+        let context = self.context;
+        let pull = self.pull;
+        unsafe pull(context, &mut rt)
     }
 
-    fn destroy(self) {
-        let mut { context, start, release } = self;
-        unsafe release(context);
+    /// The exact body size, or none when it is not known up front.
+    fn length(&self) -> Option[u64] { self.length }
+
+    /// Drops the body unfinished. It may need the runner to let go of what it holds (a file).
+    fn destroy(self, &mut rt: Runner!) {
+        let mut { context, length, pull, release } = self;
+        unsafe release(context, &mut rt);
     }
 }
 
@@ -192,9 +204,9 @@ struct Response! { head: ResponseHead, body: ResponseBody! }
 impl Response! {
     /// Both callbacks consume the same owned context. The release callback
     /// handles a response discarded before it starts.
-    unsafe fn from_stream(head: ResponseHead, context: *u8,
-        start: unsafe fn(*u8, *u8, ResponseHead, bool, bool) -> i32, release: unsafe fn(*u8) -> ()) -> Response! {
-        Response!.{ head, body: ResponseBody!::Streamed.(StreamBody!.{ context, start, release }) }
+    unsafe fn from_stream(head: ResponseHead, context: *u8, length: Option[u64],
+        pull: unsafe fn(*u8, &mut _: Runner!) -> Pulled!, release: unsafe fn(*u8, &mut _: Runner!) -> ()) -> Response! {
+        Response!.{ head, body: ResponseBody!::Streamed.(StreamBody!.{ context, length, pull, release }) }
     }
 
     fn into_parts(self) -> (ResponseHead, ResponseBody!) {
@@ -228,11 +240,11 @@ fn reason(status: u16) -> Str['static] {
 impl Response! {
     fn status(&self) -> u16 { self.head.status }
 
-    fn destroy(self) {
+    fn destroy(self, &mut rt: Runner!) {
         let mut { head, body } = self;
         match body {
             Buffered(bytes) => bytes.dispose(),
-            Streamed(stream) => stream.destroy(),
+            Streamed(stream) => stream.destroy(&mut rt),
         }
     }
 
