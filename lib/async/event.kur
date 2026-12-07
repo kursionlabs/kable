@@ -61,9 +61,12 @@ unsafe fn ctx_ptr(raw: *u8) -> *Ctx!['m, 'a, 'b] { unsafe (raw as *Ctx!['m, 'a, 
 forall 'm, 'a, 'b.
 unsafe fn view(raw: *u8) -> View {
     let cell = unsafe ctx_ptr['m, 'a, 'b](raw);
-    let { mutex, reader, rest, join, state, native, post, unhold, present } = unsafe *cell;
-    unsafe *cell = Ctx!.{ mutex, reader, rest, join, state, native, post, unhold, present };
-    View.{ state, native, post, unhold }
+    view_of(unsafe &*cell)
+}
+
+forall 'm, 'a, 'b.
+fn view_of(&c: Ctx!['m, 'a, 'b]) -> View {
+    View.{ state: c.state, native: c.native, post: c.post, unhold: c.unhold }
 }
 
 /// Changes the counts under the lock and returns the new ones. The lock is held for these plain
@@ -71,14 +74,16 @@ unsafe fn view(raw: *u8) -> View {
 forall 'm, 'a, 'b.
 unsafe fn adjust(raw: *u8, refs: i32, triggers: i32) -> Counts {
     let cell = unsafe ctx_ptr['m, 'a, 'b](raw);
-    let { mutex, reader, rest, join, state, native, post, unhold, present } = unsafe *cell;
-    let counts = mutex.update(&reader, |&mut c| {
-        c.refs = c.refs + refs;
-        c.triggers = c.triggers + triggers;
-        c
-    });
-    unsafe *cell = Ctx!.{ mutex, reader, rest, join, state, native, post, unhold, present };
-    counts
+    step(unsafe &*cell, refs, triggers)
+}
+
+forall 'm, 'a, 'b.
+fn step(&c: Ctx!['m, 'a, 'b], refs: i32, triggers: i32) -> Counts {
+    c.mutex.update(&c.reader, |&mut n| {
+        n.refs = n.refs + refs;
+        n.triggers = n.triggers + triggers;
+        n
+    })
 }
 
 /// Drops one reference, and ends the event with the last.
