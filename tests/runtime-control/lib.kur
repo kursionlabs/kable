@@ -1,6 +1,6 @@
 //! Cancellation, deadlines, shielding and detached tasks, on the virtual clock.
 use fiber::{spawn, spawn_detached};
-use runtime::{run, sleep, job_done, select, spawn_plan_detached, with_runner, open_scope, Plan, Runner!, Sleep!};
+use runtime::{run, sleep, job_done, JobDone!, select, spawn_plan_detached, with_runner, open_scope, Plan, Runner!, Sleep!};
 use sim::Sim!;
 
 /// A plan with no result: a nap, so it can run as a detached plan task.
@@ -103,6 +103,27 @@ fn checks(&mut rt: Runner!) -> u32 {
     });
     let v = &mut scope.collect(&mut rt, parent);
     if v != 0i32 { failed = failed + 1u32; }
+
+    // 4e. Task slots are reused, so a server that spawns a task per connection does not grow, and a
+    // name for a collected task cannot reach the task that took its slot.
+    let mut n = 0u32;
+    while n < 300u32 {
+        let job = &mut scope.spawn_plan(&mut rt, sleep(1u64));
+        &mut scope.collect(&mut rt, job);
+        n = n + 1u32;
+    }
+    if (&mut rt.task_count()) > 8usize { failed = failed + 1u32; }
+    let old = spawn(&mut scope, &mut rt, |&mut r| -> i32 { 0i32 });
+    let mut name = job_done(&old);
+    &mut scope.collect(&mut rt, old);
+    let next = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
+        run(&mut r, sleep(10u64));
+        if &mut r.cancelled() { 0i32 } else { 1i32 }
+    });
+    Plan[JobDone! -> i32]::cancel(&mut name, &mut rt);
+    let alive = &mut scope.collect(&mut rt, next);
+    if alive != 1i32 { failed = failed + 1u32; }
+    let status = run(&mut rt, name);
 
     // 5. Waiting for a task that is cancelled while collecting asks it to stop too: here the
     // collector is a plan job waiting on a fiber job, and cancelling the collector's task

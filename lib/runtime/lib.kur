@@ -159,6 +159,12 @@ struct Core! {
     ready: ArenaVec[usize, 'k],
     ready_head: usize,
     tasks: ArenaVec[TaskRec, 'k],
+    /// Each task slot's generation, and the slots free for reuse. A task is named by its slot and
+    /// generation together (like an op), so a name outlives the task without reaching its successor.
+    task_gens: ArenaVec[u32, 'k],
+    task_free: ArenaVec[usize, 'k],
+    /// How many tasks have started and not finished.
+    live: u64,
     /// The runner's own stack, outside any task, has controls too (`run_with_deadline`).
     main_ctl: Ctl,
     backend: *u8,
@@ -196,6 +202,12 @@ fn flight_is_empty(&f: Flight!) -> bool { f.raw == 0usize }
 
 unsafe fn no_drop(raw: *u8) -> () {}
 unsafe fn no_park(raw: *u8, &mut rt: Runner!) -> () { trap() }
+unsafe fn no_step(raw: *u8, &mut rt: Runner!) -> bool { trap() }
+
+/// What an unused task slot holds: finished, owning nothing.
+fn empty_task() -> TaskRec {
+    TaskRec.{ boxed: std::ptr::null(), ctl: ctl_new(), detached: false, out: std::ptr::null(), step: no_step, park: no_park, drop: no_drop, done: true, job: OpId.{ raw: 0usize } }
+}
 
 // ============================================== core, generic over 'k ==
 
@@ -472,17 +484,58 @@ impl Runner! {
         n
     }
 
-    /// Kernel. Adds a task and queues it for its first run. Contract: `task.boxed` is what
-    /// `task.step`, `task.park` and `task.drop` expect.
-    unsafe fn add_task(&mut self, task: TaskRec) -> usize {
+    /// Kernel. Takes a task slot for a task that is about to start and returns the task's name. The
+    /// slot counts as finished until `start_task` fills it, so nothing runs or waits on it meanwhile.
+    unsafe fn reserve_task(&mut self) -> usize {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let index = c.tasks.len(&c.dom);
-        c.tasks.push(&mut c.dom, task);
+        let id = match c.task_free.pop(&mut c.dom) {
+            Some(index) => make_id(index, c.task_gens.at(&c.dom, index)),
+            None => {
+                let index = c.tasks.len(&c.dom);
+                c.tasks.push(&mut c.dom, empty_task());
+                c.task_gens.push(&mut c.dom, 1u32);
+                make_id(index, 1u32)
+            },
+        };
+        self = Runner!.{ core: pack 'k. c };
+        id
+    }
+
+    /// Kernel. Fills the slot `reserve_task` gave and queues the task for its first run. Contract:
+    /// `index` is that slot, used once, and `task.boxed` is what `task.step`, `task.park` and
+    /// `task.drop` expect.
+    unsafe fn start_task(&mut self, index: usize, task: TaskRec) {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        c.tasks.set(&mut c.dom, index, task);
+        c.live = c.live + 1u64;
         core_wake(&mut c, index);
         self = Runner!.{ core: pack 'k. c };
-        index
+    }
+
+    /// Kernel. Gives a finished, collected task's slot back, under a new generation. Contract: the
+    /// task owns nothing any more, and nobody collects it again.
+    unsafe fn free_task(&mut self, index: usize) {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        c.tasks.set(&mut c.dom, index, empty_task());
+        c.task_gens.set(&mut c.dom, index, c.task_gens.at(&c.dom, index) + 1u32);
+        c.task_free.push(&mut c.dom, index);
+        self = Runner!.{ core: pack 'k. c };
+    }
+
+    /// The slot a task name still refers to, if its task has not been collected.
+    fn task_slot(&mut self, id: usize) -> Option[usize] {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let index = index_of(id);
+        let found = if index < c.tasks.len(&c.dom) && c.task_gens.at(&c.dom, index) == gen_of(id) { Option::Some.(index) } else { Option::None };
+        self = Runner!.{ core: pack 'k. c };
+        found
     }
 
     fn task(&mut self, index: usize) -> Option[TaskRec] {
@@ -504,6 +557,7 @@ impl Runner! {
         if t.done { return; }
         unsafe &mut self.put_task(index, TaskRec.{ boxed: t.boxed, ctl: t.ctl, detached: t.detached, out: t.out, step: t.step, park: t.park, drop: t.drop, done: true, job: t.job });
         unsafe &mut self.complete(t.job);
+        unsafe &mut self.end_task();
         if t.detached {
             // Nobody collects a detached task: free its stack and result box and its job op now.
             let drop = t.drop;
@@ -512,7 +566,17 @@ impl Runner! {
             unsafe &mut self.put_task(index, TaskRec.{ boxed: std::ptr::null(), ctl: t.ctl, detached: true, out: std::ptr::null(), step: t.step, park: t.park, drop: no_drop, done: true, job: t.job });
             if !(unsafe ((t.out) as usize) == 0usize) { (unsafe HeapAllocator::adopt_raw(t.out)).dispose(); }
             &mut self.release(Flight!.{ raw: t.job.raw });
+            unsafe &mut self.free_task(index);
         }
+    }
+
+    /// Kernel. One task fewer is running; `finish_task` calls it once per task.
+    unsafe fn end_task(&mut self) {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        c.live = c.live - 1u64;
+        self = Runner!.{ core: pack 'k. c };
     }
 
     /// Kernel. Replaces task `index`. Contract as `add_task`.
@@ -599,7 +663,12 @@ impl Runner! {
 
     /// Asks task `index` to stop and wakes it so a parked wait notices. A finished or unknown
     /// task is left alone. Cancelling never frees anything: the task still has to be collected.
-    fn cancel_task(&mut self, index: usize) {
+    fn cancel_task(&mut self, id: usize) {
+        match &mut self.task_slot(id) { Some(index) => &mut self.cancel_slot(index), None => (), }
+    }
+
+    /// `cancel_task` for a slot, whatever its generation.
+    fn cancel_slot(&mut self, index: usize) {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
@@ -619,13 +688,7 @@ impl Runner! {
     fn tasks(&mut self) -> u64 {
         let mut { core } = self;
         let exists 'k. c = core;
-        let n = c.tasks.len(&c.dom);
-        let mut i = 0usize;
-        let mut live = 0u64;
-        while i < n {
-            if !c.tasks.at(&c.dom, i).done { live = live + 1u64; }
-            i = i + 1usize;
-        }
+        let live = c.live;
         self = Runner!.{ core: pack 'k. c };
         live
     }
@@ -635,7 +698,7 @@ impl Runner! {
         let n = &mut self.task_count();
         let mut i = 0usize;
         while i < n {
-            &mut self.cancel_task(i);
+            &mut self.cancel_slot(i);
             i = i + 1usize;
         }
     }
@@ -1045,15 +1108,17 @@ struct JobResult { value: Option[Out] }
 /// A task's place, reserved before the task exists: the op its end completes, its index, and
 /// its result box. A task model builds what it needs from these, then `install`s it.
 forall Out.
-struct Ticket! { job: Flight!, index: usize, out: *JobResult[Out] }
+struct Ticket! { job: Flight!, id: usize, index: usize, out: *JobResult[Out] }
 
 forall Out.
 fn reserve(&mut rt: Runner!) -> Ticket![Out] {
     let job = &mut rt.new_flight();
-    let index = &mut rt.task_count();
+    // The slot is taken now, so two tickets can be open at once.
+    let id = unsafe &mut rt.reserve_task();
+    let index = index_of(id);
     let out = unsafe (HeapAllocator::alloc(sizeof[JobResult[Out]]()).into_raw() as *JobResult[Out]);
     unsafe *out = JobResult.{ value: Option::None };
-    Ticket!.{ job, index, out }
+    Ticket!.{ job, id, index, out }
 }
 
 forall Out.
@@ -1125,10 +1190,9 @@ fn spawn_plan_detached(&mut rt: Runner!, plan: P) {
 unsafe fn install_detached(&mut rt: Runner!, ticket: Ticket![()], boxed: *u8,
     step: unsafe fn(*u8, &mut _: Runner!) -> bool, park: unsafe fn(*u8, &mut _: Runner!) -> (),
     drop: unsafe fn(*u8) -> ()) {
-    let { job, index, out } = ticket;
+    let { job, id, index, out } = ticket;
     &mut rt.release(job);
-    let placed = unsafe &mut rt.add_task(TaskRec.{ boxed, ctl: ctl_new(), detached: true, out: unsafe (out as *u8), step, park, drop, done: false, job: OpId.{ raw: 0usize } });
-    if placed != index { trap(); }
+    unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: ctl_new(), detached: true, out: unsafe (out as *u8), step, park, drop, done: false, job: OpId.{ raw: 0usize } });
 }
 
 forall Out, 's.
@@ -1150,11 +1214,10 @@ impl Scope!['s] {
         drop: unsafe fn(*u8) -> ()) -> Job![Out, 's] {
         let mut { marker, open } = self;
         self = Scope!.{ marker, open: open + 1u32 };
-        let { job, index, out } = ticket;
+        let { job, id, index, out } = ticket;
         let raw_job = flight_id(&job);
-        let placed = unsafe &mut rt.add_task(TaskRec.{ boxed, ctl: ctl_new(), detached: false, out: std::ptr::null(), step, park, drop, done: false, job: raw_job });
-        if placed != index { trap(); }
-        Job!.{ marker, op: job, task: index, out }
+        unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: ctl_new(), detached: false, out: std::ptr::null(), step, park, drop, done: false, job: raw_job });
+        Job!.{ marker, op: job, task: id, out }
     }
 
     /// Starts `plan` as a task of its own, polled by the loop when one of its ops completes: no stack.
@@ -1173,13 +1236,15 @@ impl Scope!['s] {
     fn collect(&mut self, &mut rt: Runner!, job: Job![Out, 's]) -> Out {
         let { marker, op, task, out } = job;
         let status = run(&mut rt, JobDone!.{ id: flight_id(&op), task });
-        let t = match &mut rt.task(task) { Some(t) => t, None => trap() };
+        let slot = match &mut rt.task_slot(task) { Some(i) => i, None => trap() };
+        let t = match &mut rt.task(slot) { Some(t) => t, None => trap() };
         // A task whose job op is done but which has not finished never has its stack freed.
         if !t.done { trap(); }
         let drop = t.drop;
         // `drop`'s obligation: the task has finished and is collected once.
         unsafe drop(t.boxed);
-        unsafe &mut rt.put_task(task, TaskRec.{ boxed: std::ptr::null(), ctl: t.ctl, detached: t.detached, out: t.out, step: t.step, park: t.park, drop: no_drop, done: t.done, job: t.job });
+        // The slot is free for the next task from here on.
+        unsafe &mut rt.free_task(slot);
         &mut rt.release(op);
         let { value } = unsafe *out;
         (unsafe HeapAllocator::adopt_raw(unsafe (out as *u8))).dispose();
@@ -1198,7 +1263,7 @@ impl Scope!['s] {
 
 forall 'k.
 fn core_close(c: Core!['k]) {
-    let { dom, ops, free, links, link_free, ready, ready_head, tasks, main_ctl, backend, vt, current, ext, ext_drop, finals } = c;
+    let { dom, ops, free, links, link_free, ready, ready_head, tasks, task_gens, task_free, live, main_ctl, backend, vt, current, ext, ext_drop, finals } = c;
     let n = tasks.len(&dom);
     let mut i = 0usize;
     while i < n {
@@ -1233,8 +1298,10 @@ fn with_runner(backend: B, body: closure[Env](&mut _: Runner!) -> Out) -> Out {
     let link_free = ArenaVec::new(&mut dom);
     let ready = ArenaVec::new(&mut dom);
     let tasks = ArenaVec::new(&mut dom);
+    let task_gens = ArenaVec::new(&mut dom);
+    let task_free = ArenaVec::new(&mut dom);
     let finals = ArenaVec::new(&mut dom);
-    let core = Core!.{ dom, ops, free, links, link_free, ready, ready_head: 0usize, tasks, main_ctl: ctl_new(), backend: raw, vt: vtable[B](),
+    let core = Core!.{ dom, ops, free, links, link_free, ready, ready_head: 0usize, tasks, task_gens, task_free, live: 0u64, main_ctl: ctl_new(), backend: raw, vt: vtable[B](),
         current: Option::None, ext: std::ptr::null(), ext_drop: no_drop, finals };
     let mut rt = Runner!.{ core: pack 'k. core };
     let out = body(&mut rt);
