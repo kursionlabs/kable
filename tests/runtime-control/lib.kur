@@ -1,6 +1,6 @@
 //! Cancellation, deadlines, shielding and detached tasks, on the virtual clock.
 use fiber::{spawn, spawn_detached};
-use runtime::{run, sleep, select, spawn_plan_detached, with_runner, open_scope, Plan, Runner!, Sleep!};
+use runtime::{run, sleep, job_done, select, spawn_plan_detached, with_runner, open_scope, Plan, Runner!, Sleep!};
 use sim::Sim;
 
 /// A plan with no result: a nap, so it can run as a detached plan task.
@@ -76,6 +76,33 @@ fn checks(&mut rt: Runner!) -> u32 {
     });
     let ok = &mut scope.collect(&mut rt, guarded);
     if ok != 1i32 { failed = failed + 1u32; }
+
+    // 4c. Several tasks may wait on the same job; all of them wake.
+    let target = spawn(&mut scope, &mut rt, |&mut r| -> i32 { run(&mut r, sleep(10u64)); 7i32 });
+    let d1 = job_done(&target);
+    let d2 = job_done(&target);
+    let w1 = spawn(&mut scope, &mut rt, |&mut r| -> i32 { run(&mut r, d1) });
+    let w2 = spawn(&mut scope, &mut rt, |&mut r| -> i32 { run(&mut r, d2) });
+    let a = &mut scope.collect(&mut rt, w1);
+    let b = &mut scope.collect(&mut rt, w2);
+    let t = &mut scope.collect(&mut rt, target);
+    if a != 0i32 || b != 0i32 || t != 7i32 { failed = failed + 1u32; }
+
+    // 4d. A bound that runs out while a shielded child is still unwinding ends the wait (no spin);
+    // the shielded child itself runs to its end.
+    let parent = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
+        let mut exists 't. inner = open_scope();
+        let child = spawn(&mut inner, &mut r, |&mut c| -> i32 {
+            &mut c.shielded(|&mut c2| -> i32 { run(&mut c2, sleep(50u64)) })
+        });
+        let g = &mut r.bound(5u64);
+        let v = &mut inner.collect(&mut r, child);
+        &mut r.unbound(g);
+        inner.close();
+        v
+    });
+    let v = &mut scope.collect(&mut rt, parent);
+    if v != 0i32 { failed = failed + 1u32; }
 
     // 5. Waiting for a task that is cancelled while collecting asks it to stop too: here the
     // collector is a plan job waiting on a fiber job, and cancelling the collector's task

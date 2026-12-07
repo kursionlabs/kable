@@ -1,0 +1,19 @@
+use runtime::{run, sleep, with_runner, Runner!};
+use sim::Sim;
+use std::io::stdout;
+use std::fmt::Write;
+fn main() -> i32 {
+    with_runner(Sim::new(), |&mut rt| -> i32 {
+        let outer = &mut rt.bound(20u64);
+        let s = &mut rt.shield();
+        let b = &mut rt.bound(1000u64);
+        &mut rt.unshield(s);
+        &mut rt.unbound(b);
+        // The outer 20ms bound should still cut this 100ms sleep.
+        let status = run(&mut rt, sleep(100u64));
+        let t = &mut rt.now();
+        f"status {status} at t={t}\n".write(stdout()).dispose();
+        &mut rt.unbound(outer);
+        0i32
+    })
+}

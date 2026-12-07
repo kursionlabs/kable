@@ -113,7 +113,10 @@ fn vtable() -> VTable {
 /// One submitted op. An op id is its index in the low 32 bits and its generation
 /// above them. Releasing an op bumps the generation, so a late completion for
 /// an earlier user of the index is dropped.
-struct OpSlot { gen: u32, live: bool, done: bool, status: i32, waiter: Option[usize] }
+struct OpSlot { gen: u32, live: bool, done: bool, status: i32, waiter: usize }
+
+/// One task waiting on an op: the task and the next link of the same op (both as index+1; 0 ends).
+struct Link { task: usize, next: usize }
 
 /// One task. `step(boxed, rt)` runs it until it waits and says whether it has finished; a plan
 /// task is polled, a fiber task is resumed (see the `fiber` package). `park` is what a `run`
@@ -122,15 +125,15 @@ struct OpSlot { gen: u32, live: bool, done: bool, status: i32, waiter: Option[us
 /// around every `step`.
 /// What can cut a task's waits short: a request to stop, a shield that holds the request off, and a
 /// deadline (absolute, on the backend's clock) after which each wait is cancelled.
-struct Ctl { cancelled: bool, shield: u32, deadline: Option[u64] }
+struct Ctl { cancelled: bool, shield: u32, deadline: Option[u64], depth: u32 }
 
 /// Proof that a shield is up, to be handed back to `unshield`.
-struct Shield! { before: u32, deadline: Option[u64] }
+struct Shield! { before: u32, deadline: Option[u64], owner: usize, depth: u32 }
 
 /// Proof that a time bound is up, to be handed back to `unbound`.
-struct Bound! { before: Option[u64] }
+struct Bound! { before: Option[u64], owner: usize, depth: u32 }
 
-fn ctl_new() -> Ctl { Ctl.{ cancelled: false, shield: 0u32, deadline: Option::None } }
+fn ctl_new() -> Ctl { Ctl.{ cancelled: false, shield: 0u32, deadline: Option::None, depth: 0u32 } }
 
 struct TaskRec {
     boxed: *u8,
@@ -151,6 +154,8 @@ struct Core! {
     dom: Domain!['k],
     ops: ArenaVec[OpSlot, 'k],
     free: ArenaVec[usize, 'k],
+    links: ArenaVec[Link, 'k],
+    link_free: ArenaVec[usize, 'k],
     ready: ArenaVec[usize, 'k],
     ready_head: usize,
     tasks: ArenaVec[TaskRec, 'k],
@@ -200,12 +205,12 @@ fn core_new_op(&mut c: Core!['k]) -> usize {
     match c.free.pop(&mut c.dom) {
         Some(index) => {
             let s = c.ops.at(&c.dom, index);
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, waiter: Option::None });
+            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, waiter: 0usize });
             make_id(index, s.gen)
         },
         None => {
             let index = c.ops.len(&c.dom);
-            c.ops.push(&mut c.dom, OpSlot.{ gen: 1u32, live: true, done: false, status: 0i32, waiter: Option::None });
+            c.ops.push(&mut c.dom, OpSlot.{ gen: 1u32, live: true, done: false, status: 0i32, waiter: 0usize });
             make_id(index, 1u32)
         },
     }
@@ -223,6 +228,18 @@ fn core_valid(&mut c: Core!['k], id: usize) -> Option[usize] {
 forall 'k.
 fn core_wake(&mut c: Core!['k], task: usize) { c.ready.push(&mut c.dom, task); }
 
+/// Frees a chain of waiter links, waking each task on it (a spurious wake-up is harmless).
+forall 'k.
+fn core_take_waiters(&mut c: Core!['k], head: usize, wake: bool) {
+    let mut at = head;
+    while at != 0usize {
+        let l = c.links.at(&c.dom, at - 1usize);
+        if wake { core_wake(&mut c, l.task); }
+        c.link_free.push(&mut c.dom, at - 1usize);
+        at = l.next;
+    }
+}
+
 /// Records a result for `id`; a stale or finished op is left alone. Wakes its waiter.
 forall 'k.
 fn core_apply(&mut c: Core!['k], id: usize, status: i32) -> bool {
@@ -231,11 +248,8 @@ fn core_apply(&mut c: Core!['k], id: usize, status: i32) -> bool {
         Some(index) => {
             let s = c.ops.at(&c.dom, index);
             if s.done { return false; }
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status, waiter: Option::None });
-            match s.waiter {
-                Some(task) => core_wake(&mut c, task),
-                None => (),
-            }
+            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status, waiter: 0usize });
+            core_take_waiters(&mut c, s.waiter, true);
             true
         },
     }
@@ -291,7 +305,8 @@ fn core_release(&mut c: Core!['k], id: usize) {
         None => (),
         Some(index) => {
             let s = c.ops.at(&c.dom, index);
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen + 1u32, live: false, done: false, status: 0i32, waiter: Option::None });
+            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen + 1u32, live: false, done: false, status: 0i32, waiter: 0usize });
+            core_take_waiters(&mut c, s.waiter, true);
             c.free.push(&mut c.dom, index);
         },
     }
@@ -306,7 +321,8 @@ fn core_cancel(&mut c: Core!['k], id: usize) {
         Some(index) => {
             let s = c.ops.at(&c.dom, index);
             if s.done { return; }
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status: -1i32, waiter: Option::None });
+            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status: -1i32, waiter: 0usize });
+            core_take_waiters(&mut c, s.waiter, true);
             let cancel = c.vt.cancel;
             unsafe cancel(c.backend, id);
         },
@@ -323,7 +339,22 @@ fn core_watch(&mut c: Core!['k], id: usize, task: usize) {
             if s.done {
                 core_wake(&mut c, task);
             } else {
-                c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, waiter: Option::Some.(task) });
+                // Every task that watches is woken, once: a task already on the chain is not added again.
+                let mut at = s.waiter;
+                let mut present = false;
+                while at != 0usize {
+                    let l = c.links.at(&c.dom, at - 1usize);
+                    if l.task == task { present = true; }
+                    at = l.next;
+                }
+                if !present {
+                    let link = Link.{ task, next: s.waiter };
+                    let slot = match c.link_free.pop(&mut c.dom) {
+                        Some(i) => { c.links.set(&mut c.dom, i, link); i },
+                        None => { let i = c.links.len(&c.dom); c.links.push(&mut c.dom, link); i },
+                    };
+                    c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, waiter: slot + 1usize });
+                }
             }
         },
     }
@@ -570,7 +601,7 @@ impl Runner! {
         match c.tasks.get(&c.dom, index) {
             Some(t) => {
                 if !t.done {
-                    c.tasks.set(&mut c.dom, index, TaskRec.{ boxed: t.boxed, ctl: Ctl.{ cancelled: true, shield: t.ctl.shield, deadline: t.ctl.deadline }, detached: t.detached, out: t.out, step: t.step, park: t.park, drop: t.drop, done: t.done, job: t.job });
+                    c.tasks.set(&mut c.dom, index, TaskRec.{ boxed: t.boxed, ctl: Ctl.{ cancelled: true, shield: t.ctl.shield, deadline: t.ctl.deadline, depth: t.ctl.depth }, detached: t.detached, out: t.out, step: t.step, park: t.park, drop: t.drop, done: t.done, job: t.job });
                     core_wake(&mut c, index);
                 }
             },
@@ -681,7 +712,7 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
             match &mut rt.current() {
                 Some(task) => {
                     &mut plan.watch(&mut rt, task);
-                    if !flight_is_empty(&timer) { &mut rt.watch(flight_id(&timer), task); }
+                    if !cut && !flight_is_empty(&timer) { &mut rt.watch(flight_id(&timer), task); }
                     park_task(&mut rt, task);
                 },
                 None => loop_step(&mut rt),
@@ -710,10 +741,11 @@ impl Runner! {
         let saved = &mut self.ctl();
         let end = &mut self.now() + budget;
         let deadline = match saved.deadline { Some(d) => if d < end { d } else { end }, None => end };
-        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield, deadline: Option::Some.(deadline) });
+        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield, deadline: Option::Some.(deadline), depth: saved.depth + 1u32 });
         let out = body(&mut self);
         let after = &mut self.ctl();
-        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: saved.shield, deadline: saved.deadline });
+        if after.depth != saved.depth + 1u32 { trap(); }
+        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: saved.shield, deadline: saved.deadline, depth: saved.depth });
         out
     }
 
@@ -724,26 +756,36 @@ impl Runner! {
     forall Env, Out.
     fn shielded(&mut self, body: closure[Env](&mut _: Runner!) -> Out) -> Out {
         let saved = &mut self.ctl();
-        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield + 1u32, deadline: Option::None });
+        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield + 1u32, deadline: Option::None, depth: saved.depth + 1u32 });
         let out = body(&mut self);
         let after = &mut self.ctl();
-        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: saved.shield, deadline: saved.deadline });
+        if after.depth != saved.depth + 1u32 { trap(); }
+        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: saved.shield, deadline: saved.deadline, depth: saved.depth });
         out
     }
 
     /// The same as `shielded`, for code that lends what it holds and so cannot sit inside a closure:
     /// everything between `shield` and `unshield` is protected from cancellation. The guard is
     /// linear, so it cannot be forgotten.
+    /// Guards nest like the closure forms: one must be given back by the task that took it, and
+    /// only while it is the innermost (checked; a crossed or moved guard traps).
     fn shield(&mut self) -> Shield! {
         let saved = &mut self.ctl();
-        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield + 1u32, deadline: Option::None });
-        Shield!.{ before: saved.shield, deadline: saved.deadline }
+        let owner = &mut self.owner();
+        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield + 1u32, deadline: Option::None, depth: saved.depth + 1u32 });
+        Shield!.{ before: saved.shield, deadline: saved.deadline, owner, depth: saved.depth + 1u32 }
     }
 
     fn unshield(&mut self, guard: Shield!) {
-        let { before, deadline } = guard;
+        let { before, deadline, owner, depth } = guard;
         let after = &mut self.ctl();
-        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: before, deadline });
+        if owner != (&mut self.owner()) || after.depth != depth { trap(); }
+        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: before, deadline, depth: depth - 1u32 });
+    }
+
+    /// Who is running, as a number: 0 for the runner's own stack, task index + 1 otherwise.
+    fn owner(&mut self) -> usize {
+        match &mut self.current() { Some(t) => t + 1usize, None => 0usize }
     }
 
     /// The same as `within`, for code that cannot sit inside a closure: plans started before `unbound`
@@ -752,14 +794,16 @@ impl Runner! {
         let saved = &mut self.ctl();
         let end = &mut self.now() + budget;
         let deadline = match saved.deadline { Some(d) => if d < end { d } else { end }, None => end };
-        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield, deadline: Option::Some.(deadline) });
-        Bound!.{ before: saved.deadline }
+        let owner = &mut self.owner();
+        &mut self.set_ctl(Ctl.{ cancelled: saved.cancelled, shield: saved.shield, deadline: Option::Some.(deadline), depth: saved.depth + 1u32 });
+        Bound!.{ before: saved.deadline, owner, depth: saved.depth + 1u32 }
     }
 
     fn unbound(&mut self, guard: Bound!) {
-        let { before } = guard;
+        let { before, owner, depth } = guard;
         let after = &mut self.ctl();
-        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: after.shield, deadline: before });
+        if owner != (&mut self.owner()) || after.depth != depth { trap(); }
+        &mut self.set_ctl(Ctl.{ cancelled: after.cancelled, shield: after.shield, deadline: before, depth: depth - 1u32 });
     }
 
     /// Drives every spawned task to its end, from the runner's own stack.
@@ -923,6 +967,8 @@ fn call_finish(c: Call!, &mut rt: Runner!) -> (i32, usize) {
 /// woken, and when nothing moved, turn the backend. Traps when nothing can ever
 /// move again.
 fn loop_step(&mut rt: Runner!) {
+    // Stepping from inside a task would resume the task that is running.
+    match &mut rt.current() { Some(t) => trap(), None => (), }
     let got = &mut rt.pump();
     let mut ran = false;
     let mut more = true;
@@ -1135,7 +1181,7 @@ impl Scope!['s] {
 
 forall 'k.
 fn core_close(c: Core!['k]) {
-    let { dom, ops, free, ready, ready_head, tasks, main_ctl, backend, vt, current, ext, ext_drop } = c;
+    let { dom, ops, free, links, link_free, ready, ready_head, tasks, main_ctl, backend, vt, current, ext, ext_drop } = c;
     let n = tasks.len(&dom);
     let mut i = 0usize;
     while i < n {
@@ -1158,9 +1204,11 @@ fn with_runner(backend: B, body: closure[Env](&mut _: Runner!) -> Out) -> Out {
     let mut dom = dom;
     let ops = ArenaVec::new(&mut dom);
     let free = ArenaVec::new(&mut dom);
+    let links = ArenaVec::new(&mut dom);
+    let link_free = ArenaVec::new(&mut dom);
     let ready = ArenaVec::new(&mut dom);
     let tasks = ArenaVec::new(&mut dom);
-    let core = Core!.{ dom, ops, free, ready, ready_head: 0usize, tasks, main_ctl: ctl_new(), backend: raw, vt: vtable[B](),
+    let core = Core!.{ dom, ops, free, links, link_free, ready, ready_head: 0usize, tasks, main_ctl: ctl_new(), backend: raw, vt: vtable[B](),
         current: Option::None, ext: std::ptr::null(), ext_drop: no_drop };
     let mut rt = Runner!.{ core: pack 'k. core };
     let out = body(&mut rt);
