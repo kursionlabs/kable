@@ -646,8 +646,8 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
     let mut plan = plan;
     let mut timer = Flight!::empty();
     let mut cut = false;
-    Plan[P -> Out]::stage(&mut plan, &mut rt);
-    while !Plan[P -> Out]::ready(&mut plan, &mut rt) {
+    &mut plan.stage(&mut rt);
+    while !&mut plan.ready(&mut rt) {
         let ctl = &mut rt.ctl();
         let now = &mut rt.now();
         let armed = !flight_is_empty(&timer);
@@ -673,7 +673,7 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
             }
             match &mut rt.current() {
                 Some(task) => {
-                    Plan[P -> Out]::watch(&mut plan, &mut rt, task);
+                    &mut plan.watch(&mut rt, task);
                     if !flight_is_empty(&timer) { &mut rt.watch(flight_id(&timer), task); }
                     park_task(&mut rt, task);
                 },
@@ -683,7 +683,7 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
     }
     &mut rt.cancel(&timer);
     &mut rt.release(timer);
-    Plan[P -> Out]::collect(plan, &mut rt)
+    plan.collect(&mut rt)
 }
 
 impl Runner! {
@@ -796,19 +796,19 @@ forall A, B, X, Y where Plan[A -> X], Plan[B -> Y].
 instance Plan[Select![A, B] -> (X, Y, u8)] {
     fn stage(&mut task: Select![A, B], &mut rt: Runner!) {
         let mut { first, second } = task;
-        Plan[A -> X]::stage(&mut first, &mut rt);
-        Plan[B -> Y]::stage(&mut second, &mut rt);
+        &mut first.stage(&mut rt);
+        &mut second.stage(&mut rt);
         task = Select!.{ first, second };
     }
     fn watch(&mut task: Select![A, B], &mut rt: Runner!, who: usize) {
         let mut { first, second } = task;
-        Plan[A -> X]::watch(&mut first, &mut rt, who);
-        Plan[B -> Y]::watch(&mut second, &mut rt, who);
+        &mut first.watch(&mut rt, who);
+        &mut second.watch(&mut rt, who);
         task = Select!.{ first, second };
     }
     fn ready(&mut task: Select![A, B], &mut rt: Runner!) -> bool {
         let mut { first, second } = task;
-        let ready = Plan[A -> X]::ready(&mut first, &mut rt) || Plan[B -> Y]::ready(&mut second, &mut rt);
+        let ready = &mut first.ready(&mut rt) || &mut second.ready(&mut rt);
         task = Select!.{ first, second };
         ready
     }
@@ -822,9 +822,9 @@ instance Plan[Select![A, B] -> (X, Y, u8)] {
         let { first, second } = task;
         let mut first = first;
         let mut second = second;
-        let winner = if Plan[A -> X]::ready(&mut first, &mut rt) { 1u8 } else { 2u8 };
+        let winner = if &mut first.ready(&mut rt) { 1u8 } else { 2u8 };
         if winner == 1u8 { Plan[B -> Y]::cancel(&mut second, &mut rt); } else { Plan[A -> X]::cancel(&mut first, &mut rt); }
-        (Plan[A -> X]::collect(first, &mut rt), Plan[B -> Y]::collect(second, &mut rt), winner)
+        (first.collect(&mut rt), second.collect(&mut rt), winner)
     }
 }
 
@@ -975,20 +975,20 @@ unsafe fn plan_step(raw: *u8, &mut rt: Runner!) -> bool {
     let { plan, staged, cut, out, index } = unsafe *cell;
     let mut plan = plan;
     let mut cut = cut;
-    if !staged { Plan[P -> Out]::stage(&mut plan, &mut rt); }
+    if !staged { &mut plan.stage(&mut rt); }
     // A spawned plan that is asked to stop (and is not shielded) is cancelled once.
     let ctl = &mut rt.ctl();
     if !cut && ctl.cancelled && ctl.shield == 0u32 {
         Plan[P -> Out]::cancel(&mut plan, &mut rt);
         cut = true;
     }
-    if Plan[P -> Out]::ready(&mut plan, &mut rt) {
-        let value = Plan[P -> Out]::collect(plan, &mut rt);
+    if &mut plan.ready(&mut rt) {
+        let value = plan.collect(&mut rt);
         unsafe leave(out, value);
         (unsafe HeapAllocator::adopt_raw(raw)).dispose();
         true
     } else {
-        Plan[P -> Out]::watch(&mut plan, &mut rt, index);
+        &mut plan.watch(&mut rt, index);
         unsafe *cell = PlanBox.{ plan, staged: true, cut, out, index };
         false
     }
@@ -1005,6 +1005,17 @@ struct Job! { marker: Brand['s], op: Flight!, task: usize, out: *JobResult[Out] 
 fn open_scope() -> exists 's. Scope!['s] {
     let exists 's. marker: Brand['s] = std::cap::fresh();
     pack 's. Scope!.{ marker, open: 0u32 }
+}
+
+/// Starts `plan` as a task nobody collects, polled by the loop: no stack. The runtime frees it when
+/// it finishes; `Runner::wait` and `drain` wait for it. This is how a plan starts a sibling.
+forall P where Plan[P -> ()].
+fn spawn_plan_detached(&mut rt: Runner!, plan: P) {
+    let ticket = reserve[()](&mut rt);
+    let raw = HeapAllocator::alloc(sizeof[PlanBox[P, ()]]()).into_raw();
+    unsafe *(unsafe (raw as *PlanBox[P, ()])) = PlanBox.{ plan, staged: false, cut: false, out: ticket_out(&ticket), index: ticket_index(&ticket) };
+    // `install_detached`'s obligation: `raw` is the `PlanBox` that `plan_step` expects; nothing to drop.
+    unsafe install_detached(&mut rt, ticket, raw, plan_step[P, ()], no_park, no_drop);
 }
 
 /// Adds a task nobody collects: the runtime frees it when it finishes. Contract as `Scope::install`;
