@@ -289,6 +289,27 @@ static int op_write(Sock *sock, uintptr_t id, const uint8_t *bytes, size_t len) 
     return 0;
 }
 
+/* Half-closes: the peer reads what was written, then end of stream. Not armed on a handle, so a
+   cancel leaves it to finish and the runtime drops its completion. */
+typedef struct { uv_shutdown_t request; uintptr_t id; Uvio *state; } Shut;
+
+static void shut_done(uv_shutdown_t *request, int status) {
+    Shut *shut = (Shut *)request;
+    record(shut->state, shut->id, status < 0 ? status : 0);
+    free(shut);
+}
+
+static int op_shutdown(Sock *sock, uintptr_t id) {
+    if (sock->closing) return -32;
+    Shut *shut = calloc(1, sizeof *shut);
+    if (!shut) return -12;
+    shut->id = id;
+    shut->state = sock->state;
+    int status = uv_shutdown(&shut->request, (uv_stream_t *)&sock->tcp, shut_done);
+    if (status < 0) { free(shut); return status; }
+    return 0;
+}
+
 static void sock_cancel(Uvio *state, uintptr_t id) {
     for (Sock *sock = state->socks; sock; sock = sock->next) {
         if (sock->accepting && sock->accept_id == id) { sock->accepting = 0; return; }
@@ -502,7 +523,7 @@ static void sig_cancel(Uvio *state, uintptr_t id) {
     }
 }
 
-/* One entry point for every op. kinds: 1 timer, 2 listen, 3 accept, 4 connect, 5 read, 6 write, 7 close, 8 signals, 9-13 files. A handle is a socket's serial, not a pointer.
+/* One entry point for every op. kinds: 1 timer, 2 listen, 3 accept, 4 connect, 5 read, 6 write, 7 close, 8 signals, 9-13 files, 14 shutdown. A handle is a socket's serial, not a pointer.
    Returns 0 when the op was accepted (its completion comes through `record`), or a negative code. */
 int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a, uint64_t b,
     uint8_t *handle, uint8_t *buffer, size_t len) {
@@ -516,6 +537,7 @@ int32_t kable_uvio_submit(uint8_t *raw, uintptr_t id, uint32_t kind, uint64_t a,
     case 5: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_read(sock, id, buffer, len) : -9; }
     case 6: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_write(sock, id, buffer, len) : -9; }
     case 8: return op_signals(state, id);
+    case 14: { Sock *sock = sock_find(state, (uintptr_t)handle); return sock ? op_shutdown(sock, id) : -9; }
     case FILE_OPEN: return work_submit(state, id, FILE_OPEN, (int)a, -1, 0, buffer, len, NULL);
     case FILE_SIZE: {
         struct stat info;

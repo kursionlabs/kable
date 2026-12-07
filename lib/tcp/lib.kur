@@ -1,4 +1,4 @@
-//! TCP over the runtime's plans: listen, accept, connect, read, write, close. Each is a plan, so
+//! TCP over the runtime's plans: listen, accept, connect, read, write, shutdown, close. Each is a plan, so
 //! it works on the runner's own stack and inside a fiber alike. A backend serves them by the op
 //! kinds below (see `uvio`).
 //!
@@ -16,6 +16,7 @@ fn kind_connect() -> u32 { 4u32 }
 fn kind_read() -> u32 { 5u32 }
 fn kind_write() -> u32 { 6u32 }
 fn kind_close() -> u32 { 7u32 }
+fn kind_shutdown() -> u32 { 14u32 }
 
 /// A listening socket.
 struct Listener! { id: usize }
@@ -169,6 +170,28 @@ instance Plan[Close! -> i32] {
     fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
     fn cancel(&mut task: Close!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
     fn collect(task: Close!, &mut rt: Runner!) -> i32 {
+        let { call } = task;
+        let (status, handle) = call_finish(call, &mut rt);
+        status
+    }
+}
+
+struct Shutdown! { call: Call! }
+
+/// Half-closes a socket: the peer reads what was sent, then end of stream. The socket stays usable
+/// for reading, so a server can let the peer finish before it closes.
+fn shutdown(&socket: Socket!) -> Shutdown! { Shutdown!.{ call: call_new(kind_shutdown(), 0u64, socket.id) } }
+
+instance Plan[Shutdown! -> i32] {
+    fn stage(&mut task: Shutdown!, &mut rt: Runner!) {
+        let mut { call } = task;
+        call_stage(&mut call, &mut rt);
+        task = Shutdown!.{ call };
+    }
+    fn watch(&mut task: Shutdown!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Shutdown!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Shutdown!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Shutdown!, &mut rt: Runner!) -> i32 {
         let { call } = task;
         let (status, handle) = call_finish(call, &mut rt);
         status

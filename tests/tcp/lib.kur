@@ -6,7 +6,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Result;
 use std::process::trap;
-use tcp::{accept, close, close_listener, connect, listen, read, write};
+use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write};
 use uvio::Uvio;
 
 fn echo_client(&mut rt: Runner!, port: u16) -> u32 {
@@ -104,6 +104,37 @@ fn many(&mut rt: Runner!) -> u32 {
     if got == 50u32 { 1u32 } else { 0u32 }
 }
 
+/// A half-close: the client sends, shuts its sending side, and still reads the answer; the server
+/// sees the data and then end of stream (0) before it replies.
+fn half_close(&mut rt: Runner!) -> u32 {
+    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+    let exists 's. scope = open_scope();
+    let mut scope = scope;
+    let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 {
+        let socket = match run(&mut r, connect(port)) { Ok(s) => s, Err(e) => trap() };
+        let (sent, m) = run(&mut r, write(&socket, Buffer!::new().write_static("ping")));
+        m.dispose();
+        let down = run(&mut r, shutdown(&socket));
+        let (n, reply) = run(&mut r, read(&socket, Buffer!::with_capacity(16usize)));
+        let ok = &reply.starts_with(&(), "pong");
+        reply.dispose();
+        run(&mut r, close(socket));
+        if down == 0i32 && n == 4i32 && ok { 1u32 } else { 0u32 }
+    });
+    let socket = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+    let (n1, d1) = run(&mut rt, read(&socket, Buffer!::with_capacity(16usize)));
+    d1.dispose();
+    let (n2, d2) = run(&mut rt, read(&socket, Buffer!::with_capacity(16usize)));
+    d2.dispose();
+    let (sent, pong) = run(&mut rt, write(&socket, Buffer!::new().write_static("pong")));
+    pong.dispose();
+    run(&mut rt, close(socket));
+    run(&mut rt, close_listener(listener));
+    let c = &mut scope.collect(&mut rt, client);
+    scope.close();
+    if n1 == 4i32 && n2 == 0i32 && c == 1u32 { 1u32 } else { 0u32 }
+}
+
 fn main() -> i32 {
     let ok = with_runner(Uvio::new(), |&mut rt| -> u32 {
         let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
@@ -113,7 +144,7 @@ fn main() -> i32 {
         serve_one(&mut rt, listener);
         let result = &mut scope.collect(&mut rt, client);
         scope.close();
-        result + cancel_paths(&mut rt) + many(&mut rt)
+        result + cancel_paths(&mut rt) + many(&mut rt) + half_close(&mut rt)
     });
-    if ok == 3u32 { 0 } else { 1 }
+    if ok == 4u32 { 0 } else { 1 }
 }
