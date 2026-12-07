@@ -1521,6 +1521,7 @@ def check_timer_engines(directory):
     check(build_virtual("tests/task-collection", directory))
     check(build("tests/virtual-clock", directory / "virtual-clock"))
     check(build("tests/slot", directory / "slot"))
+    check(build("tests/runtime", directory / "runtime"))
     check_virtual_file_rejected(directory)
     print("Kable task driver contract checks passed")
 

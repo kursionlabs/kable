@@ -1,0 +1,642 @@
+//! Two-model spike: stackless plans and stackful fibers over one runtime
+//! domain and one completion queue.
+//!
+//! - BACKEND (fake, in Kursal): timers on a virtual clock. It only appends
+//!   `Completion` records to `ring`; it never calls into runtime state.
+//! - RUNTIME: `Core!['k]` holds the domain (`Domain!['k]`: the capability
+//!   and the arena), the op table, the ring, the backend's timers and the
+//!   task table. `Runner!` hides the brand, and the runner moves by value
+//!   across every fiber switch (as in the D2 spike).
+//! - PLANS: the contract. `Plan[P -> Out]` is staged, polled and collected
+//!   against `&mut Runner!`. Plans hold plain op ids (`usize`), never branded
+//!   handles, so they live anywhere between calls.
+//! - DRIVERS: `run(plan)` parks the fiber when called in one, and otherwise
+//!   takes loop steps on the runner's own stack. A plan can also be spawned
+//!   as a job of its own, polled by the loop.
+//! - SCOPES: `Scope!['s]` and `Job![T, 's]` share a brand; `collect` needs
+//!   the scope and `Job!` cannot be dropped, so every job is collected
+//!   before its scope closes. A job's end is a Completion on its own op, so
+//!   "wait for a job" is an ordinary plan leaf.
+use std::arena::Domain!;
+use std::cap::Brand;
+use std::collections::arena_vec::ArenaVec;
+use std::fmt::Write;
+use std::hash::Seed;
+use std::heap::HeapAllocator;
+use std::io::stdout;
+use std::mem::sizeof;
+use std::option::Option;
+use std::process::trap;
+
+extern "C" fn kable_ctx_new(entry: unsafe fn(*u8) -> (), argument: *u8) -> *u8;
+extern "C" fn kable_ctx_resume(context: *u8) -> ();
+extern "C" fn kable_ctx_park(context: *u8) -> ();
+extern "C" fn kable_ctx_free(context: *u8) -> ();
+extern "C" fn kable_thread_id() -> usize;
+
+// =============================================================== records ==
+
+/// What the backend reports for one op. `status` 0 is done, -1 cancelled.
+exposed struct Completion { op: usize, status: i32 }
+
+/// One submitted op. Op ids are never reused here; a runtime that reuses
+/// slots adds a generation to the id and drops stale completions by it.
+exposed struct OpSlot { done: bool, status: i32 }
+
+/// A timer the backend has not fired yet.
+exposed struct Pending { due: u64, op: usize }
+
+/// One task: a fiber (`context`) or a spawned plan (`boxed`, polled by
+/// `step`). `job` is the op its end completes.
+exposed struct TaskRec { fiber: bool, context: *u8, boxed: *u8, step: unsafe fn(*u8, &mut _: Runner!) -> bool, done: bool, job: usize }
+
+forall 'k.
+exposed struct Core! {
+    dom: Domain!['k],
+    ops: ArenaVec[OpSlot, 'k],
+    ring: ArenaVec[Completion, 'k],
+    timers: ArenaVec[Pending, 'k],
+    tasks: ArenaVec[TaskRec, 'k],
+    now: u64,
+    current: Option[usize],
+    hand: *Hand!,
+    thread: usize,
+}
+
+exposed struct Runner! { core: exists 'k. Core!['k] }
+
+exposed struct Hand! { held: Option[Runner!] }
+
+// ============================================== core, generic over 'k ==
+
+forall 'k.
+fn core_new_op(&mut c: Core!['k]) -> usize {
+    let id = c.ops.len(&c.dom);
+    c.ops.push(&mut c.dom, OpSlot.{ done: false, status: 0i32 });
+    id
+}
+
+/// BACKEND: arms a timer. Only the backend's own list changes.
+forall 'k.
+fn core_submit_timer(&mut c: Core!['k], ms: u64) -> usize {
+    let op = core_new_op(&mut c);
+    c.timers.push(&mut c.dom, Pending.{ due: c.now + ms, op });
+    op
+}
+
+/// BACKEND: one turn. Jumps the clock to the earliest timer and appends a
+/// completion for every timer due by then. Returns false when none is armed.
+forall 'k.
+fn core_turn(&mut c: Core!['k]) -> bool {
+    let n = c.timers.len(&c.dom);
+    if n == 0usize { return false; }
+    let mut due = c.timers.at(&c.dom, 0usize).due;
+    let mut i = 1usize;
+    while i < n {
+        let p = c.timers.at(&c.dom, i);
+        if p.due < due { due = p.due; }
+        i = i + 1usize;
+    }
+    c.now = due;
+    let fired = c.timers.filter(&mut c.dom, |&dom, p| -> bool { p.due <= due });
+    let ring = c.ring;
+    fired.each(&mut c.dom, |&mut dom, p| -> () { ring.push(&mut dom, Completion.{ op: p.op, status: 0i32 }); });
+    c.timers = c.timers.filter(&mut c.dom, |&dom, p| -> bool { p.due > due });
+    true
+}
+
+/// RUNTIME: applies the ring to the op table. A completion for an op
+/// already done (cancelled first) is dropped.
+forall 'k.
+fn core_drain(&mut c: Core!['k]) -> bool {
+    let n = c.ring.len(&c.dom);
+    let mut i = 0usize;
+    while i < n {
+        let done = c.ring.at(&c.dom, i);
+        if !c.ops.at(&c.dom, done.op).done {
+            c.ops.set(&mut c.dom, done.op, OpSlot.{ done: true, status: done.status });
+        }
+        i = i + 1usize;
+    }
+    c.ring.clear(&mut c.dom);
+    n > 0usize
+}
+
+/// Cancels an op: done at once with status -1, and its timer, if any, disarmed.
+forall 'k.
+fn core_cancel(&mut c: Core!['k], op: usize) {
+    if c.ops.at(&c.dom, op).done { return; }
+    c.ops.set(&mut c.dom, op, OpSlot.{ done: true, status: -1i32 });
+    c.timers = c.timers.filter(&mut c.dom, |&dom, p| -> bool { p.op != op });
+}
+
+/// RUNTIME: a job ended; its op completes through the ring like any other.
+forall 'k.
+fn core_complete(&mut c: Core!['k], op: usize) {
+    c.ring.push(&mut c.dom, Completion.{ op, status: 0i32 });
+}
+
+// ================================================================ runner ==
+// Each method opens the brand, works on `&mut Core!['k]`, and repacks.
+
+impl Runner! {
+    fn submit_timer(&mut self, ms: u64) -> usize {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        let op = core_submit_timer(&mut c, ms);
+        self = Runner!.{ core: pack 'k. c };
+        op
+    }
+
+    fn new_op(&mut self) -> usize {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        let op = core_new_op(&mut c);
+        self = Runner!.{ core: pack 'k. c };
+        op
+    }
+
+    fn op_done(&mut self, op: usize) -> bool {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let done = c.ops.at(&c.dom, op).done;
+        self = Runner!.{ core: pack 'k. c };
+        done
+    }
+
+    fn op_status(&mut self, op: usize) -> i32 {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let status = c.ops.at(&c.dom, op).status;
+        self = Runner!.{ core: pack 'k. c };
+        status
+    }
+
+    fn cancel(&mut self, op: usize) {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        core_cancel(&mut c, op);
+        self = Runner!.{ core: pack 'k. c };
+    }
+
+    fn complete(&mut self, op: usize) {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        core_complete(&mut c, op);
+        self = Runner!.{ core: pack 'k. c };
+    }
+
+    fn now(&mut self) -> u64 {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let now = c.now;
+        self = Runner!.{ core: pack 'k. c };
+        now
+    }
+
+    fn add_task(&mut self, task: TaskRec) -> usize {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        let index = c.tasks.len(&c.dom);
+        c.tasks.push(&mut c.dom, task);
+        self = Runner!.{ core: pack 'k. c };
+        index
+    }
+
+    fn task(&mut self, index: usize) -> Option[TaskRec] {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let task = c.tasks.get(&c.dom, index);
+        self = Runner!.{ core: pack 'k. c };
+        task
+    }
+
+    fn task_done(&mut self, index: usize) {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        let t = c.tasks.at(&c.dom, index);
+        c.tasks.set(&mut c.dom, index, TaskRec.{ fiber: t.fiber, context: t.context, boxed: t.boxed, step: t.step, done: true, job: t.job });
+        self = Runner!.{ core: pack 'k. c };
+    }
+
+    fn set_current(&mut self, current: Option[usize]) {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        c.current = current;
+        self = Runner!.{ core: pack 'k. c };
+    }
+
+    fn current(&mut self) -> Option[usize] {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let current = c.current;
+        self = Runner!.{ core: pack 'k. c };
+        current
+    }
+
+    /// Backend turn, then drain. Returns false when nothing was armed.
+    fn turn(&mut self) -> bool {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        let armed = core_turn(&mut c);
+        core_drain(&mut c);
+        self = Runner!.{ core: pack 'k. c };
+        armed
+    }
+
+    fn drain(&mut self) -> bool {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let mut c = c;
+        let any = core_drain(&mut c);
+        self = Runner!.{ core: pack 'k. c };
+        any
+    }
+
+    fn hand(&mut self) -> *Hand! {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let hand = c.hand;
+        self = Runner!.{ core: pack 'k. c };
+        hand
+    }
+
+    fn home(&mut self) -> usize {
+        let mut { core } = self;
+        let exists 'k. c = core;
+        let home = c.thread;
+        self = Runner!.{ core: pack 'k. c };
+        home
+    }
+}
+
+// ================================================================= plans ==
+
+/// The contract both models drive. `stage` submits ops, `ready` says whether
+/// `collect` can finish without waiting, `cancel` ends it early, and
+/// `collect` consumes it. Plans keep op ids, which are plain `usize`.
+forall Task -> Output.
+trait Plan {
+    fn stage(&mut task: Task, &mut rt: Runner!);
+    fn ready(&mut task: Task, &mut rt: Runner!) -> bool;
+    fn cancel(&mut task: Task, &mut rt: Runner!);
+    fn collect(task: Task, &mut rt: Runner!) -> Output;
+}
+
+/// The one driver. In a fiber, waiting parks it; on the runner's own stack,
+/// waiting is a loop step.
+forall P, Out where Plan[P -> Out].
+fn run(&mut rt: Runner!, plan: P) -> Out {
+    let mut plan = plan;
+    Plan[P -> Out]::stage(&mut plan, &mut rt);
+    while !Plan[P -> Out]::ready(&mut plan, &mut rt) {
+        wait_step(&mut rt);
+    }
+    Plan[P -> Out]::collect(plan, &mut rt)
+}
+
+fn wait_step(&mut rt: Runner!) {
+    match &mut rt.current() {
+        Some(task) => park(&mut rt, task),
+        None => loop_step(&mut rt),
+    }
+}
+
+// ------------------------------------------- leaves (services' side) ------
+// A service adds a leaf with nothing but `Runner!`'s op calls: no driver
+// change. `Sleep!` and `JobDone!` are two such leaves.
+
+exposed struct Sleep! { ms: u64, op: usize }
+
+fn sleep(ms: u64) -> Sleep! { Sleep!.{ ms, op: 0usize } }
+
+instance Plan[Sleep! -> i32] {
+    fn stage(&mut task: Sleep!, &mut rt: Runner!) {
+        let mut { ms, op } = task;
+        let op = &mut rt.submit_timer(ms);
+        task = Sleep!.{ ms, op };
+    }
+    fn ready(&mut task: Sleep!, &mut rt: Runner!) -> bool { &mut rt.op_done(task.op) }
+    fn cancel(&mut task: Sleep!, &mut rt: Runner!) { &mut rt.cancel(task.op) }
+    fn collect(task: Sleep!, &mut rt: Runner!) -> i32 {
+        let { ms, op } = task;
+        &mut rt.op_status(op)
+    }
+}
+
+/// Waits for a job's end, which is an op like any other.
+exposed struct JobDone! { op: usize }
+
+instance Plan[JobDone! -> i32] {
+    fn stage(&mut task: JobDone!, &mut rt: Runner!) {}
+    fn ready(&mut task: JobDone!, &mut rt: Runner!) -> bool { &mut rt.op_done(task.op) }
+    fn cancel(&mut task: JobDone!, &mut rt: Runner!) {}
+    fn collect(task: JobDone!, &mut rt: Runner!) -> i32 {
+        let { op } = task;
+        &mut rt.op_status(op)
+    }
+}
+
+// ------------------------------------------------------- a combinator -----
+
+/// The first of two plans to finish; the other is cancelled. Gives both
+/// outputs and which won (1 or 2). Holds its children by value, nothing more.
+forall A, B.
+exposed struct Select! { first: A, second: B }
+
+forall A, B.
+fn select(first: A, second: B) -> Select![A, B] { Select!.{ first, second } }
+
+forall A, B, X, Y where Plan[A -> X], Plan[B -> Y].
+instance Plan[Select![A, B] -> (X, Y, u8)] {
+    fn stage(&mut task: Select![A, B], &mut rt: Runner!) {
+        let mut { first, second } = task;
+        Plan[A -> X]::stage(&mut first, &mut rt);
+        Plan[B -> Y]::stage(&mut second, &mut rt);
+        task = Select!.{ first, second };
+    }
+    fn ready(&mut task: Select![A, B], &mut rt: Runner!) -> bool {
+        let mut { first, second } = task;
+        let ready = Plan[A -> X]::ready(&mut first, &mut rt) || Plan[B -> Y]::ready(&mut second, &mut rt);
+        task = Select!.{ first, second };
+        ready
+    }
+    fn cancel(&mut task: Select![A, B], &mut rt: Runner!) {
+        let mut { first, second } = task;
+        Plan[A -> X]::cancel(&mut first, &mut rt);
+        Plan[B -> Y]::cancel(&mut second, &mut rt);
+        task = Select!.{ first, second };
+    }
+    fn collect(task: Select![A, B], &mut rt: Runner!) -> (X, Y, u8) {
+        let { first, second } = task;
+        let mut first = first;
+        let mut second = second;
+        let winner = if Plan[A -> X]::ready(&mut first, &mut rt) { 1u8 } else { 2u8 };
+        if winner == 1u8 { Plan[B -> Y]::cancel(&mut second, &mut rt); } else { Plan[A -> X]::cancel(&mut first, &mut rt); }
+        (Plan[A -> X]::collect(first, &mut rt), Plan[B -> Y]::collect(second, &mut rt), winner)
+    }
+}
+
+// ============================================================ the loop ==
+
+/// One step on the runner's own stack: resume every fiber that has not
+/// finished, poll every spawned plan, and when nothing moved, turn the
+/// backend. Traps when nothing can ever move again.
+fn loop_step(&mut rt: Runner!) {
+    let mut index = 0usize;
+    let mut more = true;
+    while more {
+        match &mut rt.task(index) {
+            None => { more = false; },
+            Some(t) => {
+                if !t.done {
+                    if t.fiber {
+                        resume(&mut rt, index, t.context);
+                    } else {
+                        let step = t.step;
+                        // `step`'s obligation: `boxed` is the box `spawn_plan` made for it.
+                        if unsafe step(t.boxed, &mut rt) { &mut rt.task_done(index); }
+                    }
+                }
+                index = index + 1usize;
+            },
+        }
+    }
+    if !(&mut rt.drain()) && !(&mut rt.turn()) {
+        // Nothing armed and nothing completed: a task waits forever.
+        if any_unfinished(&mut rt) { trap(); }
+    }
+}
+
+fn any_unfinished(&mut rt: Runner!) -> bool {
+    let mut index = 0usize;
+    let mut any = false;
+    let mut more = true;
+    while more {
+        match &mut rt.task(index) {
+            None => { more = false; },
+            Some(t) => { if !t.done { any = true; } index = index + 1usize; },
+        }
+    }
+    any
+}
+
+// ======================================================= fibers (D2) ==
+
+unsafe fn give(hand: *Hand!, runner: Runner!) {
+    let { held } = unsafe *hand;
+    match held {
+        Some(other) => trap(),
+        None => (),
+    }
+    unsafe *hand = Hand!.{ held: Option::Some.(runner) };
+}
+
+unsafe fn take(hand: *Hand!) -> Runner! {
+    let { held } = unsafe *hand;
+    unsafe *hand = Hand!.{ held: Option::None };
+    let runner = match held {
+        Some(runner) => runner,
+        None => trap(),
+    };
+    let mut runner = runner;
+    if (unsafe ((&mut runner.hand()) as usize)) != (unsafe (hand as usize)) { trap(); }
+    runner
+}
+
+/// THE ONE SWITCH; contract as in the D2 spike, plus: the calling thread is
+/// the runner's home thread (checked).
+unsafe fn switch(hand: *Hand!, runner: Runner!, context: *u8, toward_task: bool) -> Runner! {
+    let mut runner = runner;
+    if (&mut runner.home()) != unsafe kable_thread_id() { trap(); }
+    unsafe give(hand, runner);
+    if toward_task { unsafe kable_ctx_resume(context); } else { unsafe kable_ctx_park(context); }
+    unsafe take(hand)
+}
+
+fn resume(&mut rt: Runner!, index: usize, context: *u8) {
+    let hand = &mut rt.hand();
+    &mut rt.set_current(Option::Some.(index));
+    let runner = rt;
+    // `switch`'s obligation: `context` is a fiber of this runner that is not running.
+    rt = unsafe switch(hand, runner, context, true);
+    &mut rt.set_current(Option::None);
+}
+
+fn park(&mut rt: Runner!, index: usize) {
+    let hand = &mut rt.hand();
+    let context = match &mut rt.task(index) { Some(t) => t.context, None => trap() };
+    let runner = rt;
+    // `switch`'s obligation: `context` is the running fiber's own.
+    rt = unsafe switch(hand, runner, context, false);
+}
+
+// ================================================================ jobs ==
+
+forall Out.
+exposed struct JobResult { value: Option[Out] }
+
+forall Env, Out.
+exposed struct FiberPayload { body: closure[Env](&mut _: Runner!) -> Out, hand: *Hand!, out: *JobResult[Out], index: usize }
+
+forall P, Out.
+exposed struct PlanBox { plan: P, staged: bool, out: *JobResult[Out], job: usize }
+
+forall Env, Out.
+unsafe fn fiber_entry(raw: *u8) {
+    let { body, hand, out, index } = unsafe *(unsafe (raw as *FiberPayload[Env, Out]));
+    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
+    let mut rt = unsafe take(hand);
+    let value = body(&mut rt);
+    unsafe *out = JobResult.{ value: Option::Some.(value) };
+    let job = match &mut rt.task(index) { Some(t) => t.job, None => trap() };
+    &mut rt.task_done(index);
+    &mut rt.complete(job);
+    unsafe give(hand, rt);
+}
+
+/// Polls a spawned plan; true once it has finished and its job completed.
+/// Caller: `raw` is the `PlanBox[P, Out]` `spawn_plan` made.
+forall P, Out where Plan[P -> Out].
+unsafe fn plan_step(raw: *u8, &mut rt: Runner!) -> bool {
+    let cell = unsafe (raw as *PlanBox[P, Out]);
+    let { plan, staged, out, job } = unsafe *cell;
+    let mut plan = plan;
+    if !staged { Plan[P -> Out]::stage(&mut plan, &mut rt); }
+    if Plan[P -> Out]::ready(&mut plan, &mut rt) {
+        let value = Plan[P -> Out]::collect(plan, &mut rt);
+        unsafe *out = JobResult.{ value: Option::Some.(value) };
+        (unsafe HeapAllocator::adopt_raw(raw)).dispose();
+        &mut rt.complete(job);
+        true
+    } else {
+        unsafe *cell = PlanBox.{ plan, staged: true, out, job };
+        false
+    }
+}
+
+unsafe fn no_step(raw: *u8, &mut rt: Runner!) -> bool { trap() }
+
+/// A scope: what its jobs are collected against. Its brand ties them to it.
+forall 's.
+exposed struct Scope! { marker: Brand['s], open: u32 }
+
+/// A spawned task in scope `'s`. No `Dispose`: only `collect` ends it.
+forall Out, 's.
+exposed struct Job! { marker: Brand['s], op: usize, out: *JobResult[Out] }
+
+fn open_scope() -> exists 's. Scope!['s] {
+    let exists 's. marker: Brand['s] = std::cap::fresh();
+    pack 's. Scope!.{ marker, open: 0u32 }
+}
+
+forall Out.
+fn new_result() -> *JobResult[Out] {
+    let out = unsafe (HeapAllocator::alloc(sizeof[JobResult[Out]]()).into_raw() as *JobResult[Out]);
+    unsafe *out = JobResult.{ value: Option::None };
+    out
+}
+
+forall 's.
+impl Scope!['s] {
+    /// Starts `body` on a fiber of its own.
+    forall Env, Out.
+    fn spawn_fiber(&mut self, &mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> Out) -> Job![Out, 's] {
+        let mut { marker, open } = self;
+        self = Scope!.{ marker, open: open + 1u32 };
+        let job = &mut rt.new_op();
+        let out = new_result[Out]();
+        let raw = HeapAllocator::alloc(sizeof[FiberPayload[Env, Out]]()).into_raw();
+        let index = &mut rt.add_task(TaskRec.{ fiber: true, context: std::ptr::null(), boxed: std::ptr::null(), step: no_step, done: false, job });
+        unsafe *(unsafe (raw as *FiberPayload[Env, Out])) = FiberPayload.{ body, hand: &mut rt.hand(), out, index };
+        let context = unsafe kable_ctx_new(fiber_entry[Env, Out], raw);
+        let t = match &mut rt.task(index) { Some(t) => t, None => trap() };
+        set_context(&mut rt, index, context);
+        Job!.{ marker, op: job, out }
+    }
+
+    /// Starts `plan` as a task of its own, polled by the loop: no stack.
+    forall P, Out where Plan[P -> Out].
+    fn spawn_plan(&mut self, &mut rt: Runner!, plan: P) -> Job![Out, 's] {
+        let mut { marker, open } = self;
+        self = Scope!.{ marker, open: open + 1u32 };
+        let job = &mut rt.new_op();
+        let out = new_result[Out]();
+        let raw = HeapAllocator::alloc(sizeof[PlanBox[P, Out]]()).into_raw();
+        unsafe *(unsafe (raw as *PlanBox[P, Out])) = PlanBox.{ plan, staged: false, out, job };
+        &mut rt.add_task(TaskRec.{ fiber: false, context: std::ptr::null(), boxed: raw, step: plan_step[P, Out], done: false, job });
+        Job!.{ marker, op: job, out }
+    }
+
+    /// Waits for the job's end (parking, or stepping the loop) and takes its value.
+    forall Out.
+    fn collect(&mut self, &mut rt: Runner!, job: Job![Out, 's]) -> Out {
+        let { marker, op, out } = job;
+        let status = run(&mut rt, JobDone!.{ op });
+        let { value } = unsafe *out;
+        (unsafe HeapAllocator::adopt_raw(unsafe (out as *u8))).dispose();
+        let mut { marker, open } = self;
+        self = Scope!.{ marker, open: open - 1u32 };
+        match value { Some(v) => v, None => trap() }
+    }
+
+    fn close(self) {
+        let { marker, open } = self;
+        if open != 0u32 { trap(); }
+    }
+}
+
+fn set_context(&mut rt: Runner!, index: usize, context: *u8) {
+    let mut { core } = rt;
+    let exists 'k. c = core;
+    let mut c = c;
+    let t = c.tasks.at(&c.dom, index);
+    c.tasks.set(&mut c.dom, index, TaskRec.{ fiber: t.fiber, context, boxed: t.boxed, step: t.step, done: t.done, job: t.job });
+    rt = Runner!.{ core: pack 'k. c };
+}
+
+// =========================================================== with_runner ==
+
+forall 'k.
+fn core_close(c: Core!['k]) -> *Hand! {
+    let { dom, ops, ring, timers, tasks, now, current, hand, thread } = c;
+    let n = tasks.len(&dom);
+    let mut i = 0usize;
+    while i < n {
+        let t = tasks.at(&dom, i);
+        if !t.done { trap(); }
+        if t.fiber { unsafe kable_ctx_free(t.context); }
+        i = i + 1usize;
+    }
+    dom.dispose();
+    hand
+}
+
+forall Env, Out.
+fn with_runner(body: closure[Env](&mut _: Runner!) -> Out) -> Out {
+    let hand = unsafe (HeapAllocator::alloc(sizeof[Hand!]()).into_raw() as *Hand!);
+    unsafe *hand = Hand!.{ held: Option::None };
+    let exists 'k. dom = Domain!::new(Seed::new(1u64, 2u64));
+    let mut dom = dom;
+    let ops = ArenaVec::new(&mut dom);
+    let ring = ArenaVec::new(&mut dom);
+    let timers = ArenaVec::new(&mut dom);
+    let tasks = ArenaVec::new(&mut dom);
+    let core = Core!.{ dom, ops, ring, timers, tasks, now: 0u64, current: Option::None, hand, thread: unsafe kable_thread_id() };
+    let mut rt = Runner!.{ core: pack 'k. core };
+    let out = body(&mut rt);
+    let { core } = rt;
+    let exists 'j. c = core;
+    let hand = core_close(c);
+    (unsafe HeapAllocator::adopt_raw(unsafe (hand as *u8))).dispose();
+    out
+}
+
