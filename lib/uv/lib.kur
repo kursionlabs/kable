@@ -15,6 +15,9 @@ extern "C" fn kable_uv_require_idle(loop: *u8) -> ();
 extern "C" fn kable_uv_timer_start(native: *u8, ms: u64, ready: unsafe fn(*u8) -> (),
     closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32;
 extern "C" fn kable_uv_timer_cancel(timer: *u8) -> ();
+extern "C" fn kable_uv_hold(native: *u8) -> ();
+extern "C" fn kable_uv_unhold(native: *u8) -> ();
+extern "C" fn kable_uv_post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> ();
 
 /// A libuv loop, opened on first use so a failure reaches plans as an outcome.
 exposed struct Uv { loop: *u8, error: i32, attempted: bool }
@@ -64,6 +67,12 @@ instance Reactor[Uv] {
     }
 
     fn timer_cancel(timer: *u8) -> () { unsafe kable_uv_timer_cancel(timer); }
+
+    fn post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> () { unsafe kable_uv_post(native, run, arg); }
+
+    fn hold(native: *u8) -> () { unsafe kable_uv_hold(native); }
+
+    fn unhold(native: *u8) -> () { unsafe kable_uv_unhold(native); }
 }
 
 /// Runs one plan on a fresh libuv loop and joins its children before returning.

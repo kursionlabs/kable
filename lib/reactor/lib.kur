@@ -36,4 +36,14 @@ trait Reactor {
     fn timer_start(native: *u8, ms: u64, ready: unsafe fn(*u8) -> (),
         closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32;
     fn timer_cancel(timer: *u8) -> ();
+    /// Runs `run(arg)` on the thread that turns the backend, on a later turn. This is
+    /// the only call that is safe from another thread, so it is how a toolkit's
+    /// callbacks and worker threads hand results back to the loop. Posted work runs
+    /// only while the backend is being turned.
+    fn post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> ();
+    /// Declares that something outside the backend can still deliver an event, so a
+    /// runner waiting on it is not deadlocked and an `Until` turn keeps waiting.
+    /// Calls nest. Only the thread that turns the backend calls this and `unhold`.
+    fn hold(native: *u8) -> ();
+    fn unhold(native: *u8) -> ();
 }

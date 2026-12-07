@@ -603,3 +603,21 @@ void kable_sim_terminate(uint8_t *raw_sim) {
     sim->terminated = 1;
     for (SignalWait *wait = sim->signals; wait; wait = wait->next) if (wait->active) post_signal(wait);
 }
+
+/* Posted work runs on the next turn, like a completion. The simulator is
+   single-threaded, so only the thread that turns it may post. */
+void kable_sim_post(uint8_t *raw, void (*run)(uint8_t *), uint8_t *arg) { post((Sim *)raw, run, arg); }
+
+/* Moves virtual time forward without waiting for a timer, as a host's own clock does,
+   firing whatever comes due. Returns the new time. */
+uint64_t kable_sim_advance(uint8_t *raw, uint64_t ms) {
+    Sim *sim = (Sim *)raw;
+    uint64_t target = sim->clock + ms;
+    while (sim->timers && sim->timers->due <= target) {
+        if (sim->timers->due > sim->clock) sim->clock = sim->timers->due;
+        round_of_events(sim);
+    }
+    sim->clock = target;
+    round_of_events(sim);
+    return sim->clock;
+}

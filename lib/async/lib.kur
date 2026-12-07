@@ -1,5 +1,5 @@
 //! Structured waits, joins, and bounded file operations on libuv.
-use package::{lock, operation};
+use package::{event, lock, operation};
 use package::operation::OperationPlan!;
 use package::file_request::{
     FileRequest!, collect_chunk_count, collect_descriptor, collect_read, kable_file_chunk, kable_file_new,
@@ -20,6 +20,7 @@ use std::time::Duration;
 use task::{Completion, Discard, Failure, Map!, PlanOutput, WriteItem, Pull, StreamOutcome};
 use task::driver::{Pair, PairKind, Plan, DrivePlan, Resolution, Resource, ScopeState!, StageResult, prepare};
 
+export event;
 export lock;
 export OperationPlan!;
 
@@ -856,6 +857,20 @@ impl Runner![R] {
     fn drain(&mut self, grace: Duration) {
         let (raw, reactor) = &mut self.parts();
         unsafe drain_all(raw, reactor, grace.as_millis());
+    }
+
+    /// For a host that owns the loop, such as a GUI toolkit: starts tasks that are
+    /// ready, delivers whatever the backend has pending without blocking, and
+    /// returns true while spawned tasks remain. Call it from the host's idle or
+    /// wake handler instead of letting the runner block.
+    fn step(&mut self) -> bool {
+        let (raw, reactor) = &mut self.parts();
+        let error = unsafe alloca[i32]();
+        if is_null(unsafe reactor_native(reactor, error)) { return false; }
+        unsafe kable_runner_start_ready(raw);
+        unsafe reactor_turn(reactor, Turn::Poll);
+        unsafe kable_runner_start_ready(raw);
+        unsafe kable_runner_tasks(raw) != 0u64
     }
 
     /// Drives every spawned task to its end.

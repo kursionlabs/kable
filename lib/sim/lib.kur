@@ -21,6 +21,8 @@ extern "C" fn kable_sim_alive(sim: *u8) -> u8;
 extern "C" fn kable_sim_timer_start(native: *u8, ms: u64, ready: unsafe fn(*u8) -> (),
     closed: unsafe fn(*u8, i32) -> (), context: *u8, out: *(*u8)) -> i32;
 extern "C" fn kable_sim_timer_cancel(timer: *u8) -> ();
+extern "C" fn kable_sim_post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> ();
+extern "C" fn kable_sim_advance(sim: *u8, ms: u64) -> u64;
 
 /// The handle to one simulated world.
 exposed struct Sim { world: *u8 }
@@ -64,6 +66,13 @@ instance Reactor[Sim] {
     }
 
     fn timer_cancel(timer: *u8) -> () { unsafe kable_sim_timer_cancel(timer); }
+
+    fn post(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> () { unsafe kable_sim_post(native, run, arg); }
+
+    // The host drives a simulated world by hand, so an external source needs no keep-alive.
+    fn hold(native: *u8) -> () {}
+
+    fn unhold(native: *u8) -> () {}
 }
 
 extern "C" fn kable_sim_socket_start_read(socket: *u8, native: *u8, ready: unsafe fn(*u8) -> (), context: *u8) -> i32;
@@ -106,6 +115,14 @@ impl Sim {
         let world = unsafe &mut runner.event_loop(error);
         let raw = unsafe kable_sim_connect(world, port);
         if is_null(raw) { Result::Err.(-111) } else { Result::Ok.(SimSocket!.{ raw }) }
+    }
+
+    /// Moves virtual time forward as a host's own clock would, firing every timer that
+    /// comes due on the way. Tasks run on the next `runner.step()`.
+    fn advance(&mut runner: Runner![Sim], ms: u64) {
+        let error = unsafe alloca[i32]();
+        let world = unsafe &mut runner.event_loop(error);
+        unsafe kable_sim_advance(world, ms);
     }
 
     /// Raises the termination signal: every wait for it ends, now and later.

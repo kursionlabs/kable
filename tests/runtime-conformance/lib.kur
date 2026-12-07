@@ -5,10 +5,12 @@ use std::io::stdout;
 use std::str::Str;
 use std::time::Duration;
 use async::{Runner!, with_runner};
+use async::event::{Waiter!, open_event};
 use httpd::{Config, Response!, serve_until_terminated_with};
 use net::Net;
 use std::buffer::Buffer!;
 use std::process::trap;
+use std::thread::spawn;
 use std::ptr::offset;
 use reactor::Reactor;
 use sim::{Sim, SimListener!, SimSocket!};
@@ -166,6 +168,71 @@ fn http_scenario() -> (bool, u64) {
     })
 }
 
+
+/// An application task that waits for three raises of an event, then for a timer.
+forall R where Reactor[R], Sized[R].
+fn app_task(&mut runner: Runner![R], waiter: Waiter!, then_ms: u64) -> u32 {
+    let mut waiter = waiter;
+    let mut seen = 0u32;
+    while seen < 3 {
+        let (next, outcome) = &mut runner.run(waiter.wait());
+        waiter = next;
+        match outcome { Ready => { seen = seen + 1; }, _ => { seen = 100; } };
+    }
+    waiter.close();
+    &mut runner.run(sleep(Duration::from_millis(then_ms)));
+    seen
+}
+
+/// A host that owns the loop: it never blocks in the runner. It raises events and moves
+/// the clock itself, and calls `step` to let tasks run. Returns whether every
+/// intermediate state was as expected.
+fn hosted_scenario() -> bool {
+    with_runner(Sim::new(), |&mut runner| {
+        let (trigger, waiter) = open_event(&mut runner);
+        let mut trigger = trigger;
+        let app = &mut runner.spawn(|&mut lane| app_task(&mut lane, waiter, 100));
+        let mut good = &mut runner.step();
+        // Raises are delivered by the next step, one wait each.
+        &mut trigger.fire();
+        &mut trigger.fire();
+        good = good && &mut runner.step();
+        &mut trigger.fire();
+        good = good && &mut runner.step();
+        // Now it sleeps on a timer that only the host's clock can fire.
+        Sim::advance(&mut runner, 99);
+        good = good && &mut runner.step();
+        Sim::advance(&mut runner, 1);
+        let running = &mut runner.step();
+        let seen = app.collect(&mut runner);
+        trigger.release();
+        good && !running && seen == 3
+    })
+}
+
+
+/// Another OS thread raises an event the loop is waiting on. Posting is the only call
+/// that crosses threads, so the task wakes on the loop's own thread.
+fn threaded_scenario() -> bool {
+    with_runner(Uv::new(), |&mut runner| {
+        let (trigger, waiter) = open_event(&mut runner);
+        let app = &mut runner.spawn(|&mut lane| app_task(&mut lane, waiter, 1));
+        let worker = match spawn(|| {
+            let mut trigger = trigger;
+            &mut trigger.fire();
+            &mut trigger.fire();
+            &mut trigger.fire();
+            trigger.release();
+            3u32
+        }) {
+            Ok(thread) => thread,
+            Err(failure) => { trap() },
+        };
+        let seen = app.collect(&mut runner);
+        worker.join() == 3 && seen == 3
+    })
+}
+
 forall R where Reactor[R], Sized[R].
 fn run_all(&mut runner: Runner![R]) -> u32 {
     let mut failed = 0u32;
@@ -187,7 +254,11 @@ fn main() -> i32 {
         (failed, &mut runner.now() - start)
     });
     f"sim failed={on_sim} elapsed={elapsed}\n".write(stdout()).dispose();
+    let threaded = threaded_scenario();
+    f"uv threaded ok={threaded}\n".write(stdout()).dispose();
+    let hosted = hosted_scenario();
+    f"sim hosted ok={hosted}\n".write(stdout()).dispose();
     let (served, waited) = http_scenario();
     f"sim http ok={served} waited={waited}\n".write(stdout()).dispose();
-    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && served && waited == 2500 { 0i32 } else { 1i32 }
+    if on_uv == 0 && on_sim == 0 && elapsed == 30000 && threaded && hosted && served && waited == 2500 { 0i32 } else { 1i32 }
 }

@@ -1,0 +1,94 @@
+//! Events that foreign code can raise: a toolkit's callback, a worker thread, a
+//! signal handler. A task waits for one like any other plan; raising it is a
+//! single call that only posts to the backend, so it is safe from any thread.
+//! This is how anything callback-shaped becomes straight-line code.
+use package::{OperationPlan!, Runner!};
+use reactor::Reactor;
+use std::mem::alloca;
+use std::option::Option;
+use std::ptr::null;
+use task::Completion;
+
+extern "C" fn kable_event_new(native: *u8,
+    post: unsafe fn(*u8, unsafe fn(*u8) -> (), *u8) -> (),
+    hold: unsafe fn(*u8) -> (), unhold: unsafe fn(*u8) -> ()) -> *u8;
+extern "C" fn kable_event_release(event: *u8) -> ();
+extern "C" fn kable_event_release_trigger(event: *u8) -> ();
+extern "C" fn kable_event_retain(event: *u8) -> ();
+extern "C" fn kable_event_fire(event: *u8) -> ();
+extern "C" fn kable_event_start(event: *u8, native: *u8, done: unsafe fn(*u8) -> (), context: *u8) -> i32;
+extern "C" fn kable_event_stop(event: *u8) -> u8;
+
+/// The raising end. Pass clones to foreign code, and release each when it is done.
+/// While any trigger is alive the backend counts as having a source of events.
+struct Trigger! { raw: *u8 }
+
+/// The waiting end. Each raise ends one wait.
+struct Waiter! { raw: *u8 }
+
+forall R where Reactor[R].
+unsafe fn post_for(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> () {
+    Reactor[R]::post(native, run, arg)
+}
+
+forall R where Reactor[R].
+unsafe fn hold_for(native: *u8) -> () { Reactor[R]::hold(native) }
+
+forall R where Reactor[R].
+unsafe fn unhold_for(native: *u8) -> () { Reactor[R]::unhold(native) }
+
+impl Trigger! {
+    /// Raises the event once. Safe to call from any thread.
+    fn fire(&mut self) {
+        let mut { raw } = self;
+        unsafe kable_event_fire(raw);
+        self = Trigger!.{ raw };
+    }
+
+    /// Another trigger for the same event.
+    fn clone(&mut self) -> Trigger! {
+        let mut { raw } = self;
+        unsafe kable_event_retain(raw);
+        self = Trigger!.{ raw };
+        Trigger!.{ raw }
+    }
+
+    fn release(self) {
+        let { raw } = self;
+        unsafe kable_event_release_trigger(raw);
+    }
+}
+
+fn prepare_wait(&mut waiter: Waiter!) -> *u8 {
+    let mut { raw } = waiter;
+    waiter = Waiter!.{ raw };
+    raw
+}
+
+fn finish_wait(waiter: Waiter!, context: *u8, completion: Completion[()]) -> (Waiter!, Completion[()]) {
+    (waiter, completion)
+}
+
+impl Waiter! {
+    /// Plans a wait for the next raise. The waiter comes back with the outcome.
+    fn wait(self) -> OperationPlan![Waiter!, (Waiter!, Completion[()])] {
+        OperationPlan!.{
+            state: self, prepare: prepare_wait, start: kable_event_start,
+            stop: kable_event_stop, finish: finish_wait, context: null(), id: Option::None,
+        }
+    }
+
+    fn close(self) {
+        let { raw } = self;
+        unsafe kable_event_release(raw);
+    }
+}
+
+/// Opens an event on the runner's backend: a trigger to hand out and a waiter to wait on.
+forall R where Reactor[R], Sized[R].
+fn open_event(&mut runner: Runner![R]) -> (Trigger!, Waiter!) {
+    let error = unsafe alloca[i32]();
+    let native = unsafe &mut runner.event_loop(error);
+    let raw = unsafe kable_event_new(native, post_for[R], hold_for[R], unhold_for[R]);
+    (Trigger!.{ raw }, Waiter!.{ raw })
+}
