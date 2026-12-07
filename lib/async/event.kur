@@ -7,7 +7,10 @@ use package::{OperationPlan!, Runner!};
 use reactor::Reactor;
 use std::mem::alloca;
 use std::option::Option;
-use libc::sync::{new as new_lock, Lock};
+use std::cap::{Join!, Tag!};
+use std::heap::HeapAllocator;
+use std::mem::sizeof;
+use std::sync::Mutex;
 use slot::Slot;
 use std::process::trap;
 use std::ptr::null;
@@ -17,7 +20,7 @@ use task::Completion;
 type EventPost = unsafe fn(*u8, unsafe fn(*u8) -> (), *u8) -> ();
 type EventHold = unsafe fn(*u8) -> ();
 
-/// What any thread may change, only under `Event::lock`.
+/// What any thread may change, only through the event's lock.
 struct Counts {
     /// Every holder: the waiter, each trigger, each posted call.
     refs: i32,
@@ -28,140 +31,185 @@ struct Counts {
 /// What only the loop thread touches.
 struct Waiting { done: unsafe fn(*u8) -> (), context: *u8, waiting: bool, count: i32 }
 
-/// The event. It never changes after `new`, so every thread may copy it; `lock` guards `counts`
-/// for a few plain steps and is never held across a call out, and `state` is the loop thread's.
-struct Event {
-    lock: Lock,
-    counts: Slot[Counts],
+/// Everything behind the raw pointer foreign threads hold. `'m` is the lock's domain and `'a`
+/// the read-only share of it that is shown to take the lock; `'b` is the other half, kept
+/// with the proof that they rejoin until the last holder lets go. The brands live only in the
+/// functions below, which are generic over them: the handles that leave this module carry
+/// pointers to those functions instead, so no brand reaches a caller's type.
+forall 'm, 'a, 'b.
+struct Ctx! {
+    mutex: Mutex['m, Counts],
+    reader: Tag!['m, 'a],
+    rest: Tag!['m, 'b],
+    join: Join!['m, 'm, 'a, 'b],
     state: Slot[Waiting],
     native: *u8,
     post: EventPost,
     unhold: EventHold,
+    /// Gives the record bytes whatever its brands are, so it can go through a pointer.
+    present: bool,
 }
+
+/// The plain parts of a `Ctx!`, copied out.
+struct View { state: Slot[Waiting], native: *u8, post: EventPost, unhold: EventHold }
 
 unsafe fn no_done(context: *u8) {}
 
-fn event_at(raw: *u8) -> Event { (unsafe Slot[Event]::at(raw)).read() }
+forall 'm, 'a, 'b.
+unsafe fn ctx_ptr(raw: *u8) -> *Ctx!['m, 'a, 'b] { unsafe (raw as *Ctx!['m, 'a, 'b]) }
 
-/// Changes the counts under the lock and returns the new ones.
-fn adjust(event: Event, refs: i32, triggers: i32) -> Counts {
-    match unsafe event.lock.acquire() {
-        Err(errno) => trap(),
-        Ok(done) => done,
-    }
-    let mut c = event.counts.read();
-    c.refs = c.refs + refs;
-    c.triggers = c.triggers + triggers;
-    event.counts.write(c);
-    match unsafe event.lock.release() {
-        Err(errno) => trap(),
-        Ok(done) => done,
-    }
-    c
+forall 'm, 'a, 'b.
+unsafe fn view(raw: *u8) -> View {
+    let cell = unsafe ctx_ptr['m, 'a, 'b](raw);
+    let { mutex, reader, rest, join, state, native, post, unhold, present } = unsafe *cell;
+    unsafe *cell = Ctx!.{ mutex, reader, rest, join, state, native, post, unhold, present };
+    View.{ state, native, post, unhold }
 }
 
-/// One reference and one trigger belong to the opener. While a trigger is alive the backend is
-/// held, so waiting for a raise is not mistaken for a deadlock. Call on the loop thread.
-unsafe fn kable_event_new(native: *u8, post: EventPost, hold: EventHold, unhold: EventHold) -> *u8 {
-    let lock = match new_lock() {
-        Err(errno) => trap(),
-        Ok(lock) => lock,
-    };
-    let counts = Slot::new(Counts.{ refs: 2i32, triggers: 1i32 });
-    let state = Slot::new(Waiting.{ done: no_done, context: null(), waiting: false, count: 0i32 });
-    unsafe hold(native);
-    Slot::new(Event.{ lock, counts, state, native, post, unhold }).address()
+/// Changes the counts under the lock and returns the new ones. The lock is held for these plain
+/// steps only, never across a call out.
+forall 'm, 'a, 'b.
+unsafe fn adjust(raw: *u8, refs: i32, triggers: i32) -> Counts {
+    let cell = unsafe ctx_ptr['m, 'a, 'b](raw);
+    let { mutex, reader, rest, join, state, native, post, unhold, present } = unsafe *cell;
+    let counts = mutex.update(&reader, |&mut c| {
+        c.refs = c.refs + refs;
+        c.triggers = c.triggers + triggers;
+        c
+    });
+    unsafe *cell = Ctx!.{ mutex, reader, rest, join, state, native, post, unhold, present };
+    counts
 }
 
-fn kable_event_release(raw: *u8) {
-    let event = event_at(raw);
-    if adjust(event, -1i32, 0i32).refs == 0i32 {
-        event.counts.free();
-        event.state.free();
-        unsafe event.lock.free();
-        (unsafe Slot[Event]::at(raw)).free();
-    }
+/// Drops one reference, and ends the event with the last.
+forall 'm, 'a, 'b.
+unsafe fn release(raw: *u8) {
+    if (unsafe adjust['m, 'a, 'b](raw, -1i32, 0i32)).refs != 0i32 { return; }
+    let cell = unsafe ctx_ptr['m, 'a, 'b](raw);
+    let { mutex, reader, rest, join, state, native, post, unhold, present } = unsafe *cell;
+    state.free();
+    let owner = join.join(reader, rest);
+    let (value, held) = mutex.lock(&owner);
+    mutex.dispose(owner, value, held);
+    (unsafe HeapAllocator::adopt_raw(raw)).dispose();
 }
 
 /// Another trigger, for foreign code. Safe from any thread.
-fn kable_event_retain(raw: *u8) { adjust(event_at(raw), 1i32, 1i32); }
+forall 'm, 'a, 'b.
+unsafe fn retain(raw: *u8) { unsafe adjust['m, 'a, 'b](raw, 1i32, 1i32); }
 
 /// Runs on the loop thread: the last trigger is gone, so the backend is let go.
+forall 'm, 'a, 'b.
 unsafe fn unheld(raw: *u8) {
-    let event = event_at(raw);
-    let unhold = event.unhold;
-    unsafe unhold(event.native);
-    kable_event_release(raw);
+    let v = unsafe view['m, 'a, 'b](raw);
+    let unhold = v.unhold;
+    unsafe unhold(v.native);
+    unsafe release['m, 'a, 'b](raw);
 }
 
 /// Drops a trigger. The last one lets the backend go, on the loop thread. Safe from any thread.
-fn kable_event_release_trigger(raw: *u8) {
-    let event = event_at(raw);
+forall 'm, 'a, 'b.
+unsafe fn release_trigger(raw: *u8) {
+    let v = unsafe view['m, 'a, 'b](raw);
     // The reference the posted `unheld` holds is taken together with the last trigger's going.
-    let last = adjust(event, 0i32, -1i32).triggers == 0i32;
+    let last = (unsafe adjust['m, 'a, 'b](raw, 0i32, -1i32)).triggers == 0i32;
     if last {
-        adjust(event, 1i32, 0i32);
-        let post = event.post;
-        unsafe post(event.native, unheld, raw);
+        unsafe adjust['m, 'a, 'b](raw, 1i32, 0i32);
+        let post = v.post;
+        unsafe post(v.native, unheld['m, 'a, 'b], raw);
     }
-    kable_event_release(raw);
+    unsafe release['m, 'a, 'b](raw);
 }
 
 /// Ends the wait if there is one, or counts the raise for later. Runs on the loop thread.
-fn deliver(raw: *u8) {
-    let event = event_at(raw);
-    let mut w = event.state.read();
+forall 'm, 'a, 'b.
+unsafe fn deliver(raw: *u8) {
+    let v = unsafe view['m, 'a, 'b](raw);
+    let mut w = v.state.read();
     if w.waiting {
         w.waiting = false;
-        event.state.write(w);
+        v.state.write(w);
         let done = w.done;
         unsafe done(w.context);
     } else {
         // Not waiting: a raise before the wait, or a wait cancelled after its raise was
         // promised, which is given back.
         w.count = w.count + 1i32;
-        event.state.write(w);
+        v.state.write(w);
     }
-    kable_event_release(raw);
+    unsafe release['m, 'a, 'b](raw);
 }
 
-unsafe fn raised(raw: *u8) { deliver(raw); }
+/// Raises the event once. Safe from any thread.
+forall 'm, 'a, 'b.
+unsafe fn fire(raw: *u8) {
+    let v = unsafe view['m, 'a, 'b](raw);
+    unsafe adjust['m, 'a, 'b](raw, 1i32, 0i32);
+    let post = v.post;
+    unsafe post(v.native, deliver['m, 'a, 'b], raw);
+}
 
 /// A wait cannot finish inside its own start, so an event already raised finishes through the
 /// backend like a fresh one.
-unsafe fn ready(raw: *u8) { deliver(raw); }
-
-/// Raises the event once. Safe from any thread.
-fn kable_event_fire(raw: *u8) {
-    let event = event_at(raw);
-    adjust(event, 1i32, 0i32);
-    let post = event.post;
-    unsafe post(event.native, raised, raw);
-}
-
-unsafe fn kable_event_start(raw: *u8, native: *u8, done: unsafe fn(*u8) -> (), context: *u8) -> i32 {
-    let event = event_at(raw);
-    let mut w = event.state.read();
+forall 'm, 'a, 'b.
+unsafe fn start(raw: *u8, native: *u8, done: unsafe fn(*u8) -> (), context: *u8) -> i32 {
+    let v = unsafe view['m, 'a, 'b](raw);
+    let mut w = v.state.read();
     w.waiting = true;
     w.done = done;
     w.context = context;
     let raise = w.count > 0i32;
     if raise { w.count = w.count - 1i32; }
-    event.state.write(w);
+    v.state.write(w);
     if raise {
-        adjust(event, 1i32, 0i32);
-        let post = event.post;
-        unsafe post(event.native, ready, raw);
+        unsafe adjust['m, 'a, 'b](raw, 1i32, 0i32);
+        let post = v.post;
+        unsafe post(v.native, deliver['m, 'a, 'b], raw);
     }
     0i32
 }
 
-unsafe fn kable_event_stop(raw: *u8) -> u8 {
-    let event = event_at(raw);
-    let mut w = event.state.read();
+forall 'm, 'a, 'b.
+unsafe fn stop(raw: *u8) -> u8 {
+    let v = unsafe view['m, 'a, 'b](raw);
+    let mut w = v.state.read();
     w.waiting = false;
-    event.state.write(w);
+    v.state.write(w);
     0u8
+}
+
+type Call = unsafe fn(*u8) -> ();
+type Start = unsafe fn(*u8, *u8, unsafe fn(*u8) -> (), *u8) -> i32;
+type Stop = unsafe fn(*u8) -> u8;
+
+/// An event with its brands erased: the pointer, and each operation already instantiated at
+/// the brands it was made with.
+struct Erased {
+    raw: *u8, fire: Call, retain: Call, release_trigger: Call, release: Call, start: Start, stop: Stop,
+}
+
+/// Builds the event once the brands are in scope as parameters.
+forall 'm, 'a, 'b.
+unsafe fn build(mutex: Mutex['m, Counts], reader: Tag!['m, 'a], rest: Tag!['m, 'b],
+    join: Join!['m, 'm, 'a, 'b], native: *u8, post: EventPost, unhold: EventHold) -> Erased {
+    let state = Slot::new(Waiting.{ done: no_done, context: null(), waiting: false, count: 0i32 });
+    let raw = HeapAllocator::alloc(sizeof[Ctx!['m, 'a, 'b]]()).into_raw();
+    unsafe *(unsafe ctx_ptr['m, 'a, 'b](raw)) =
+        Ctx!.{ mutex, reader, rest, join, state, native, post, unhold, present: true };
+    Erased.{
+        raw, fire: fire['m, 'a, 'b], retain: retain['m, 'a, 'b],
+        release_trigger: release_trigger['m, 'a, 'b], release: release['m, 'a, 'b],
+        start: start['m, 'a, 'b], stop: stop['m, 'a, 'b],
+    }
+}
+
+/// One reference and one trigger belong to the opener. While a trigger is alive the backend is
+/// held, so waiting for a raise is not mistaken for a deadlock. Call on the loop thread.
+unsafe fn open(native: *u8, post: EventPost, hold: EventHold, unhold: EventHold) -> Erased {
+    let exists 'm. (mutex, owner) = Mutex::new(Counts.{ refs: 2i32, triggers: 1i32 });
+    let exists 'a, 'b. (reader, rest, join) = owner.split();
+    unsafe hold(native);
+    unsafe build(mutex, reader, rest, join, native, post, unhold)
 }
 
 /// The raising end. Pass clones to foreign code, and release each when it is done.
@@ -171,10 +219,10 @@ unsafe fn kable_event_stop(raw: *u8) -> u8 {
 /// must be released before its runner is closed. A trigger fired after the runner
 /// is gone posts to freed memory. Posted raises are delivered only while the
 /// backend is being turned (`wait`, `run` or `step`).
-struct Trigger! { raw: *u8 }
+struct Trigger! { raw: *u8, fire: Call, retain: Call, release_trigger: Call }
 
 /// The waiting end. Each raise ends one wait.
-struct Waiter! { raw: *u8 }
+struct Waiter! { raw: *u8, release: Call, start: Start, stop: Stop }
 
 forall R where Reactor[R].
 unsafe fn post_for(native: *u8, run: unsafe fn(*u8) -> (), arg: *u8) -> () {
@@ -190,28 +238,28 @@ unsafe fn unhold_for(native: *u8) -> () { Reactor[R]::unhold(native) }
 impl Trigger! {
     /// Raises the event once. Safe to call from any thread.
     fn fire(&mut self) {
-        let mut { raw } = self;
-        kable_event_fire(raw);
-        self = Trigger!.{ raw };
+        let mut { raw, fire, retain, release_trigger } = self;
+        unsafe fire(raw);
+        self = Trigger!.{ raw, fire, retain, release_trigger };
     }
 
     /// Another trigger for the same event.
     fn clone(&mut self) -> Trigger! {
-        let mut { raw } = self;
-        kable_event_retain(raw);
-        self = Trigger!.{ raw };
-        Trigger!.{ raw }
+        let mut { raw, fire, retain, release_trigger } = self;
+        unsafe retain(raw);
+        self = Trigger!.{ raw, fire, retain, release_trigger };
+        Trigger!.{ raw, fire, retain, release_trigger }
     }
 
     fn release(self) {
-        let { raw } = self;
-        kable_event_release_trigger(raw);
+        let { raw, fire, retain, release_trigger } = self;
+        unsafe release_trigger(raw);
     }
 }
 
 fn prepare_wait(&mut waiter: Waiter!) -> *u8 {
-    let mut { raw } = waiter;
-    waiter = Waiter!.{ raw };
+    let mut { raw, release, start, stop } = waiter;
+    waiter = Waiter!.{ raw, release, start, stop };
     raw
 }
 
@@ -222,15 +270,16 @@ fn finish_wait(waiter: Waiter!, context: *u8, completion: Completion[()]) -> (Wa
 impl Waiter! {
     /// Plans a wait for the next raise. The waiter comes back with the outcome.
     fn wait(self) -> OperationPlan![Waiter!, (Waiter!, Completion[()])] {
+        let { raw, release, start, stop } = self;
         OperationPlan!.{
-            state: self, prepare: prepare_wait, start: kable_event_start,
-            stop: kable_event_stop, finish: finish_wait, context: null(), id: Option::None,
+            state: Waiter!.{ raw, release, start, stop }, prepare: prepare_wait, start, stop,
+            finish: finish_wait, context: null(), id: Option::None,
         }
     }
 
     fn close(self) {
-        let { raw } = self;
-        kable_event_release(raw);
+        let { raw, release, start, stop } = self;
+        unsafe release(raw);
     }
 }
 
@@ -239,6 +288,7 @@ forall R where Backend[R].
 fn open_event(&mut runner: Runner![R]) -> (Trigger!, Waiter!) {
     let error = unsafe alloca[i32]();
     let native = unsafe &mut runner.event_loop(error);
-    let raw = unsafe kable_event_new(native, post_for[R], hold_for[R], unhold_for[R]);
-    (Trigger!.{ raw }, Waiter!.{ raw })
+    let e = unsafe open(native, post_for[R], hold_for[R], unhold_for[R]);
+    (Trigger!.{ raw: e.raw, fire: e.fire, retain: e.retain, release_trigger: e.release_trigger },
+        Waiter!.{ raw: e.raw, release: e.release, start: e.start, stop: e.stop })
 }

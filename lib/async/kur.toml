@@ -7,9 +7,6 @@ link_flags=["-luv"]
 [dependencies.std]
 path="../../../kursal/lib/std"
 
-[dependencies.libc]
-path="../../../kursal/lib/libc"
-
 [dependencies.slot]
 path="../slot"
 
