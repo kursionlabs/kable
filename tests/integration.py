@@ -1591,6 +1591,7 @@ def check_timer_engines(directory):
     symbols = subprocess.run(["nm", str(plan_only)], capture_output=True, text=True).stdout
     assert "kable_ctx" not in symbols, "a stackless-only program linked the fiber shim"
     check(build("tests/uvio", directory / "uvio"))
+    check(build("tests/tcp", directory / "tcp"))
     check_runtime_boundary_rejected(directory)
     check_virtual_file_rejected(directory)
     print("Kable task driver contract checks passed")

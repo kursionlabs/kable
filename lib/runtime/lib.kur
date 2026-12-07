@@ -230,17 +230,18 @@ fn core_submit(&mut c: Core!['k], op: Op) -> usize {
     id
 }
 
-/// Pulls every recorded completion from the backend into the op table.
-/// True if the ready queue is not empty afterwards.
+/// Pulls every recorded completion from the backend into the op table. True if one of them
+/// finished an op (a waiter on the runner's own stack may be waiting for it) or a task is ready.
 forall 'k.
 fn core_pump(&mut c: Core!['k]) -> bool {
     let poll = c.vt.poll;
     let out = unsafe alloca[Completion]();
+    let mut applied = false;
     while unsafe poll(c.backend, out) {
         let done = unsafe *out;
-        core_apply(&mut c, done.id, done.status);
+        if core_apply(&mut c, done.id, done.status) { applied = true; }
     }
-    c.ready_head < c.ready.len(&c.dom)
+    applied || c.ready_head < c.ready.len(&c.dom)
 }
 
 forall 'k.
@@ -475,7 +476,7 @@ impl Runner! {
         current
     }
 
-    /// Takes completions from the backend. True if a task is ready to run.
+    /// Takes completions from the backend. True if one finished an op or a task is ready to run.
     fn pump(&mut self) -> bool {
         let mut { core } = self;
         let exists 'k. c = core;

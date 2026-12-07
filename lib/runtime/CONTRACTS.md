@@ -33,3 +33,11 @@ Task callbacks (installed by a model):
 Invariants the safe API relies on: an op id is its slot index plus a generation, and a stale id
 reads as done; a `Flight!` is the only way to cancel or release an op; a `Job!` owns its job's
 `Flight!`, so a job cannot be collected twice; a task's stack is freed only after it has finished.
+
+## Backend contract (what a service relies on)
+
+`Backend::cancel` is synchronous: when it returns, the backend no longer reads or writes the
+op's pointers. A completion recorded before the cancel may still be polled; the runtime drops it
+because the op is already done. A backend that cannot cancel (a write already in the kernel)
+must copy what it reads at `submit`, as `uvio` does for writes. Backend handles are serial numbers,
+never pointers, so a stale handle finds nothing.

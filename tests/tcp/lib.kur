@@ -1,0 +1,119 @@
+//! A loopback echo: the server runs on the runner's own stack with plans, the client is a fiber
+//! with straight-line code. Both use the same `tcp` plans on the libuv backend.
+use fiber::spawn;
+use runtime::{run, select, sleep, with_runner, open_scope, Runner!};
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::option::Result;
+use std::process::trap;
+use tcp::{accept, close, close_listener, connect, listen, read, write};
+use uvio::Uvio;
+
+fn echo_client(&mut rt: Runner!, port: u16) -> u32 {
+    let socket = match run(&mut rt, connect(port)) { Ok(s) => s, Err(e) => trap() };
+    let (sent, message) = run(&mut rt, write(&socket, Buffer!::new().write_static("hello")));
+    message.dispose();
+    let (got, reply) = run(&mut rt, read(&socket, Buffer!::with_capacity(64usize)));
+    let ok = &reply.starts_with(&(), "echo:hello");
+    reply.dispose();
+    run(&mut rt, close(socket));
+    if sent == 5i32 && got == 10i32 && ok { 1u32 } else { 0u32 }
+}
+
+fn serve_one(&mut rt: Runner!, listener: tcp::Listener!) {
+    let socket = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+    let (n, data) = run(&mut rt, read(&socket, Buffer!::with_capacity(64usize)));
+    let reply = Buffer!::new().write_static("echo:");
+    // `write_raw`'s obligation: `data` is a live buffer and the pointer and length are its own.
+    let p = unsafe &data.as_ptr();
+    let n = &data.len();
+    let reply = unsafe reply.write_raw(p, n);
+    data.dispose();
+    let (sent, reply) = run(&mut rt, write(&socket, reply));
+    reply.dispose();
+    run(&mut rt, close(socket));
+    run(&mut rt, close_listener(listener));
+}
+
+/// An accept that nobody answers is cancelled by the timer; the listener still works afterwards. A
+/// read with nothing to read is cancelled too, and the data that arrives later is read normally.
+fn cancel_paths(&mut rt: Runner!) -> u32 {
+    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+    let (first, timer, who) = run(&mut rt, select(accept(&listener), sleep(20u64)));
+    let accept_cancelled = who == 2u8;
+    // `first` is an Err(cancelled) or never ran; either way it holds no socket.
+    match first {
+        Ok(socket) => { run(&mut rt, close(socket)); },
+        Err(e) => (),
+    }
+    let exists 's. scope = open_scope();
+    let mut scope = scope;
+    let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 {
+        let socket = match run(&mut r, connect(port)) { Ok(s) => s, Err(e) => trap() };
+        run(&mut r, sleep(40u64));
+        let (n, m) = run(&mut r, write(&socket, Buffer!::new().write_static("late")));
+        m.dispose();
+        run(&mut r, close(socket));
+        1u32
+    });
+    let socket = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+    let (a, b, who) = run(&mut rt, select(read(&socket, Buffer!::with_capacity(16usize)), sleep(10u64)));
+    let read_cancelled = who == 2u8;
+    let (n1, data1) = a;
+    data1.dispose();
+    let (n2, data2) = run(&mut rt, read(&socket, Buffer!::with_capacity(16usize)));
+    let late = &data2.starts_with(&(), "late");
+    data2.dispose();
+    run(&mut rt, close(socket));
+    run(&mut rt, close_listener(listener));
+    let c = &mut scope.collect(&mut rt, client);
+    scope.close();
+    if accept_cancelled && read_cancelled && n2 == 4i32 && late && c == 1u32 { 1u32 } else { 0u32 }
+}
+
+fn many(&mut rt: Runner!) -> u32 {
+    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+    let exists 's. scope = open_scope();
+    let mut scope = scope;
+    let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 {
+        let mut ok = 0u32;
+        let mut i = 0u32;
+        while i < 50u32 {
+            ok = ok + echo_client(&mut r, port);
+            i = i + 1u32;
+        }
+        ok
+    });
+    let mut i = 0u32;
+    while i < 50u32 {
+        let socket = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+        let (n, data) = run(&mut rt, read(&socket, Buffer!::with_capacity(64usize)));
+        let reply = Buffer!::new().write_static("echo:");
+        let p = unsafe &data.as_ptr();
+        let len = &data.len();
+        let reply = unsafe reply.write_raw(p, len);
+        data.dispose();
+        let (sent, reply) = run(&mut rt, write(&socket, reply));
+        reply.dispose();
+        run(&mut rt, close(socket));
+        i = i + 1u32;
+    }
+    run(&mut rt, close_listener(listener));
+    let got = &mut scope.collect(&mut rt, client);
+    scope.close();
+    if got == 50u32 { 1u32 } else { 0u32 }
+}
+
+fn main() -> i32 {
+    let ok = with_runner(Uvio::new(), |&mut rt| -> u32 {
+        let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+        let exists 's. scope = open_scope();
+        let mut scope = scope;
+        let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 { echo_client(&mut r, port) });
+        serve_one(&mut rt, listener);
+        let result = &mut scope.collect(&mut rt, client);
+        scope.close();
+        result + cancel_paths(&mut rt) + many(&mut rt)
+    });
+    if ok == 3u32 { 0 } else { 1 }
+}

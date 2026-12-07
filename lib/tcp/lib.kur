@@ -1,0 +1,217 @@
+//! TCP over the runtime's plans: listen, accept, connect, read, write, close. Each is a plan, so
+//! it works on the runner's own stack and inside a fiber alike. A backend serves them by the op
+//! kinds below (see `uvio`).
+//!
+//! A `Listener!` or `Socket!` holds a backend handle: a serial number the backend issues and never
+//! reuses, so a handle that outlives its socket finds nothing (the op fails with -9) instead of
+//! reaching freed memory. Closing consumes the handle.
+
+use runtime::{flight_id, Flight!, Op, Plan, Runner!};
+use std::buffer::Buffer!;
+use std::heap::HeapAllocator;
+use std::option::Result;
+
+fn kind_listen() -> u32 { 2u32 }
+fn kind_accept() -> u32 { 3u32 }
+fn kind_connect() -> u32 { 4u32 }
+fn kind_read() -> u32 { 5u32 }
+fn kind_write() -> u32 { 6u32 }
+fn kind_close() -> u32 { 7u32 }
+
+/// A listening socket.
+struct Listener! { id: usize }
+
+/// A connected socket.
+struct Socket! { id: usize }
+
+fn id_ptr(id: usize) -> *u8 { unsafe (id as *u8) }
+
+/// One backend call and what it owns until it ends: its op in flight and a cell the backend
+/// writes a new handle into (valid from construction to `call_finish`).
+struct Call! { op: Op, flight: Flight!, cell: *u8 }
+
+/// `buffer` null means the call's out cell is the op's buffer (listen, accept, connect).
+fn call_new(kind: u32, a: u64, handle: usize, buffer: *u8, len: usize) -> Call! {
+    let cell = HeapAllocator::alloc(8usize).into_raw();
+    unsafe *(unsafe (cell as *usize)) = 0usize;
+    let buffer = if unsafe (buffer as usize) == 0usize { cell } else { buffer };
+    Call!.{ op: Op.{ kind, a, b: 0u64, handle: id_ptr(handle), buffer, len }, flight: Flight!::empty(), cell }
+}
+
+/// Starts the call. `buffer` and `len` replace the op's when `len` is nonzero (a read's target).
+fn call_stage(&mut c: Call!, &mut rt: Runner!) {
+    let mut { op, flight, cell } = c;
+    &mut rt.release(flight);
+    // `submit`'s obligation: `op.buffer` is `cell`, which lives until `call_finish` frees it after
+    // the op ended or was cancelled, or a read buffer that the plan owning this call keeps until
+    // it returns it from `collect`.
+    let flight = unsafe &mut rt.submit(op);
+    c = Call!.{ op, flight, cell };
+}
+
+fn call_watch(&mut c: Call!, &mut rt: Runner!, who: usize) { &mut rt.watch(flight_id(&c.flight), who) }
+fn call_ready(&mut c: Call!, &mut rt: Runner!) -> bool { &mut rt.op_done(flight_id(&c.flight)) }
+fn call_cancel(&mut c: Call!, &mut rt: Runner!) { &mut rt.cancel(&c.flight) }
+
+/// Ends the call: its status and the handle the backend wrote, if any.
+fn call_finish(c: Call!, &mut rt: Runner!) -> (i32, usize) {
+    let { op, flight, cell } = c;
+    let status = &mut rt.op_status(flight_id(&flight));
+    &mut rt.release(flight);
+    let handle = unsafe *(unsafe (cell as *usize));
+    (unsafe HeapAllocator::adopt_raw(cell)).dispose();
+    (status, handle)
+}
+
+
+struct Listen! { call: Call! }
+
+/// Binds 127.0.0.1:`port` (0 picks one) and listens. Gives the listener and the port it got.
+fn listen(port: u16) -> Listen! { Listen!.{ call: call_new(kind_listen(), (port as u64), 0usize, std::ptr::null(), 0usize) } }
+
+instance Plan[Listen! -> Result[(Listener!, u16), i32]] {
+    fn stage(&mut task: Listen!, &mut rt: Runner!) {
+        let mut { call } = task;
+        call_stage(&mut call, &mut rt);
+        task = Listen!.{ call };
+    }
+    fn watch(&mut task: Listen!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Listen!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Listen!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Listen!, &mut rt: Runner!) -> Result[(Listener!, u16), i32] {
+        let { call } = task;
+        let (status, handle) = call_finish(call, &mut rt);
+        if status < 0i32 { Result::Err.(status) } else { Result::Ok.((Listener!.{ id: handle }, (status as u16))) }
+    }
+}
+
+struct Accept! { call: Call! }
+
+/// Takes the next connection. The listener is only named, not consumed: close it with `close_listener`.
+fn accept(&listener: Listener!) -> Accept! { Accept!.{ call: call_new(kind_accept(), 0u64, listener.id, std::ptr::null(), 0usize) } }
+
+instance Plan[Accept! -> Result[Socket!, i32]] {
+    fn stage(&mut task: Accept!, &mut rt: Runner!) {
+        let mut { call } = task;
+        call_stage(&mut call, &mut rt);
+        task = Accept!.{ call };
+    }
+    fn watch(&mut task: Accept!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Accept!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Accept!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Accept!, &mut rt: Runner!) -> Result[Socket!, i32] {
+        let { call } = task;
+        let (status, handle) = call_finish(call, &mut rt);
+        if status < 0i32 { Result::Err.(status) } else { Result::Ok.(Socket!.{ id: handle }) }
+    }
+}
+
+struct Connect! { call: Call! }
+
+/// Connects to 127.0.0.1:`port`.
+fn connect(port: u16) -> Connect! { Connect!.{ call: call_new(kind_connect(), (port as u64), 0usize, std::ptr::null(), 0usize) } }
+
+instance Plan[Connect! -> Result[Socket!, i32]] {
+    fn stage(&mut task: Connect!, &mut rt: Runner!) {
+        let mut { call } = task;
+        call_stage(&mut call, &mut rt);
+        task = Connect!.{ call };
+    }
+    fn watch(&mut task: Connect!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Connect!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Connect!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Connect!, &mut rt: Runner!) -> Result[Socket!, i32] {
+        let { call } = task;
+        let (status, handle) = call_finish(call, &mut rt);
+        if status < 0i32 { Result::Err.(status) } else { Result::Ok.(Socket!.{ id: handle }) }
+    }
+}
+
+struct Read! { call: Call!, buffer: Buffer! }
+
+/// Reads into the spare capacity of `buffer`. Gives the count (0 at end of stream, negative on
+/// error) and the buffer with what was read appended. Keep room in the buffer: a full one reads nothing.
+fn read(&socket: Socket!, buffer: Buffer!) -> Read! {
+    Read!.{ call: call_new(kind_read(), 0u64, socket.id, std::ptr::null(), 0usize), buffer }
+}
+
+instance Plan[Read! -> (i32, Buffer!)] {
+    fn stage(&mut task: Read!, &mut rt: Runner!) {
+        let mut { call, buffer } = task;
+        let mut { op, flight, cell } = call;
+        // The target is the buffer's spare capacity; it stays put (heap) while the plan is moved.
+        let target = unsafe &mut buffer.tail_ptr();
+        let room = &buffer.remaining_capacity();
+        let call = Call!.{ op: Op.{ kind: op.kind, a: op.a, b: op.b, handle: op.handle, buffer: target, len: room }, flight, cell };
+        let mut call = call;
+        call_stage(&mut call, &mut rt);
+        task = Read!.{ call, buffer };
+    }
+    fn watch(&mut task: Read!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Read!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Read!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Read!, &mut rt: Runner!) -> (i32, Buffer!) {
+        let { call, buffer } = task;
+        let (status, handle) = call_finish(call, &mut rt);
+        // `commit`'s obligation: the backend wrote `status` bytes at the buffer's tail.
+        if status > 0i32 { (status, unsafe buffer.commit((status as usize))) } else { (status, buffer) }
+    }
+}
+
+struct Write! { call: Call!, buffer: Buffer! }
+
+/// Writes all of `buffer`. The backend copies it at submit, so cancelling needs nothing back.
+/// Gives the byte count (negative on error) and the buffer.
+fn write(&socket: Socket!, buffer: Buffer!) -> Write! {
+    Write!.{ call: call_new(kind_write(), 0u64, socket.id, std::ptr::null(), 0usize), buffer }
+}
+
+instance Plan[Write! -> (i32, Buffer!)] {
+    fn stage(&mut task: Write!, &mut rt: Runner!) {
+        let mut { call, buffer } = task;
+        let mut { op, flight, cell } = call;
+        let data = unsafe &buffer.as_ptr();
+        let size = &buffer.len();
+        let call = Call!.{ op: Op.{ kind: op.kind, a: op.a, b: op.b, handle: op.handle, buffer: data, len: size }, flight, cell };
+        let mut call = call;
+        call_stage(&mut call, &mut rt);
+        task = Write!.{ call, buffer };
+    }
+    fn watch(&mut task: Write!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Write!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Write!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Write!, &mut rt: Runner!) -> (i32, Buffer!) {
+        let { call, buffer } = task;
+        let (status, handle) = call_finish(call, &mut rt);
+        (status, buffer)
+    }
+}
+
+struct Close! { call: Call! }
+
+/// Closes a socket, consuming its handle.
+fn close(socket: Socket!) -> Close! {
+    let { id } = socket;
+    Close!.{ call: call_new(kind_close(), 0u64, id, std::ptr::null(), 0usize) }
+}
+
+fn close_listener(listener: Listener!) -> Close! {
+    let { id } = listener;
+    Close!.{ call: call_new(kind_close(), 0u64, id, std::ptr::null(), 0usize) }
+}
+
+instance Plan[Close! -> i32] {
+    fn stage(&mut task: Close!, &mut rt: Runner!) {
+        let mut { call } = task;
+        call_stage(&mut call, &mut rt);
+        task = Close!.{ call };
+    }
+    fn watch(&mut task: Close!, &mut rt: Runner!, who: usize) { call_watch(&mut task.call, &mut rt, who) }
+    fn ready(&mut task: Close!, &mut rt: Runner!) -> bool { call_ready(&mut task.call, &mut rt) }
+    fn cancel(&mut task: Close!, &mut rt: Runner!) { call_cancel(&mut task.call, &mut rt) }
+    fn collect(task: Close!, &mut rt: Runner!) -> i32 {
+        let { call } = task;
+        let (status, handle) = call_finish(call, &mut rt);
+        status
+    }
+}

@@ -1,11 +1,11 @@
 //! The libuv backend for the runtime. The C shim only records completions; the runtime takes
 //! them with `poll`, so nothing in libuv's callbacks touches runtime state.
 
-use runtime::{Backend, Completion, Op, Turn, timer_kind};
+use runtime::{Backend, Completion, Op, Turn};
 use std::mem::alloca;
 
 extern "C" fn kable_uvio_open(error: *i32) -> *u8;
-extern "C" fn kable_uvio_timer(loop: *u8, id: usize, ms: u64) -> i32;
+extern "C" fn kable_uvio_submit(loop: *u8, id: usize, kind: u32, a: u64, b: u64, handle: *u8, buffer: *u8, len: usize) -> i32;
 extern "C" fn kable_uvio_cancel(loop: *u8, id: usize) -> ();
 extern "C" fn kable_uvio_poll(loop: *u8, out: *Completion) -> u8;
 extern "C" fn kable_uvio_turn(loop: *u8, block: u8) -> u8;
@@ -27,8 +27,9 @@ impl Uvio {
 instance Backend[Uvio] {
     fn submit(&mut b: Uvio, id: usize, op: Op) -> i32 {
         if b.error != 0i32 { return b.error; }
-        if op.kind == timer_kind() { return unsafe kable_uvio_timer(b.loop, id, op.a); }
-        -22i32
+        // The runtime's `submit` contract keeps `op`'s pointers valid until the completion is taken
+        // or the cancel returns; the shim copies what it writes and stops reading on cancel.
+        unsafe kable_uvio_submit(b.loop, id, op.kind, op.a, op.b, op.handle, op.buffer, op.len)
     }
     fn cancel(&mut b: Uvio, id: usize) -> () { if b.error == 0i32 { unsafe kable_uvio_cancel(b.loop, id); } }
     fn poll(&mut b: Uvio, out: *Completion) -> bool { b.error == 0i32 && unsafe kable_uvio_poll(b.loop, out) != 0u8 }
