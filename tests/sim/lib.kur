@@ -4,7 +4,7 @@ use fiber::spawn;
 use fsio::{close as close_file, open, read_at, size, write_at, Mode};
 use runtime::{run, select, sleep, with_runner, open_scope, Runner!, Outcome, Winner};
 use signal::termination;
-use sim::{open_sockets, raise, Sim!};
+use sim::{fail_next, latency, open_sockets, raise, Sim!};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Result;
@@ -162,11 +162,53 @@ fn gap(&mut rt: Runner!) -> u32 {
     failed
 }
 
+/// Injected faults fail the next ops of a kind, then stop; latency delays ops by virtual time.
+fn faults(&mut rt: Runner!) -> u32 {
+    let mut failed = 0u32;
+    let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+    // Two connects are refused with the code we chose; the third goes through.
+    run(&mut rt, fail_next(4u32, -111i32, 2u32));
+    let mut refused = 0u32;
+    let mut round = 0u32;
+    let mut reached = 0u32;
+    while round < 3u32 {
+        match run(&mut rt, connect(port)).result() {
+            Ok(s) => { reached = reached + 1u32; run(&mut rt, close(s)); },
+            Err(code) => { if code == -111i32 { refused = refused + 1u32; } },
+        }
+        round = round + 1u32;
+    }
+    failed = expect(failed, refused == 2u32 && reached == 1u32);
+    // A failed write hands the buffer back and reports the code.
+    let client = match run(&mut rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    let server = match run(&mut rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
+    run(&mut rt, fail_next(6u32, -104i32, 1u32));
+    let (sent, back) = run(&mut rt, write(&client, Buffer!::new().write_static("x")));
+    let kept = &back.starts_with(&(), "x");
+    back.dispose();
+    failed = expect(failed, num(sent) == -104i32 && kept);
+    // Latency: a connect takes the delay in virtual time; turning it off makes ops immediate again.
+    run(&mut rt, latency(25u64));
+    let start = &mut rt.now();
+    let late = match run(&mut rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    failed = expect(failed, (&mut rt.now()) - start == 25u64);
+    // A cancelled delayed op is dropped, not run later.
+    let (first, timer, who) = run(&mut rt, select(connect(port), sleep(10u64)));
+    failed = expect(failed, side(who) == 2u8);
+    match first { Done(s) => { run(&mut rt, close(s)); }, Failed(e) => (), Cancelled => () }
+    run(&mut rt, latency(0u64));
+    run(&mut rt, close(late));
+    run(&mut rt, close(client));
+    run(&mut rt, close(server));
+    run(&mut rt, close_listener(listener));
+    failed
+}
+
 fn main() -> i32 {
     let mut sim = Sim!::new();
     &mut sim.add_file("pages/index.html", "<p>hi</p>");
     let failed = with_runner(sim, |&mut rt| -> u32 {
-        signals(&mut rt) + time(&mut rt) + peers(&mut rt) + bulk(&mut rt) + gap(&mut rt)
+        signals(&mut rt) + time(&mut rt) + peers(&mut rt) + bulk(&mut rt) + gap(&mut rt) + faults(&mut rt)
     });
     if failed == 0u32 { 0 } else { 1 }
 }

@@ -1,7 +1,7 @@
 //! What the simulator keeps: a clock, timers, a network of sockets, and a tree of files. Plain data
 //! in vectors, reached through one heap cell (see `lib.kur`). Handles are serial numbers, an index
 //! plus one, and are never reused, so a stale handle finds a dead record and fails.
-use runtime::Completion;
+use runtime::{Completion, Op};
 use std::option::Option;
 use std::collections::vec::OwnedVec!;
 use std::heap::HeapAllocator;
@@ -12,6 +12,9 @@ extern "C" fn memcpy(to: *u8, from: *u8, count: usize) -> *u8;
 extern "C" fn memmove(to: *u8, from: *u8, count: usize) -> *u8;
 
 exposed struct Due { due: u64, id: usize }
+
+/// An op the simulated latency is holding back: it is submitted for real when its timer fires.
+exposed struct Held { id: usize, op: Op }
 
 /// A socket. `kind` is 0 for a closed one, 1 for a listener, 2 for a stream. A stream's `inbox`
 /// holds the bytes its peer wrote that no read has taken; `eof` says the peer will write no more.
@@ -44,6 +47,11 @@ exposed struct State! {
     signal_op: usize,
     signal_pending: i32,
     next_port: u16,
+    held: OwnedVec![Held],
+    latency: u64,
+    fault_kind: u32,
+    fault_status: i32,
+    fault_count: u32,
 }
 
 fn state_new() -> State! {
@@ -52,6 +60,7 @@ fn state_new() -> State! {
         socks: OwnedVec![Sock]::new(), backlog: OwnedVec![Backlog]::new(),
         files: OwnedVec![FileRec]::new(), fds: OwnedVec![Fd]::new(),
         signal_op: 0usize, signal_pending: 0i32, next_port: 40000u16,
+        held: OwnedVec![Held]::new(), latency: 0u64, fault_kind: 0u32, fault_status: 0i32, fault_count: 0u32,
     }
 }
 

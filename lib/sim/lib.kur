@@ -6,7 +6,7 @@
 //! Tests set the world up before the run (`Sim!::add_file`) and poke it during one with plans
 //! (`raise`, `open_sockets`, `file_is`), so nothing outlives the runner that owns the state.
 use package::{files, net};
-use package::state::{alloc_bytes, append, byte_at, free_bytes, state_new, Due, State!};
+use package::state::{alloc_bytes, append, byte_at, free_bytes, state_new, Due, Held, State!};
 use runtime::{Waiter, Call!, Outcome, Completion, Op, Plan, Runner!, Turn, timer_kind};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
@@ -33,6 +33,8 @@ fn kind_shutdown() -> u32 { 14u32 }
 fn kind_raise() -> u32 { 100u32 }
 fn kind_sockets() -> u32 { 101u32 }
 fn kind_file_is() -> u32 { 102u32 }
+fn kind_fail_next() -> u32 { 103u32 }
+fn kind_latency() -> u32 { 104u32 }
 
 /// The simulator, as a backend. It owns its state outright: a test sets it up with the methods
 /// below before `with_runner` takes it, and reaches into it during the run with the plans at the
@@ -116,7 +118,27 @@ fn op_signals(&mut s: State!, id: usize) -> i32 {
     0i32
 }
 
+/// Ops go through the world's faults and latency before they reach the network or the disk. Timers
+/// and the simulator's own control kinds never do.
 fn submit(&mut s: State!, id: usize, op: Op) -> i32 {
+    let kind = op.kind;
+    let outside = kind != timer_kind() && kind < 100u32 && kind != kind_signals();
+    if outside && s.fault_count > 0u32 && s.fault_kind == kind {
+        s.fault_count = s.fault_count - 1u32;
+        let status = s.fault_status;
+        state::record(&mut s, id, status);
+        return 0i32;
+    }
+    if outside && s.latency > 0u64 {
+        &mut s.held.push(Held.{ id, op });
+        let due = s.clock + s.latency;
+        &mut s.timers.push(Due.{ due, id });
+        return 0i32;
+    }
+    dispatch(&mut s, id, op)
+}
+
+fn dispatch(&mut s: State!, id: usize, op: Op) -> i32 {
     let handle = op.handle as usize;
     let kind = op.kind;
     if kind == timer_kind() {
@@ -137,6 +159,14 @@ fn submit(&mut s: State!, id: usize, op: Op) -> i32 {
     else if kind == kind_file_close() { files::op_close(&mut s, id, handle) }
     else if kind == kind_raise() { deliver(&mut s, op.a as i32); state::record(&mut s, id, 0i32); 0i32 }
     else if kind == kind_sockets() { let n = count_sockets(&mut s); state::record(&mut s, id, n as i32); 0i32 }
+    else if kind == kind_fail_next() {
+        s.fault_kind = (op.a & 4294967295u64) as u32;
+        s.fault_count = (op.a >> 32u64) as u32;
+        s.fault_status = op.handle as u32 as i32;
+        state::record(&mut s, id, 0i32);
+        0i32
+    }
+    else if kind == kind_latency() { s.latency = op.a; state::record(&mut s, id, 0i32); 0i32 }
     else if kind == kind_file_is() {
         let same = file_is_raw(&mut s, op.buffer, op.len, unsafe (op.a as usize as *u8), handle);
         state::record(&mut s, id, if same { 1i32 } else { 0i32 });
@@ -149,6 +179,10 @@ fn cancel(&mut s: State!, id: usize) {
     let mut i = 0usize;
     while i < (&mut s.timers.len()) {
         if (&mut s.timers.at(i)).id == id { &mut s.timers.remove(i); } else { i = i + 1usize; }
+    }
+    let mut h = 0usize;
+    while h < (&mut s.held.len()) {
+        if (&mut s.held.at(h)).id == id { &mut s.held.remove(h); } else { h = h + 1usize; }
     }
     if s.signal_op == id { s.signal_op = 0usize; }
     net::forget(&mut s, id);
@@ -177,7 +211,20 @@ fn turn(&mut s: State!, mode: Turn) -> bool {
         let timer = &mut s.timers.at(i);
         if timer.due <= due {
             &mut s.timers.remove(i);
-            state::record(&mut s, timer.id, 0i32);
+            // A held op's timer submits it for real; any other timer just completes.
+            let mut found = false;
+            let mut h = 0usize;
+            while !found && h < (&mut s.held.len()) {
+                let held = &mut s.held.at(h);
+                if held.id == timer.id {
+                    found = true;
+                    let op = held.op;
+                    &mut s.held.remove(h);
+                    let code = dispatch(&mut s, timer.id, op);
+                    if code != 0i32 { state::record(&mut s, timer.id, code); }
+                } else { h = h + 1usize; }
+            }
+            if !found { state::record(&mut s, timer.id, 0i32); }
         } else {
             i = i + 1usize;
         }
@@ -211,8 +258,8 @@ fn close_state(s: State!) {
         free_bytes(file.data);
         j = j + 1usize;
     }
-    let { clock, done, timers, socks, backlog, files, fds, signal_op, signal_pending, next_port } = s;
-    done.dispose(); timers.dispose(); socks.dispose(); backlog.dispose(); files.dispose(); fds.dispose();
+    let { clock, done, timers, socks, backlog, files, fds, signal_op, signal_pending, next_port, held, latency, fault_kind, fault_status, fault_count } = s;
+    held.dispose(); done.dispose(); timers.dispose(); socks.dispose(); backlog.dispose(); files.dispose(); fds.dispose();
 }
 
 // ------------------------------------------------- reaching in, during a run --
@@ -253,3 +300,13 @@ fn file_is(path: Str['static], bytes: Str['static]) -> Control! {
     // `target`: the bytes are static and only read, while the op is submitted.
     Control!.{ call: unsafe Call!::new(kind_file_is(), (unsafe (data as usize)) as u64, dlen).target(name, plen) }
 }
+
+/// Makes the next `count` ops of `kind` (an op kind number, as `tcp` and `fsio` use) fail at once with
+/// `errno` (a negative code such as -104 for a reset). Replaces an earlier setting. The plan's result is 0.
+fn fail_next(kind: u32, errno: i32, count: u32) -> Control! {
+    Control!.{ call: Call!::new(kind_fail_next(), (kind as u64) | ((count as u64) << 32u64), (errno as u32) as usize) }
+}
+
+/// Delays every network and file op by `ms` of virtual time from now on (0 turns it off): an op
+/// takes effect, and so completes, `ms` after it is submitted. The plan's result is 0.
+fn latency(ms: u64) -> Control! { Control!.{ call: Call!::new(kind_latency(), ms, 0usize) } }
