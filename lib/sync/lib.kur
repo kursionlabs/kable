@@ -11,7 +11,7 @@
 //! the same park-and-wake every plan uses, so a lock waits in a fiber and in a plan alike.
 //! Tasks are served in the order they asked. The wait is not cancellable: a cancelled task still
 //! gets its turn (and its next wait is cancelled), so a token handed to it is never lost.
-use runtime::{flight_id, run, CellRef, Flight!, OpId, Plan, Runner!};
+use runtime::{run, CellRef, Flight!, OpId, Plan, Runner!};
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -161,16 +161,16 @@ instance Plan[Acquire!['k] -> Exclusive!['k]] {
             Some(free) => { task = Acquire!.{ gate, op: Flight!::empty(), token: Option::Some.(free) }; },
             None => {
                 let op = &mut rt.new_flight();
-                enqueue(&mut rt, gate, flight_id(&op));
+                enqueue(&mut rt, gate, (&op.id()));
                 task = Acquire!.{ gate, op, token: Option::None };
             },
         }
     }
     fn watch(&mut task: Acquire!['k], &mut rt: Runner!, who: usize) {
-        match &task.token { Some => (), None => { &mut rt.watch(flight_id(&task.op), who); } }
+        match &task.token { Some => (), None => { &mut rt.watch((&task.op.id()), who); } }
     }
     fn ready(&mut task: Acquire!['k], &mut rt: Runner!) -> bool {
-        match &task.token { Some => true, None => &mut rt.op_done(flight_id(&task.op)) }
+        match &task.token { Some => true, None => &mut rt.op_done((&task.op.id())) }
     }
     // A waiter in line cannot leave it: its turn comes, and the token is handed on at `unlock`.
     fn cancel(&mut task: Acquire!['k], &mut rt: Runner!) {}

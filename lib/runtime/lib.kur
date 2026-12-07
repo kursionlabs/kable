@@ -199,11 +199,14 @@ struct Flight! { raw: usize }
 impl Flight! {
     /// No op at all: what a plan holds before it is staged. Releasing it does nothing.
     fn empty() -> Flight! { Flight!.{ raw: 0usize } }
+
+    /// The op's observe-only name.
+    fn id(&self) -> OpId { OpId.{ raw: self.raw } }
+
+    /// Whether this is `empty()`, no op at all.
+    fn is_empty(&self) -> bool { self.raw == 0usize }
 }
 
-fn flight_id(&f: Flight!) -> OpId { OpId.{ raw: f.raw } }
-
-fn flight_is_empty(&f: Flight!) -> bool { f.raw == 0usize }
 
 unsafe fn no_drop(raw: *u8) -> () {}
 unsafe fn no_park(raw: *u8, &mut rt: Runner!) -> () { trap() }
@@ -223,164 +226,155 @@ fn index_of(id: usize) -> usize { id & 4294967295usize }
 fn gen_of(id: usize) -> u32 { (id >> 32usize) as u32 }
 
 forall 'k.
-fn core_new_op(&mut c: Core!['k]) -> usize {
-    match c.free.pop(&mut c.dom) {
-        Some(index) => {
-            let s = c.ops.at(&c.dom, index);
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, value: 0usize, waiter: 0usize });
-            make_id(index, s.gen)
-        },
-        None => {
-            let index = c.ops.len(&c.dom);
-            c.ops.push(&mut c.dom, OpSlot.{ gen: 1u32, live: true, done: false, status: 0i32, value: 0usize, waiter: 0usize });
-            make_id(index, 1u32)
-        },
-    }
-}
-
-/// The op's index if `id` still names a live op of that generation.
-forall 'k.
-fn core_valid(&mut c: Core!['k], id: usize) -> Option[usize] {
-    let index = index_of(id);
-    if index >= c.ops.len(&c.dom) { return Option::None; }
-    let s = c.ops.at(&c.dom, index);
-    if s.live && s.gen == gen_of(id) { Option::Some.(index) } else { Option::None }
-}
-
-forall 'k.
-fn core_wake(&mut c: Core!['k], task: usize) { c.ready.push(&mut c.dom, task); }
-
-/// Frees a chain of waiter links, waking each task on it (a spurious wake-up is harmless).
-forall 'k.
-fn core_take_waiters(&mut c: Core!['k], head: usize, wake: bool) {
-    let mut at = head;
-    while at != 0usize {
-        let l = c.links.at(&c.dom, at - 1usize);
-        if wake { core_wake(&mut c, l.task); }
-        c.link_free.push(&mut c.dom, at - 1usize);
-        at = l.next;
-    }
-}
-
-/// Records a result for `id`; a stale or finished op is left alone. Wakes its waiter.
-forall 'k.
-fn core_apply(&mut c: Core!['k], id: usize, status: i32, value: usize) -> bool {
-    match core_valid(&mut c, id) {
-        None => false,
-        Some(index) => {
-            let s = c.ops.at(&c.dom, index);
-            if s.done { return false; }
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status, value, waiter: 0usize });
-            core_take_waiters(&mut c, s.waiter, true);
-            true
-        },
-    }
-}
-
-/// Starts an op on the backend. A failure at submit completes the op at once.
-forall 'k.
-fn core_submit(&mut c: Core!['k], op: Op) -> usize {
-    let id = core_new_op(&mut c);
-    let submit = c.vt.submit;
-    let status = unsafe submit(c.backend, id, op);
-    if status < 0i32 { core_apply(&mut c, id, status, 0usize); }
-    id
-}
-
-/// Pulls every recorded completion from the backend into the op table. True if one of them
-/// finished an op (a waiter on the runner's own stack may be waiting for it) or a task is ready.
-forall 'k.
-fn core_pump(&mut c: Core!['k]) -> bool {
-    let poll = c.vt.poll;
-    let mut applied = false;
-    let mut more = true;
-    while more {
-        match unsafe poll(c.backend) {
-            Some(done) => { if core_apply(&mut c, done.id, done.status, done.value) { applied = true; } },
-            None => { more = false; },
+impl Core!['k] {
+    fn new_op(&mut self) -> usize {
+        match self.free.pop(&mut self.dom) {
+            Some(index) => {
+                let s = self.ops.at(&self.dom, index);
+                self.ops.set(&mut self.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, value: 0usize, waiter: 0usize });
+                make_id(index, s.gen)
+            },
+            None => {
+                let index = self.ops.len(&self.dom);
+                self.ops.push(&mut self.dom, OpSlot.{ gen: 1u32, live: true, done: false, status: 0i32, value: 0usize, waiter: 0usize });
+                make_id(index, 1u32)
+            },
         }
     }
-    applied || c.ready_head < c.ready.len(&c.dom)
-}
 
-forall 'k.
-fn core_turn(&mut c: Core!['k], block: bool) -> bool {
-    let turn = c.vt.turn;
-    unsafe turn(c.backend, if block { Turn::Block } else { Turn::Poll })
-}
-
-forall 'k.
-fn core_pop_ready(&mut c: Core!['k]) -> Option[usize] {
-    let n = c.ready.len(&c.dom);
-    if c.ready_head >= n { return Option::None; }
-    let task = c.ready.at(&c.dom, c.ready_head);
-    c.ready_head = c.ready_head + 1usize;
-    if c.ready_head == n {
-        c.ready.clear(&mut c.dom);
-        c.ready_head = 0usize;
+    /// The op's index if `id` still names a live op of that generation.
+    fn valid(&mut self, id: usize) -> Option[usize] {
+        let index = index_of(id);
+        if index >= self.ops.len(&self.dom) { return Option::None; }
+        let s = self.ops.at(&self.dom, index);
+        if s.live && s.gen == gen_of(id) { Option::Some.(index) } else { Option::None }
     }
-    Option::Some.(task)
-}
 
-/// Frees the op's slot for reuse under a new generation.
-forall 'k.
-fn core_release(&mut c: Core!['k], id: usize) {
-    match core_valid(&mut c, id) {
-        None => (),
-        Some(index) => {
-            let s = c.ops.at(&c.dom, index);
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen + 1u32, live: false, done: false, status: 0i32, value: 0usize, waiter: 0usize });
-            core_take_waiters(&mut c, s.waiter, true);
-            c.free.push(&mut c.dom, index);
-        },
+    fn wake(&mut self, task: usize) { self.ready.push(&mut self.dom, task); }
+
+    /// Frees a chain of waiter links, waking each task on it (a spurious wake-up is harmless).
+    fn take_waiters(&mut self, head: usize, wake: bool) {
+        let mut at = head;
+        while at != 0usize {
+            let l = self.links.at(&self.dom, at - 1usize);
+            if wake { &mut self.wake(l.task); }
+            self.link_free.push(&mut self.dom, at - 1usize);
+            at = l.next;
+        }
     }
-}
 
-/// Cancels an op: done at once with status -1, and the backend told. Nobody is woken: the
-/// canceller is the one running.
-forall 'k.
-fn core_cancel(&mut c: Core!['k], id: usize) {
-    match core_valid(&mut c, id) {
-        None => (),
-        Some(index) => {
-            let s = c.ops.at(&c.dom, index);
-            if s.done { return; }
-            c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status: -1i32, value: 0usize, waiter: 0usize });
-            core_take_waiters(&mut c, s.waiter, true);
-            let cancel = c.vt.cancel;
-            unsafe cancel(c.backend, id);
-        },
+    /// Records a result for `id`; a stale or finished op is left alone. Wakes its waiter.
+    fn apply(&mut self, id: usize, status: i32, value: usize) -> bool {
+        match &mut self.valid(id) {
+            None => false,
+            Some(index) => {
+                let s = self.ops.at(&self.dom, index);
+                if s.done { return false; }
+                self.ops.set(&mut self.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status, value, waiter: 0usize });
+                &mut self.take_waiters(s.waiter, true);
+                true
+            },
+        }
     }
-}
 
-/// Registers `task` to be woken when `id` completes (at once if it already has).
-forall 'k.
-fn core_watch(&mut c: Core!['k], id: usize, task: usize) {
-    match core_valid(&mut c, id) {
-        None => (),
-        Some(index) => {
-            let s = c.ops.at(&c.dom, index);
-            if s.done {
-                core_wake(&mut c, task);
-            } else {
-                // Every task that watches is woken, once: a task already on the chain is not added again.
-                let mut at = s.waiter;
-                let mut present = false;
-                while at != 0usize {
-                    let l = c.links.at(&c.dom, at - 1usize);
-                    if l.task == task { present = true; }
-                    at = l.next;
-                }
-                if !present {
-                    let link = Link.{ task, next: s.waiter };
-                    let slot = match c.link_free.pop(&mut c.dom) {
-                        Some(i) => { c.links.set(&mut c.dom, i, link); i },
-                        None => { let i = c.links.len(&c.dom); c.links.push(&mut c.dom, link); i },
-                    };
-                    c.ops.set(&mut c.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, value: 0usize, waiter: slot + 1usize });
-                }
+    /// Starts an op on the backend. A failure at submit completes the op at once.
+    fn submit(&mut self, op: Op) -> usize {
+        let id = &mut self.new_op();
+        let submit = self.vt.submit;
+        let status = unsafe submit(self.backend, id, op);
+        if status < 0i32 { &mut self.apply(id, status, 0usize); }
+        id
+    }
+
+    /// Pulls every recorded completion from the backend into the op table. True if one of them
+    /// finished an op (a waiter on the runner's own stack may be waiting for it) or a task is ready.
+    fn pump(&mut self) -> bool {
+        let poll = self.vt.poll;
+        let mut applied = false;
+        let mut more = true;
+        while more {
+            match unsafe poll(self.backend) {
+                Some(done) => { if &mut self.apply(done.id, done.status, done.value) { applied = true; } },
+                None => { more = false; },
             }
-        },
+        }
+        applied || self.ready_head < self.ready.len(&self.dom)
+    }
+
+    fn turn(&mut self, block: bool) -> bool {
+        let turn = self.vt.turn;
+        unsafe turn(self.backend, if block { Turn::Block } else { Turn::Poll })
+    }
+
+    fn pop_ready(&mut self) -> Option[usize] {
+        let n = self.ready.len(&self.dom);
+        if self.ready_head >= n { return Option::None; }
+        let task = self.ready.at(&self.dom, self.ready_head);
+        self.ready_head = self.ready_head + 1usize;
+        if self.ready_head == n {
+            self.ready.clear(&mut self.dom);
+            self.ready_head = 0usize;
+        }
+        Option::Some.(task)
+    }
+
+    /// Frees the op's slot for reuse under a new generation.
+    fn release(&mut self, id: usize) {
+        match &mut self.valid(id) {
+            None => (),
+            Some(index) => {
+                let s = self.ops.at(&self.dom, index);
+                self.ops.set(&mut self.dom, index, OpSlot.{ gen: s.gen + 1u32, live: false, done: false, status: 0i32, value: 0usize, waiter: 0usize });
+                &mut self.take_waiters(s.waiter, true);
+                self.free.push(&mut self.dom, index);
+            },
+        }
+    }
+
+    /// Cancels an op: done at once with status -1, and the backend told. Nobody is woken: the
+    /// canceller is the one running.
+    fn cancel(&mut self, id: usize) {
+        match &mut self.valid(id) {
+            None => (),
+            Some(index) => {
+                let s = self.ops.at(&self.dom, index);
+                if s.done { return; }
+                self.ops.set(&mut self.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status: -1i32, value: 0usize, waiter: 0usize });
+                &mut self.take_waiters(s.waiter, true);
+                let cancel = self.vt.cancel;
+                unsafe cancel(self.backend, id);
+            },
+        }
+    }
+
+    /// Registers `task` to be woken when `id` completes (at once if it already has).
+    fn watch(&mut self, id: usize, task: usize) {
+        match &mut self.valid(id) {
+            None => (),
+            Some(index) => {
+                let s = self.ops.at(&self.dom, index);
+                if s.done {
+                    &mut self.wake(task);
+                } else {
+                    // Every task that watches is woken, once: a task already on the chain is not added again.
+                    let mut at = s.waiter;
+                    let mut present = false;
+                    while at != 0usize {
+                        let l = self.links.at(&self.dom, at - 1usize);
+                        if l.task == task { present = true; }
+                        at = l.next;
+                    }
+                    if !present {
+                        let link = Link.{ task, next: s.waiter };
+                        let slot = match self.link_free.pop(&mut self.dom) {
+                            Some(i) => { self.links.set(&mut self.dom, i, link); i },
+                            None => { let i = self.links.len(&self.dom); self.links.push(&mut self.dom, link); i },
+                        };
+                        self.ops.set(&mut self.dom, index, OpSlot.{ gen: s.gen, live: true, done: false, status: 0i32, value: 0usize, waiter: slot + 1usize });
+                    }
+                }
+            },
+        }
     }
 }
 
@@ -398,7 +392,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let id = core_submit(&mut c, op);
+        let id = &mut c.submit(op);
         self = Runner!.{ core: pack 'k. c };
         Flight!.{ raw: id }
     }
@@ -408,7 +402,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let id = core_new_op(&mut c);
+        let id = &mut c.new_op();
         self = Runner!.{ core: pack 'k. c };
         Flight!.{ raw: id }
     }
@@ -419,7 +413,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        core_release(&mut c, raw);
+        &mut c.release(raw);
         self = Runner!.{ core: pack 'k. c };
     }
 
@@ -427,7 +421,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let done = match core_valid(&mut c, id.raw) {
+        let done = match &mut c.valid(id.raw) {
             Some(index) => c.ops.at(&c.dom, index).done,
             None => true,
         };
@@ -440,7 +434,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let value = match core_valid(&mut c, id.raw) {
+        let value = match &mut c.valid(id.raw) {
             Some(index) => c.ops.at(&c.dom, index).value,
             None => 0usize,
         };
@@ -452,7 +446,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let status = match core_valid(&mut c, id.raw) {
+        let status = match &mut c.valid(id.raw) {
             Some(index) => c.ops.at(&c.dom, index).status,
             None => -1i32,
         };
@@ -464,7 +458,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        core_cancel(&mut c, op.raw);
+        &mut c.cancel(op.raw);
         self = Runner!.{ core: pack 'k. c };
     }
 
@@ -473,7 +467,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        core_apply(&mut c, id.raw, 0i32, 0usize);
+        &mut c.apply(id.raw, 0i32, 0usize);
         self = Runner!.{ core: pack 'k. c };
     }
 
@@ -483,7 +477,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        core_watch(&mut c, id.raw, task);
+        &mut c.watch(id.raw, task);
         self = Runner!.{ core: pack 'k. c };
     }
 
@@ -532,7 +526,7 @@ impl Runner! {
         let mut c = c;
         c.tasks.set(&mut c.dom, index, task);
         c.live = c.live + 1u64;
-        core_wake(&mut c, index);
+        &mut c.wake(index);
         self = Runner!.{ core: pack 'k. c };
     }
 
@@ -631,7 +625,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let any = core_pump(&mut c);
+        let any = &mut c.pump();
         self = Runner!.{ core: pack 'k. c };
         any
     }
@@ -641,7 +635,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let armed = core_turn(&mut c, block);
+        let armed = &mut c.turn(block);
         self = Runner!.{ core: pack 'k. c };
         armed
     }
@@ -650,7 +644,7 @@ impl Runner! {
         let mut { core } = self;
         let exists 'k. c = core;
         let mut c = c;
-        let task = core_pop_ready(&mut c);
+        let task = &mut c.pop_ready();
         self = Runner!.{ core: pack 'k. c };
         task
     }
@@ -696,7 +690,7 @@ impl Runner! {
             Some(t) => {
                 if !t.done {
                     c.tasks.set(&mut c.dom, index, TaskRec.{ boxed: t.boxed, ctl: Ctl.{ cancelled: true, shield: t.ctl.shield, deadline: t.ctl.deadline, depth: t.ctl.depth }, detached: t.detached, out: t.out, step: t.step, park: t.park, drop: t.drop, done: t.done, job: t.job });
-                    core_wake(&mut c, index);
+                    &mut c.wake(index);
                 }
             },
             None => (),
@@ -827,8 +821,8 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
     while !&mut plan.ready(&mut rt) {
         let ctl = &mut rt.ctl();
         let now = &mut rt.now();
-        let armed = !flight_is_empty(&timer);
-        let fired = armed && (&mut rt.op_done(flight_id(&timer)));
+        let armed = !(&timer.is_empty());
+        let fired = armed && (&mut rt.op_done((&timer.id())));
         let late = match ctl.deadline { Some(d) => now >= d, None => false };
         let expired = fired || late;
         if !cut && ((ctl.shield == 0u32 && ctl.cancelled) || expired) {
@@ -851,7 +845,7 @@ fn run(&mut rt: Runner!, plan: P) -> Out {
             match &mut rt.current() {
                 Some(task) => {
                     &mut plan.watch(&mut rt, task);
-                    if !cut && !flight_is_empty(&timer) { &mut rt.watch(flight_id(&timer), task); }
+                    if !cut && !(&timer.is_empty()) { &mut rt.watch((&timer.id()), task); }
                     park_task(&mut rt, task);
                 },
                 None => loop_step(&mut rt),
@@ -975,12 +969,12 @@ instance Plan[Sleep! -> i32] {
         let op = &mut rt.submit_timer(ms);
         task = Sleep!.{ ms, op };
     }
-    fn watch(&mut task: Sleep!, &mut rt: Runner!, who: usize) { &mut rt.watch(flight_id(&task.op), who) }
-    fn ready(&mut task: Sleep!, &mut rt: Runner!) -> bool { &mut rt.op_done(flight_id(&task.op)) }
+    fn watch(&mut task: Sleep!, &mut rt: Runner!, who: usize) { &mut rt.watch((&task.op.id()), who) }
+    fn ready(&mut task: Sleep!, &mut rt: Runner!) -> bool { &mut rt.op_done((&task.op.id())) }
     fn cancel(&mut task: Sleep!, &mut rt: Runner!) { &mut rt.cancel(&task.op) }
     fn collect(task: Sleep!, &mut rt: Runner!) -> i32 {
         let { ms, op } = task;
-        let status = &mut rt.op_status(flight_id(&op));
+        let status = &mut rt.op_status((&op.id()));
         &mut rt.release(op);
         status
     }
@@ -990,7 +984,7 @@ instance Plan[Sleep! -> i32] {
 struct JobDone! { id: OpId, task: usize }
 
 forall Out, 's.
-fn job_done(&job: Job![Out, 's]) -> JobDone! { JobDone!.{ id: flight_id(&job.op), task: job.task } }
+fn job_done(&job: Job![Out, 's]) -> JobDone! { JobDone!.{ id: (&job.op.id()), task: job.task } }
 
 instance Plan[JobDone! -> i32] {
     fn stage(&mut task: JobDone!, &mut rt: Runner!) {}
@@ -1083,13 +1077,13 @@ instance Plan[Call! -> (i32, usize)] {
         let flight = unsafe &mut rt.submit(op);
         task = Call!.{ op, flight };
     }
-    fn watch(&mut task: Call!, &mut rt: Runner!, who: usize) { &mut rt.watch(flight_id(&task.flight), who) }
-    fn ready(&mut task: Call!, &mut rt: Runner!) -> bool { &mut rt.op_done(flight_id(&task.flight)) }
+    fn watch(&mut task: Call!, &mut rt: Runner!, who: usize) { &mut rt.watch((&task.flight.id()), who) }
+    fn ready(&mut task: Call!, &mut rt: Runner!) -> bool { &mut rt.op_done((&task.flight.id())) }
     fn cancel(&mut task: Call!, &mut rt: Runner!) { &mut rt.cancel(&task.flight) }
     fn collect(task: Call!, &mut rt: Runner!) -> (i32, usize) {
         let { op, flight } = task;
-        let status = &mut rt.op_status(flight_id(&flight));
-        let value = &mut rt.op_value(flight_id(&flight));
+        let status = &mut rt.op_status((&flight.id()));
+        let value = &mut rt.op_value((&flight.id()));
         &mut rt.release(flight);
         (status, value)
     }
@@ -1269,7 +1263,7 @@ impl Scope!['s] {
         let mut { marker, open } = self;
         self = Scope!.{ marker, open: open + 1u32 };
         let { job, id, index, out } = ticket;
-        let raw_job = flight_id(&job);
+        let raw_job = (&job.id());
         unsafe &mut rt.start_task(index, TaskRec.{ boxed, ctl: ctl_new(), detached: false, out: std::ptr::null(), step, park, drop, done: false, job: raw_job });
         Job!.{ marker, op: job, task: id, out }
     }
@@ -1289,7 +1283,7 @@ impl Scope!['s] {
     forall Out.
     fn collect(&mut self, &mut rt: Runner!, job: Job![Out, 's]) -> Out {
         let { marker, op, task, out } = job;
-        let status = run(&mut rt, JobDone!.{ id: flight_id(&op), task });
+        let status = run(&mut rt, JobDone!.{ id: (&op.id()), task });
         let slot = match &mut rt.task_slot(task) { Some(i) => i, None => trap() };
         let t = match &mut rt.task(slot) { Some(t) => t, None => trap() };
         // A task whose job op is done but which has not finished never has its stack freed.
@@ -1316,21 +1310,25 @@ impl Scope!['s] {
 // =========================================================== with_runner ==
 
 forall 'k.
-fn core_close(c: Core!['k]) {
-    let { dom, ops, free, links, link_free, ready, ready_head, tasks, task_gens, task_free, live, main_ctl, backend, vt, current, ext, ext_drop, serial, cells, cell_free } = c;
-    let n = tasks.len(&dom);
-    let mut i = 0usize;
-    while i < n {
-        let t = tasks.at(&dom, i);
-        if !t.done { trap(); }
-        i = i + 1usize;
+impl Core!['k] {
+    /// Ends the runner: every task must have finished.
+    fn close(self) {
+        let c = self;
+        let { dom, ops, free, links, link_free, ready, ready_head, tasks, task_gens, task_free, live, main_ctl, backend, vt, current, ext, ext_drop, serial, cells, cell_free } = c;
+        let n = tasks.len(&dom);
+        let mut i = 0usize;
+        while i < n {
+            let t = tasks.at(&dom, i);
+            if !t.done { trap(); }
+            i = i + 1usize;
+        }
+        // A cell still registered at the end belongs to a state that was never taken back; the runner
+        // does not own it.
+        let close = vt.close;
+        unsafe close(backend);
+        if !(unsafe (ext as usize) == 0usize) { unsafe ext_drop(ext); }
+        dom.dispose();
     }
-    // A cell still registered at the end belongs to a state that was never taken back; the runner
-    // does not own it.
-    let close = vt.close;
-    unsafe close(backend);
-    if !(unsafe (ext as usize) == 0usize) { unsafe ext_drop(ext); }
-    dom.dispose();
 }
 
 /// Runs `body` on a runner over `backend`. Every task must have finished and been collected.
@@ -1356,6 +1354,6 @@ fn with_runner(backend: B, body: closure[Env](&mut _: Runner!) -> Out) -> Out {
     let out = body(&mut rt);
     let { core } = rt;
     let exists 'j. c = core;
-    core_close(c);
+    c.close();
     out
 }
