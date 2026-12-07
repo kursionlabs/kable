@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::option::Result;
 use std::process::trap;
 use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write};
+use sim::Sim;
 use uvio::Uvio;
 
 fn echo_client(&mut rt: Runner!, port: u16) -> u32 {
@@ -135,16 +136,28 @@ fn half_close(&mut rt: Runner!) -> u32 {
     if n1 == 4i32 && n2 == 0i32 && c == 1u32 { 1u32 } else { 0u32 }
 }
 
+/// Every scenario, on whichever backend the runner sits on.
+fn scenarios(&mut rt: Runner!) -> u32 {
+    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+    let exists 's. scope = open_scope();
+    let mut scope = scope;
+    let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 { echo_client(&mut r, port) });
+    serve_one(&mut rt, listener);
+    let result = &mut scope.collect(&mut rt, client);
+    scope.close();
+    result + cancel_paths(&mut rt) + many(&mut rt) + half_close(&mut rt)
+}
+
+/// A connection to a port nobody listens on is refused, the same on both.
+fn refused(&mut rt: Runner!) -> u32 {
+    match run(&mut rt, connect(1u16)) {
+        Ok(socket) => { run(&mut rt, close(socket)); 0u32 },
+        Err(code) => if code == -111i32 { 1u32 } else { 0u32 },
+    }
+}
+
 fn main() -> i32 {
-    let ok = with_runner(Uvio::new(), |&mut rt| -> u32 {
-        let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
-        let exists 's. scope = open_scope();
-        let mut scope = scope;
-        let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 { echo_client(&mut r, port) });
-        serve_one(&mut rt, listener);
-        let result = &mut scope.collect(&mut rt, client);
-        scope.close();
-        result + cancel_paths(&mut rt) + many(&mut rt) + half_close(&mut rt)
-    });
-    if ok == 4u32 { 0 } else { 1 }
+    let real = with_runner(Uvio::new(), |&mut rt| -> u32 { scenarios(&mut rt) + refused(&mut rt) });
+    let simulated = with_runner(Sim::new(), |&mut rt| -> u32 { scenarios(&mut rt) + refused(&mut rt) });
+    if real == 5u32 && simulated == 5u32 { 0 } else { 1 }
 }

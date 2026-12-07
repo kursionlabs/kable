@@ -1,0 +1,104 @@
+//! What the simulator keeps: a clock, timers, a network of sockets, and a tree of files. Plain data
+//! in vectors, reached through one heap cell (see `lib.kur`). Handles are serial numbers, an index
+//! plus one, and are never reused, so a stale handle finds a dead record and fails.
+use runtime::Completion;
+use std::option::Option;
+use std::collections::vec::OwnedVec!;
+use std::heap::HeapAllocator;
+use std::mem::sizeof;
+use std::ptr::{is_null, null, offset};
+
+extern "C" fn memcpy(to: *u8, from: *u8, count: usize) -> *u8;
+extern "C" fn memmove(to: *u8, from: *u8, count: usize) -> *u8;
+
+exposed struct Due { due: u64, id: usize }
+
+/// A socket. `kind` is 0 for a closed one, 1 for a listener, 2 for a stream. A stream's `inbox`
+/// holds the bytes its peer wrote that no read has taken; `eof` says the peer will write no more.
+/// At most one read and one accept wait at a time, each remembered by its op id.
+exposed struct Sock {
+    kind: u8, port: u16, peer: usize,
+    inbox: *u8, inlen: usize, incap: usize,
+    eof: bool, shut: bool,
+    reader: usize, rbuf: *u8, rlen: usize,
+    acceptor: usize, aout: *u8,
+}
+
+/// A connection the listener has not accepted yet: the listener's serial and the server-side stream's.
+exposed struct Backlog { listener: usize, stream: usize }
+
+/// A file: its path (without the NUL) and its bytes.
+exposed struct FileRec { path: *u8, plen: usize, data: *u8, len: usize, cap: usize }
+
+/// An open file: which one, and whether it is still open. The handle is its index plus one.
+exposed struct Fd { file: usize, open: bool }
+
+exposed struct State! {
+    clock: u64,
+    done: OwnedVec![Completion],
+    timers: OwnedVec![Due],
+    socks: OwnedVec![Sock],
+    backlog: OwnedVec![Backlog],
+    files: OwnedVec![FileRec],
+    fds: OwnedVec![Fd],
+    signal_op: usize,
+    signal_pending: i32,
+    next_port: u16,
+}
+
+fn state_new() -> State! {
+    State!.{
+        clock: 0u64, done: OwnedVec![Completion]::new(), timers: OwnedVec![Due]::new(),
+        socks: OwnedVec![Sock]::new(), backlog: OwnedVec![Backlog]::new(),
+        files: OwnedVec![FileRec]::new(), fds: OwnedVec![Fd]::new(),
+        signal_op: 0usize, signal_pending: 0i32, next_port: 40000u16,
+    }
+}
+
+/// Records a completion for the runtime to poll.
+fn record(&mut s: State!, id: usize, status: i32) { &mut s.done.push(Completion.{ id, status }); }
+
+fn byte_at(p: *u8, i: usize) -> u8 { unsafe *(unsafe offset(p, i)) }
+
+fn alloc_bytes(count: usize) -> *u8 { HeapAllocator::alloc(if count == 0usize { 1usize } else { count }).into_raw() }
+
+fn free_bytes(p: *u8) { if !is_null(p) { (unsafe HeapAllocator::adopt_raw(p)).dispose(); } }
+
+/// Appends `count` bytes at `from` to a growable buffer `(data, len, cap)`.
+fn append(data: *u8, len: usize, cap: usize, from: *u8, count: usize) -> (*u8, usize, usize) {
+    let mut data = data;
+    let mut cap = cap;
+    if len + count > cap {
+        let mut grown = if cap == 0usize { 256usize } else { cap };
+        while grown < len + count { grown = grown * 2usize; }
+        let bigger = alloc_bytes(grown);
+        if len > 0usize { let moved = unsafe memcpy(bigger, data, len); }
+        free_bytes(data);
+        data = bigger;
+        cap = grown;
+    }
+    if count > 0usize { let moved = unsafe memcpy(unsafe offset(data, len), from, count); }
+    (data, len + count, cap)
+}
+
+fn empty_sock(kind: u8) -> Sock {
+    Sock.{
+        kind, port: 0u16, peer: 0usize, inbox: null(), inlen: 0usize, incap: 0usize, eof: false, shut: false,
+        reader: 0usize, rbuf: null(), rlen: 0usize, acceptor: 0usize, aout: null(),
+    }
+}
+
+/// A new socket; returns its serial.
+fn sock_add(&mut s: State!, sock: Sock) -> usize {
+    &mut s.socks.push(sock);
+    &mut s.socks.len()
+}
+
+/// The live socket for a handle, or none. A stale or never-issued handle is not found.
+fn sock_get(&mut s: State!, serial: usize) -> Option[Sock] {
+    if serial == 0usize || serial > (&mut s.socks.len()) { return Option::None; }
+    let sock = &mut s.socks.at(serial - 1usize);
+    if sock.kind == 0u8 { Option::None } else { Option::Some.(sock) }
+}
+
+fn sock_put(&mut s: State!, serial: usize, sock: Sock) { &mut s.socks.set(serial - 1usize, sock); }

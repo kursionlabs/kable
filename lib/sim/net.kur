@@ -1,0 +1,216 @@
+//! The simulated network: listeners by port, streams in pairs. Everything happens when an op is
+//! submitted, so an exchange is as deterministic as the order tasks run in. A write puts its bytes
+//! in the peer's inbox at once; a read waits only while the inbox is empty and the peer may still write.
+use package::state::{alloc_bytes, append, empty_sock, free_bytes, memmove, memcpy, record, sock_add, sock_get, sock_put, Backlog, Sock, State!};
+use std::option::Option;
+use std::ptr::{null, offset};
+
+fn min_size(a: usize, b: usize) -> usize { if a < b { a } else { b } }
+
+/// A stream with a reader waiting gets what it can from its inbox (or end of stream) now.
+fn deliver(&mut s: State!, serial: usize) {
+    let mut sock = match sock_get(&mut s, serial) { Some(sock) => sock, None => return, };
+    if sock.reader == 0usize { return; }
+    if sock.inlen == 0usize && !sock.eof { return; }
+    let count = min_size(sock.rlen, sock.inlen);
+    if count > 0usize {
+        let moved = unsafe memcpy(sock.rbuf, sock.inbox, count);
+        let rest = sock.inlen - count;
+        if rest > 0usize { let moved = unsafe memmove(sock.inbox, unsafe offset(sock.inbox, count), rest); }
+        sock.inlen = rest;
+    }
+    let reader = sock.reader;
+    sock.reader = 0usize;
+    sock_put(&mut s, serial, sock);
+    record(&mut s, reader, count as i32);
+}
+
+/// Picks an unused port for a listener that asked for none.
+fn free_port(&mut s: State!) -> u16 {
+    let mut port = s.next_port;
+    while listener_on(&mut s, port) != 0usize { port = port + 1u16; }
+    s.next_port = port + 1u16;
+    port
+}
+
+/// The serial of the live listener on `port`, or 0.
+fn listener_on(&mut s: State!, port: u16) -> usize {
+    let n = &mut s.socks.len();
+    let mut i = 0usize;
+    let mut found = 0usize;
+    while i < n {
+        let sock = &mut s.socks.at(i);
+        if sock.kind == 1u8 && sock.port == port { found = i + 1usize; }
+        i = i + 1usize;
+    }
+    found
+}
+
+fn op_listen(&mut s: State!, id: usize, port: u64, out: *u8) -> i32 {
+    let wanted = port as u16;
+    if wanted != 0u16 && listener_on(&mut s, wanted) != 0usize { return -98i32; }
+    let chosen = if wanted == 0u16 { free_port(&mut s) } else { wanted };
+    let mut sock = empty_sock(1u8);
+    sock.port = chosen;
+    let serial = sock_add(&mut s, sock);
+    unsafe *(unsafe (out as *usize)) = serial;
+    record(&mut s, id, chosen as i32);
+    0i32
+}
+
+/// Hands a server-side stream to the listener: to the waiting accept, or to its backlog.
+fn offer(&mut s: State!, listener: usize, stream: usize) {
+    let mut l = sock_get(&mut s, listener).unwrap();
+    if l.acceptor != 0usize {
+        let waiting = l.acceptor;
+        let out = l.aout;
+        l.acceptor = 0usize;
+        sock_put(&mut s, listener, l);
+        unsafe *(unsafe (out as *usize)) = stream;
+        record(&mut s, waiting, 0i32);
+    } else {
+        &mut s.backlog.push(Backlog.{ listener, stream });
+    }
+}
+
+fn op_accept(&mut s: State!, id: usize, listener: usize, out: *u8) -> i32 {
+    let mut l = match sock_get(&mut s, listener) { Some(l) => l, None => return -9i32, };
+    if l.kind != 1u8 { return -22i32; }
+    if l.acceptor != 0usize { return -16i32; }
+    let n = &mut s.backlog.len();
+    let mut i = 0usize;
+    while i < n {
+        let entry = &mut s.backlog.at(i);
+        if entry.listener == listener {
+            &mut s.backlog.remove(i);
+            unsafe *(unsafe (out as *usize)) = entry.stream;
+            record(&mut s, id, 0i32);
+            return 0i32;
+        }
+        i = i + 1usize;
+    }
+    l.acceptor = id;
+    l.aout = out;
+    sock_put(&mut s, listener, l);
+    0i32
+}
+
+fn op_connect(&mut s: State!, id: usize, port: u64, out: *u8) -> i32 {
+    let listener = listener_on(&mut s, port as u16);
+    if listener == 0usize { return -111i32; }
+    let mut client = empty_sock(2u8);
+    client.port = port as u16;
+    let client_serial = sock_add(&mut s, client);
+    let mut server = empty_sock(2u8);
+    server.port = port as u16;
+    server.peer = client_serial;
+    let server_serial = sock_add(&mut s, server);
+    let mut c = sock_get(&mut s, client_serial).unwrap();
+    c.peer = server_serial;
+    sock_put(&mut s, client_serial, c);
+    unsafe *(unsafe (out as *usize)) = client_serial;
+    record(&mut s, id, 0i32);
+    offer(&mut s, listener, server_serial);
+    0i32
+}
+
+fn op_read(&mut s: State!, id: usize, serial: usize, buffer: *u8, len: usize) -> i32 {
+    let mut sock = match sock_get(&mut s, serial) { Some(sock) => sock, None => return -9i32, };
+    if sock.kind != 2u8 { return -22i32; }
+    if sock.reader != 0usize { return -16i32; }
+    sock.reader = id;
+    sock.rbuf = buffer;
+    sock.rlen = len;
+    sock_put(&mut s, serial, sock);
+    deliver(&mut s, serial);
+    0i32
+}
+
+/// The bytes are copied into the peer's inbox, so the caller's buffer is free the moment this returns.
+fn op_write(&mut s: State!, id: usize, serial: usize, bytes: *u8, len: usize) -> i32 {
+    let sock = match sock_get(&mut s, serial) { Some(sock) => sock, None => return -9i32, };
+    if sock.kind != 2u8 { return -22i32; }
+    if sock.shut { return -32i32; }
+    let mut peer = match sock_get(&mut s, sock.peer) { Some(peer) => peer, None => return -32i32, };
+    let (data, used, cap) = append(peer.inbox, peer.inlen, peer.incap, bytes, len);
+    peer.inbox = data;
+    peer.inlen = used;
+    peer.incap = cap;
+    sock_put(&mut s, sock.peer, peer);
+    deliver(&mut s, sock.peer);
+    record(&mut s, id, len as i32);
+    0i32
+}
+
+/// Half-close: the peer reads what was written, then end of stream.
+fn op_shutdown(&mut s: State!, id: usize, serial: usize) -> i32 {
+    let mut sock = match sock_get(&mut s, serial) { Some(sock) => sock, None => return -9i32, };
+    if sock.kind != 2u8 { return -22i32; }
+    sock.shut = true;
+    sock_put(&mut s, serial, sock);
+    match sock_get(&mut s, sock.peer) {
+        Some(peer) => {
+            let mut peer = peer;
+            peer.eof = true;
+            sock_put(&mut s, sock.peer, peer);
+            deliver(&mut s, sock.peer);
+        },
+        None => (),
+    }
+    record(&mut s, id, 0i32);
+    0i32
+}
+
+/// Ends a stream: its waiting read is dropped, its peer sees end of stream.
+fn drop_stream(&mut s: State!, serial: usize) {
+    let sock = match sock_get(&mut s, serial) { Some(sock) => sock, None => return, };
+    free_bytes(sock.inbox);
+    let mut dead = empty_sock(0u8);
+    dead.peer = sock.peer;
+    sock_put(&mut s, serial, dead);
+    match sock_get(&mut s, sock.peer) {
+        Some(peer) => {
+            let mut peer = peer;
+            peer.eof = true;
+            sock_put(&mut s, sock.peer, peer);
+            deliver(&mut s, sock.peer);
+        },
+        None => (),
+    }
+}
+
+fn op_close(&mut s: State!, id: usize, serial: usize) -> i32 {
+    let sock = match sock_get(&mut s, serial) { Some(sock) => sock, None => return -9i32, };
+    if sock.kind == 1u8 {
+        // Connections nobody accepted are dropped: their peers see the stream end.
+        let mut i = 0usize;
+        while i < (&mut s.backlog.len()) {
+            let entry = &mut s.backlog.at(i);
+            if entry.listener == serial {
+                &mut s.backlog.remove(i);
+                drop_stream(&mut s, entry.stream);
+            } else {
+                i = i + 1usize;
+            }
+        }
+        sock_put(&mut s, serial, empty_sock(0u8));
+    } else {
+        drop_stream(&mut s, serial);
+    }
+    record(&mut s, id, 0i32);
+    0i32
+}
+
+/// Forgets a waiting read or accept (the op was cancelled).
+fn forget(&mut s: State!, id: usize) {
+    let n = &mut s.socks.len();
+    let mut i = 0usize;
+    while i < n {
+        let mut sock = &mut s.socks.at(i);
+        let mut changed = false;
+        if sock.reader == id { sock.reader = 0usize; changed = true; }
+        if sock.acceptor == id { sock.acceptor = 0usize; changed = true; }
+        if changed { sock_put(&mut s, i + 1usize, sock); }
+        i = i + 1usize;
+    }
+}

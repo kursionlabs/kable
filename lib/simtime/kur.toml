@@ -1,9 +1,0 @@
-[package]
-name="simtime"
-source_root="."
-
-[dependencies.std]
-path="../../../kursal/lib/std"
-
-[dependencies.runtime]
-path="../runtime"

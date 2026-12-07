@@ -1,0 +1,157 @@
+//! The simulated files: a flat set of paths, each with bytes. Opening, sizing, reading and writing
+//! happen when the op is submitted. The open modes and their errors follow the libuv backend: a
+//! missing file is -2, one that exists when creating is -17, a directory is -22, and a `Beneath`
+//! mode refuses an absolute path or a `..` component with -18.
+use package::state::{alloc_bytes, append, byte_at, free_bytes, memcpy, record, Fd, FileRec, State!};
+use std::option::Option;
+use std::ptr::{null, offset};
+
+/// Whether the two paths are the same bytes.
+fn same_path(a: *u8, alen: usize, b: *u8, blen: usize) -> bool {
+    if alen != blen { return false; }
+    let mut i = 0usize;
+    let mut same = true;
+    while same && i < alen {
+        same = byte_at(a, i) == byte_at(b, i);
+        i = i + 1usize;
+    }
+    same
+}
+
+/// Drops a leading `./`, which names the same file.
+fn trim_dot(path: *u8, len: usize) -> (*u8, usize) {
+    if len >= 2usize && byte_at(path, 0usize) == b'.' && byte_at(path, 1usize) == b'/' {
+        (unsafe offset(path, 2usize), len - 2usize)
+    } else {
+        (path, len)
+    }
+}
+
+/// Whether the path leaves the working directory: absolute, or with a `..` component.
+fn escapes(path: *u8, len: usize) -> bool {
+    if len > 0usize && byte_at(path, 0usize) == b'/' { return true; }
+    let mut i = 0usize;
+    let mut found = false;
+    while i < len {
+        let at_start = i == 0usize || byte_at(path, i - 1usize) == b'/';
+        if at_start && i + 1usize < len && byte_at(path, i) == b'.' && byte_at(path, i + 1usize) == b'.'
+            && (i + 2usize == len || byte_at(path, i + 2usize) == b'/') { found = true; }
+        i = i + 1usize;
+    }
+    found
+}
+
+fn find_file(&mut s: State!, path: *u8, len: usize) -> Option[usize] {
+    let n = &mut s.files.len();
+    let mut i = 0usize;
+    let mut found = Option::None;
+    while i < n {
+        let file = &mut s.files.at(i);
+        if file.plen == len && same_path(file.path, file.plen, path, len) { found = Option::Some.(i); }
+        i = i + 1usize;
+    }
+    found
+}
+
+/// Whether some file lives under `path/`: the path names a directory.
+fn is_directory(&mut s: State!, path: *u8, len: usize) -> bool {
+    let n = &mut s.files.len();
+    let mut i = 0usize;
+    let mut found = false;
+    while i < n {
+        let file = &mut s.files.at(i);
+        if file.plen > len && byte_at(file.path, len) == b'/' && same_path(file.path, len, path, len) { found = true; }
+        i = i + 1usize;
+    }
+    found
+}
+
+/// Makes a file, returning its index.
+fn create_file(&mut s: State!, path: *u8, len: usize) -> usize {
+    let copy = alloc_bytes(len);
+    if len > 0usize { let moved = unsafe memcpy(copy, path, len); }
+    &mut s.files.push(FileRec.{ path: copy, plen: len, data: null(), len: 0usize, cap: 0usize });
+    (&mut s.files.len()) - 1usize
+}
+
+/// `path` is `len` bytes ending in a NUL; `mode` is 0 read, 1 read beneath, 2 create, 3 create beneath.
+fn op_open(&mut s: State!, id: usize, mode: u64, path: *u8, len: usize) -> i32 {
+    if len == 0usize || byte_at(path, len - 1usize) != 0u8 { return -22i32; }
+    let mut i = 0usize;
+    while i + 1usize < len { if byte_at(path, i) == 0u8 { return -22i32; } i = i + 1usize; }
+    let (name, nlen) = trim_dot(path, len - 1usize);
+    if (mode == 1u64 || mode == 3u64) && escapes(name, nlen) { return -18i32; }
+    let found = find_file(&mut s, name, nlen);
+    let file = if mode == 0u64 || mode == 1u64 {
+        match found {
+            Some(index) => index,
+            None => return if is_directory(&mut s, name, nlen) { -22i32 } else { -2i32 },
+        }
+    } else {
+        match found {
+            Some(index) => return -17i32,
+            None => create_file(&mut s, name, nlen),
+        }
+    };
+    &mut s.fds.push(Fd.{ file, open: true });
+    record(&mut s, id, (&mut s.fds.len()) as i32);
+    0i32
+}
+
+fn fd_file(&mut s: State!, handle: usize) -> Option[usize] {
+    if handle == 0usize || handle > (&mut s.fds.len()) { return Option::None; }
+    let fd = &mut s.fds.at(handle - 1usize);
+    if fd.open { Option::Some.(fd.file) } else { Option::None }
+}
+
+fn op_size(&mut s: State!, id: usize, handle: usize, out: *u8) -> i32 {
+    let index = match fd_file(&mut s, handle) { Some(index) => index, None => return -9i32, };
+    let file = &mut s.files.at(index);
+    unsafe *(unsafe (out as *u64)) = file.len as u64;
+    record(&mut s, id, 0i32);
+    0i32
+}
+
+fn op_read(&mut s: State!, id: usize, handle: usize, offset_at: u64, buffer: *u8, len: usize) -> i32 {
+    let index = match fd_file(&mut s, handle) { Some(index) => index, None => return -9i32, };
+    let file = &mut s.files.at(index);
+    let at = offset_at as usize;
+    let count = if at >= file.len { 0usize } else if file.len - at < len { file.len - at } else { len };
+    if count > 0usize { let moved = unsafe memcpy(buffer, unsafe offset(file.data, at), count); }
+    record(&mut s, id, count as i32);
+    0i32
+}
+
+/// The bytes are copied, so the caller's buffer is free the moment this returns. A write past the
+/// end leaves zeros in the gap.
+fn op_write(&mut s: State!, id: usize, handle: usize, offset_at: u64, bytes: *u8, len: usize) -> i32 {
+    let index = match fd_file(&mut s, handle) { Some(index) => index, None => return -9i32, };
+    let mut file = &mut s.files.at(index);
+    let at = offset_at as usize;
+    if at > file.len {
+        let zeros = alloc_bytes(at - file.len);
+        let mut z = 0usize;
+        while z < at - file.len { unsafe *(unsafe offset(zeros, z)) = 0u8; z = z + 1usize; }
+        let (data, used, cap) = append(file.data, file.len, file.cap, zeros, at - file.len);
+        free_bytes(zeros);
+        file.data = data; file.len = used; file.cap = cap;
+    }
+    let overlap = if at < file.len { if file.len - at < len { file.len - at } else { len } } else { 0usize };
+    if overlap > 0usize { let moved = unsafe memcpy(unsafe offset(file.data, at), bytes, overlap); }
+    if len > overlap {
+        let (data, used, cap) = append(file.data, file.len, file.cap, unsafe offset(bytes, overlap), len - overlap);
+        file.data = data; file.len = used; file.cap = cap;
+    }
+    &mut s.files.set(index, file);
+    record(&mut s, id, len as i32);
+    0i32
+}
+
+fn op_close(&mut s: State!, id: usize, handle: usize) -> i32 {
+    match fd_file(&mut s, handle) {
+        Some(index) => { &mut s.fds.set(handle - 1usize, Fd.{ file: index, open: false }); },
+        None => return -9i32,
+    }
+    record(&mut s, id, 0i32);
+    0i32
+}

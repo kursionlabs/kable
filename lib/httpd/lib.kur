@@ -23,7 +23,6 @@ use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::ptr::is_null;
 use std::str::Str;
-use std::time::{Duration, Instant};
 
 export Response!;
 export Config;
@@ -68,7 +67,7 @@ struct Request! {
     json: bool,
     length: Option[u64],
     received: u64,
-    started: Instant,
+    started: u64,
     config: Config,
 }
 
@@ -262,7 +261,7 @@ fn step(&mut runner: Runner!, socket: Socket!, parser: *u8, patience_ms: u64) ->
 
 /// Reads and feeds the parser until it needs the handler (the head is done and a
 /// body follows, when `stop_at_head`), has a whole request, rejects it, or the peer is gone.
-fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_at_head: bool, started: Instant, read_ms: u64) -> (Socket!, u16) {
+fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_at_head: bool, started: u64, read_ms: u64) -> (Socket!, u16) {
     let mut socket = socket;
     let mut result = first;
     while result == REQUEST_MORE || (result == REQUEST_HEADERS && !stop_at_head) {
@@ -270,7 +269,9 @@ fn advance(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_
             result = unsafe kable_request_resume(parser);
         } else {
             // One budget covers the head and a buffered body together, so a trickle cannot hold the connection.
-            let patience = Duration::from_millis(read_ms).sub(started.elapsed()).as_millis();
+            // The budget is the runner's clock, so a simulated run spends exactly what it is given.
+            let spent = &mut runner.now() - started;
+            let patience = if spent >= read_ms { 0u64 } else { read_ms - spent };
             let (next, fed) = step(&mut runner, socket, parser, patience);
             socket = next;
             result = fed;
@@ -313,17 +314,17 @@ fn method_name(method: Method) -> Str['static] {
 }
 
 /// Writes one access-log line to standard error and releases the target.
-fn log_request(method: Method, target: Buffer!, status: u16, bytes: u64, started: Instant) {
+fn log_request(method: Method, target: Buffer!, status: u16, bytes: u64, elapsed: u64) {
     let line = Buffer!::new().put(method_name(method)).put(" ").put(target).put(" ")
         .put(status as usize).put(" ").put(bytes).put("B ")
-        .put(started.elapsed().as_millis()).put("ms\n");
+        .put(elapsed).put("ms\n");
     stderr().put(line).dispose();
 }
 
 /// Serves one request whose first bytes have been read, and says whether the
 /// connection stays open for another.
 forall Env where Copy[Env].
-fn serve_one(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, started: Instant, served: u64,
+fn serve_one(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, started: u64, served: u64,
     config: Config, handler: closure[Env](&mut _: Runner!, &mut _: Request!) -> Response!) -> (Socket!, bool) {
     let (socket, result) = advance(&mut runner, socket, parser, first, true, started, config.read_ms);
     if result == REQUEST_CLOSED { return (socket, false); }
@@ -344,7 +345,7 @@ fn serve_one(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, sta
     if status != 0 && status != REQUEST_HEADERS {
         // A refused request ends the connection: its body may still be on the wire.
         let (socket, kept, written) = send(&mut runner, socket, Response!::rejected(status), head, http10, false, config);
-        if config.access_log { log_request(method, Buffer!::new().put("-"), status, written, started); }
+        if config.access_log { log_request(method, Buffer!::new().put("-"), status, written, &mut runner.now() - started); }
         return (socket, kept);
     }
     config.metrics.add(REQUESTS, 1);
@@ -375,7 +376,7 @@ fn serve_one(&mut runner: Runner!, socket: Socket!, parser: *u8, first: u16, sta
     let keep = served + 1 < config.max_requests && (unsafe kable_httpd_keep_alive(parser)) != 0;
     let code = &answer.status();
     let (socket, kept, written) = send(&mut runner, socket, answer, head, http10, keep, config);
-    if config.access_log { log_request(method, logged, code, written, started); } else { logged.dispose(); }
+    if config.access_log { log_request(method, logged, code, written, &mut runner.now() - started); } else { logged.dispose(); }
     (socket, kept)
 }
 
@@ -393,7 +394,7 @@ fn serve_connection(&mut runner: Runner!, socket: Socket!, config: Config,
     let mut first = REQUEST_MORE;
     let mut open = true;
     while open {
-        let mut started = Instant::now();
+        let mut started = &mut runner.now();
         let mut result = first;
         let mut idle_end = false;
         if served > 0 && first == REQUEST_MORE {
@@ -401,7 +402,7 @@ fn serve_connection(&mut runner: Runner!, socket: Socket!, config: Config,
             let (next, fed) = step(&mut runner, socket, parser, config.idle_ms);
             socket = next;
             result = fed;
-            started = Instant::now();
+            started = &mut runner.now();
             // A peer that leaves, or stays silent for the idle time, ends the connection quietly.
             idle_end = fed == REQUEST_CLOSED || fed == 408;
             if fed == 408 { config.metrics.add(IDLE_CLOSED, 1); }

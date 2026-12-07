@@ -126,8 +126,7 @@ kursal's own libraries. `c_sources` and `link_flags` are per package.
 |---|---|---|
 | `runtime` | Op, Completion, `Backend` trait (erased behind a vtable), `Runner!`, domain, op table with generations, ready queue, the `Plan` driver and combinators, `Scope!`/`Job!`, cancellation | none |
 | `fiber` | stackful tasks: `spawn`, the one switch | `context.c` only here |
-| `simtime` | virtual-clock timer backend (becomes part of `sim`) | none |
-| `sim` | deterministic backend | none |
+| `sim` | deterministic backend serving the same op kinds as `uvio`: a virtual clock, an in-process network (listeners by port, paired streams, half-close) and in-memory files, plus a `World` handle for tests (`add_file`, `raise`) | none (libc `memcpy`) |
 | `uvio` | libuv backend for the runtime: timers and TCP ops; the shim only records completions | `uvio.c`, `-luv` |
 | `tcp` | listen (`listen_at` for an address), accept, connect, read, write, shutdown, close as plans over the runtime | none |
 | `uv` | libuv backend | `-luv` only here |
@@ -156,7 +155,7 @@ Runner!, scopes, event counts as atomics, Kursal HTTP parser.
 
 ## 10b. Ported (branch runtime-port)
 
-`runtime`, `fiber` and `simtime` exist in Kable. Tasks are erased records (`step`, `park`,
+`runtime`, `fiber` and `sim` exist in Kable. Tasks are erased records (`step`, `park`,
 `drop`), so the runtime knows no model: a plan task is polled, a fiber task is resumed by the
 `fiber` package, which keeps its hand-off slot and home thread in the runner's `ext`. A
 stackless-only program links no `context.c` (checked by the integration test). Timers are a

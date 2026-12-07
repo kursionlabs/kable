@@ -5,23 +5,5 @@ source_root="."
 [dependencies.std]
 path="../../../kursal/lib/std"
 
-[dependencies.libc]
-path="../../../kursal/lib/libc"
-
-[dependencies.reactor]
-path="../reactor"
-
-[dependencies.async]
-path="../async"
-
-[dependencies.net]
-path="../net"
-
-[dependencies.task]
-path="../task"
-
-[dependencies.fs]
-path="../fs"
-
-[dependencies.slot]
-path="../slot"
+[dependencies.runtime]
+path="../runtime"

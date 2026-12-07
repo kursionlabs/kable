@@ -10,8 +10,8 @@ path="../../../kursal/lib/std"
 [dependencies.runtime]
 path="../../lib/runtime"
 
-[dependencies.simtime]
-path="../../lib/simtime"
+[dependencies.sim]
+path="../../lib/sim"
 
 [dependencies.fiber]
 path="../../lib/fiber"

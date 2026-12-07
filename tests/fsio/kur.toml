@@ -15,3 +15,6 @@ path="../../lib/uvio"
 
 [dependencies.fsio]
 path="../../lib/fsio"
+
+[dependencies.sim]
+path="../../lib/sim"

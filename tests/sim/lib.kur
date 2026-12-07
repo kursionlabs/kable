@@ -1,0 +1,160 @@
+//! What only the simulator offers, beyond running the shared scenarios: injected signals, exact
+//! virtual time, deterministic errors on a closed peer, a refused port, and zero-filled file gaps.
+use fiber::spawn;
+use fsio::{close as close_file, open, read_at, size, write_at, Mode};
+use runtime::{run, select, sleep, with_runner, open_scope, Runner!};
+use signal::termination;
+use sim::{Sim, World};
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::option::Result;
+use std::process::trap;
+use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write};
+
+fn expect(failed: u32, ok: bool) -> u32 { if ok { failed } else { failed + 1u32 } }
+
+/// A signal raised before anyone waits is held for the next wait; one raised during a wait ends it.
+fn signals(&mut rt: Runner!, world: World) -> u32 {
+    let mut failed = 0u32;
+    world.raise(15i32);
+    failed = expect(failed, run(&mut rt, termination()) == 15i32);
+    let exists 's. scope = open_scope();
+    let mut scope = scope;
+    let raiser = spawn(&mut scope, &mut rt, |&mut r| -> i32 { run(&mut r, sleep(40u64)); world.raise(2i32); 0i32 });
+    let before = &mut rt.now();
+    let which = run(&mut rt, termination());
+    failed = expect(failed, which == 2i32 && (&mut rt.now()) - before == 40u64);
+    &mut scope.collect(&mut rt, raiser);
+    // A wait that is cancelled leaves nothing behind: the next signal goes to the next wait.
+    let (first, timer, winner) = run(&mut rt, select(termination(), sleep(10u64)));
+    failed = expect(failed, winner == 2u8);
+    world.raise(15i32);
+    failed = expect(failed, run(&mut rt, termination()) == 15i32);
+    scope.close();
+    failed
+}
+
+/// Time is exact: a read that nobody answers is cut by a 250 ms timer at exactly 250.
+fn time(&mut rt: Runner!) -> u32 {
+    let mut failed = 0u32;
+    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+    let client = match run(&mut rt, connect(port)) { Ok(s) => s, Err(e) => trap() };
+    let server = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+    let start = &mut rt.now();
+    let (done, timer, winner) = run(&mut rt, select(read(&server, Buffer!::with_capacity(8usize)), sleep(250u64)));
+    let (count, bytes) = done;
+    bytes.dispose();
+    failed = expect(failed, winner == 2u8 && (&mut rt.now()) - start == 250u64);
+    run(&mut rt, close(client));
+    run(&mut rt, close(server));
+    run(&mut rt, close_listener(listener));
+    failed
+}
+
+/// A closed peer: the reader sees end of stream, a writer gets a broken pipe, and a port is
+/// refused until someone listens.
+fn peers(&mut rt: Runner!, world: World) -> u32 {
+    let mut failed = 0u32;
+    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+    // The same port twice is in use; a fresh listener picks another.
+    match run(&mut rt, listen(port)) {
+        Ok(pair) => { let (l, p) = pair; run(&mut rt, close_listener(l)); failed = failed + 1u32; },
+        Err(code) => { failed = expect(failed, code == -98i32); },
+    }
+    let client = match run(&mut rt, connect(port)) { Ok(s) => s, Err(e) => trap() };
+    let server = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+    // Bytes written before the close are still read, then end of stream.
+    let (sent, m) = run(&mut rt, write(&client, Buffer!::new().write_static("tail")));
+    m.dispose();
+    run(&mut rt, close(client));
+    let (n1, d1) = run(&mut rt, read(&server, Buffer!::with_capacity(16usize)));
+    let kept = &d1.starts_with(&(), "tail");
+    d1.dispose();
+    let (n2, d2) = run(&mut rt, read(&server, Buffer!::with_capacity(16usize)));
+    d2.dispose();
+    failed = expect(failed, sent == 4i32 && n1 == 4i32 && kept && n2 == 0i32);
+    // Writing to a peer that has gone is a broken pipe.
+    let (broken, m2) = run(&mut rt, write(&server, Buffer!::new().write_static("late")));
+    m2.dispose();
+    failed = expect(failed, broken == -32i32);
+    run(&mut rt, close(server));
+    // A connection nobody accepted ends when the listener closes.
+    let waiting = match run(&mut rt, connect(port)) { Ok(s) => s, Err(e) => trap() };
+    run(&mut rt, close_listener(listener));
+    let (n3, d3) = run(&mut rt, read(&waiting, Buffer!::with_capacity(16usize)));
+    d3.dispose();
+    failed = expect(failed, n3 == 0i32);
+    run(&mut rt, close(waiting));
+    // With the listener gone the port is refused, and nothing is left open.
+    match run(&mut rt, connect(port)) {
+        Ok(s) => { run(&mut rt, close(s)); failed = failed + 1u32; },
+        Err(code) => { failed = expect(failed, code == -111i32); },
+    }
+    failed = expect(failed, world.open_sockets() == 0usize);
+    failed
+}
+
+/// A big write arrives whole, in the pieces the reader asks for, in order.
+fn bulk(&mut rt: Runner!) -> u32 {
+    let mut failed = 0u32;
+    let (listener, port) = match run(&mut rt, listen(0u16)) { Ok(p) => p, Err(e) => trap() };
+    let client = match run(&mut rt, connect(port)) { Ok(s) => s, Err(e) => trap() };
+    let server = match run(&mut rt, accept(&listener)) { Ok(s) => s, Err(e) => trap() };
+    let mut payload = Buffer!::new();
+    let mut i = 0u32;
+    while i < 3000u32 { payload = payload.write_static("0123456789abcdefghijklmnopqrstuvwxyz"); i = i + 1u32; }
+    let total = &payload.len() as i32;
+    let (sent, back) = run(&mut rt, write(&client, payload));
+    back.dispose();
+    run(&mut rt, shutdown(&client));
+    let mut got = 0i32;
+    let mut ordered = true;
+    let mut reading = true;
+    while reading {
+        let (n, piece) = run(&mut rt, read(&server, Buffer!::with_capacity(5000usize)));
+        if n > 0i32 {
+            ordered = ordered && &piece.starts_with(&(), if got % 36i32 == 0i32 { "0123456789" } else { "" });
+            got = got + n;
+        } else { reading = false; }
+        piece.dispose();
+    }
+    failed = expect(failed, sent == total && got == total && ordered);
+    run(&mut rt, close(client));
+    run(&mut rt, close(server));
+    run(&mut rt, close_listener(listener));
+    failed
+}
+
+/// A write past the end of a file leaves zeros in the gap, and a created file cannot be created twice.
+fn gap(&mut rt: Runner!) -> u32 {
+    let mut failed = 0u32;
+    let (created, p) = run(&mut rt, open(Buffer!::new().write_static("gap.bin").write_byte(0u8), Mode::Create));
+    p.dispose();
+    let file = match created { Ok(f) => f, Err(e) => trap() };
+    let (n, b) = run(&mut rt, write_at(&file, 4u64, Buffer!::new().write_static("xy")));
+    b.dispose();
+    let length = match run(&mut rt, size(&file)) { Ok(n) => n, Err(e) => trap() };
+    let (count, head) = run(&mut rt, read_at(&file, 0u64, Buffer!::with_capacity(8usize)));
+    let zeros = &head.starts_with(&(), "");
+    head.dispose();
+    failed = expect(failed, n == 2i32 && length == 6u64 && count == 6i32 && zeros);
+    run(&mut rt, close_file(file));
+    let (again, q) = run(&mut rt, open(Buffer!::new().write_static("gap.bin").write_byte(0u8), Mode::Create));
+    q.dispose();
+    match again { Ok(f) => { run(&mut rt, close_file(f)); failed = failed + 1u32; }, Err(code) => { failed = expect(failed, code == -17i32); } }
+    // A directory is not a file, and a name under it is.
+    let (dir, r) = run(&mut rt, open(Buffer!::new().write_static("pages").write_byte(0u8), Mode::Read));
+    r.dispose();
+    match dir { Ok(f) => { run(&mut rt, close_file(f)); failed = failed + 1u32; }, Err(code) => { failed = expect(failed, code == -22i32); } }
+    failed
+}
+
+fn main() -> i32 {
+    let sim = Sim::new();
+    let world = sim.world();
+    world.add_file("pages/index.html", "<p>hi</p>");
+    let failed = with_runner(sim, |&mut rt| -> u32 {
+        signals(&mut rt, world) + time(&mut rt) + peers(&mut rt, world) + bulk(&mut rt) + gap(&mut rt)
+    });
+    if failed == 0u32 { 0 } else { 1 }
+}

@@ -18,3 +18,6 @@ path="../../lib/uvio"
 
 [dependencies.tcp]
 path="../../lib/tcp"
+
+[dependencies.sim]
+path="../../lib/sim"

@@ -1512,16 +1512,16 @@ path="{(ROOT / '../kursal/lib/std').resolve()}"
 [dependencies.runtime]
 path="{ROOT / 'lib/runtime'}"
 
-[dependencies.simtime]
-path="{ROOT / 'lib/simtime'}"
+[dependencies.sim]
+path="{ROOT / 'lib/sim'}"
 """)
         (package / "lib.kur").write_text(f"""
 use std::option::Option;
 use runtime::{{with_runner, open_scope, sleep, Flight!}};
-use simtime::Virtual!;
+use sim::Sim;
 
 fn main() -> i32 {{
-    with_runner(Virtual!::new(), |&mut rt| -> i32 {{
+    with_runner(Sim::new(), |&mut rt| -> i32 {{
         let exists 's. scope = open_scope();
         let mut scope = scope;
         {body}
@@ -1605,6 +1605,8 @@ def check_timer_engines(directory):
     assert "kable_ctx" not in symbols, "a stackless-only program linked the fiber shim"
     check(build("tests/runtime-control", directory / "runtime-control"))
     check(build("tests/sync", directory / "sync"))
+    check(build("tests/sim", directory / "sim"))
+    check(build("tests/httpd-sim", directory / "httpd-sim"))
     check(build("tests/uvio", directory / "uvio"))
     check(build("tests/tcp", directory / "tcp"))
     (ROOT / "fsio-write.tmp").unlink(missing_ok=True)
@@ -1621,24 +1623,8 @@ def check_timer_engines(directory):
         check(build_virtual(package, directory))
     print("Kable timer examples passed on both drivers")
 
-    # Pending the new `sim` backend: the old conformance scenarios ran httpd on the old stack's
-    # simulator. Re-add them against `runtime` + `sim` when that backend exists.
-    # result = subprocess.run(
-    #     [str(build("tests/runtime-conformance", directory / "runtime-conformance"))],
-    #     capture_output=True, timeout=30, cwd=directory,
-    # )
-    # assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-    # assert b"files uv=true sim=true" in result.stdout, result.stdout
-    # assert b"confined=true" in result.stdout, result.stdout
-    # assert b"left=7" in result.stdout, result.stdout
-    # assert b"accept cancel uv=true sim=true" in result.stdout, result.stdout
-    # assert b"sim failed=0 elapsed=30000" in result.stdout, result.stdout
-    # assert b"sim http ok=true waited=2500" in result.stdout, result.stdout
-    # assert b"sim static ok=true" in result.stdout, result.stdout
-    # assert b"connect uv=true sim=true" in result.stdout, result.stdout
-    # assert b"uv threaded ok=true" in result.stdout and b"sim hosted ok=true" in result.stdout, result.stdout
-    # assert b"sim threaded=true edges=true" in result.stdout, result.stdout
-    # print("Kable runtime conformance checks passed on libuv and the simulator")
+    # The old conformance scenarios live on as tests/tcp and tests/fsio (each on libuv and on `sim`),
+    # tests/sim (what only the simulator offers) and tests/httpd-sim (the HTTP server in virtual time).
 
 
 if __name__ == "__main__":
