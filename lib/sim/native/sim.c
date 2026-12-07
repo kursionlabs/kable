@@ -33,6 +33,7 @@ struct Sim {
     struct SignalWait *signals;
     int terminated;
     struct SimFile *files;
+    struct Endpoint *endpoints; /* every live endpoint, so close can release what the program left */
 };
 
 /* Completions of simulated I/O are posted here and delivered by the next turn. */
@@ -154,6 +155,7 @@ void kable_sim_timer_cancel(uint8_t *raw_timer) {
 
 /* Lets closing callbacks finish. A timer still pending is a leak. */
 static void free_files(Sim *sim);
+static void free_endpoints(Sim *sim);
 
 void kable_sim_close(uint8_t *raw) {
     Sim *sim = (Sim *)raw;
@@ -161,6 +163,7 @@ void kable_sim_close(uint8_t *raw) {
     drain_closing(sim);
     if (sim->timers) abort();
     free_files(sim);
+    free_endpoints(sim);
     free(sim);
 }
 
@@ -198,6 +201,7 @@ typedef struct Endpoint {
     /* listener only */
     int listener;
     uint16_t port;
+    struct Endpoint *all_next, *all_prev;
     struct Endpoint *queue_head, *queue_tail, *queue_next;
     AcceptRequest *waiting;
     struct Endpoint *next_listener;
@@ -228,8 +232,23 @@ typedef struct {
     int32_t status;
 } WriteRequest;
 
+static void unlink_endpoint(Endpoint *e) {
+    if (e->all_prev) e->all_prev->all_next = e->all_next; else e->sim->endpoints = e->all_next;
+    if (e->all_next) e->all_next->all_prev = e->all_prev;
+}
+
+static void free_endpoints(Sim *sim) {
+    while (sim->endpoints) {
+        Endpoint *e = sim->endpoints;
+        unlink_endpoint(e);
+        free(e->in.data);
+        free(e);
+    }
+}
+
 static void maybe_free(Endpoint *e) {
     if (e->released && e->jobs == 0) {
+        unlink_endpoint(e);
         if (e->peer) e->peer->peer = NULL;
         free(e->in.data);
         free(e);
@@ -240,6 +259,9 @@ static Endpoint *new_endpoint(Sim *sim) {
     Endpoint *e = calloc(1, sizeof *e);
     if (!e) abort();
     e->sim = sim;
+    e->all_next = sim->endpoints;
+    if (sim->endpoints) sim->endpoints->all_prev = e;
+    sim->endpoints = e;
     return e;
 }
 

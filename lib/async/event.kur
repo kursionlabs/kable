@@ -21,6 +21,11 @@ extern "C" fn kable_event_stop(event: *u8) -> u8;
 
 /// The raising end. Pass clones to foreign code, and release each when it is done.
 /// While any trigger is alive the backend counts as having a source of events.
+///
+/// Lifetime: `fire` and `clone` may be called from any thread, but every trigger
+/// must be released before its runner is closed. A trigger fired after the runner
+/// is gone posts to freed memory. Posted raises are delivered only while the
+/// backend is being turned (`wait`, `run` or `step`).
 struct Trigger! { raw: *u8 }
 
 /// The waiting end. Each raise ends one wait.
