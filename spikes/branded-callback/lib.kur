@@ -1,8 +1,8 @@
 //! Spike: a std::sync::Mutex reached from a foreign thread through one raw pointer. The brands
 //! stay in generic callbacks; see the notes in the commit that added it.
 
-use std::sync::Mutex;
-use std::cap::{Exclusive!, Join!, Tag!};
+use std::sync::{Guarded!, Mutex};
+use std::cap::{Exclusive!, Split!, Tag!};
 use std::thread::spawn;
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
@@ -23,7 +23,7 @@ unsafe fn bump(raw: *u8) -> () {
 
 /// 'a is a parameter here, so a spawned closure may mention it.
 forall 'm, 'a, 'b.
-fn run(mutex: Mutex['m, u32], reader: Tag!['m, 'a], rest: Tag!['m, 'b], join: Join!['m, 'm, 'a, 'b]) -> u32 {
+fn run(mutex: Mutex['m, u32], guarded: Guarded!['m, u32], reader: Tag!['m, 'a], rest: Tag!['m, 'b], join: Split!['m, 'm, 'a, 'b]) -> u32 {
     let raw = HeapAllocator::alloc(sizeof[Ctx!['m, 'a]]()).into_raw();
     unsafe *(unsafe (raw as *Ctx!['m, 'a])) = Ctx!.{ mutex, reader };
     let first = spawn(|| { let mut i = 0u32; while i < 1000u32 { unsafe bump['m, 'a](raw); i = i + 1u32; } });
@@ -31,48 +31,48 @@ fn run(mutex: Mutex['m, u32], reader: Tag!['m, 'a], rest: Tag!['m, 'b], join: Jo
     first.unwrap().join();
     second.unwrap().join();
     let { mutex, reader } = unsafe *(unsafe (raw as *Ctx!['m, 'a]));
-    let owner = join.join(reader, rest);
+    let owner = join.discharge((reader, rest));
     let (value, held) = mutex.lock(&owner);
-    mutex.dispose(owner, value, held)
+    guarded.dispose(owner, value, held)
 }
 
 forall 'm.
-fn drive(mutex: Mutex['m, u32], owner: Exclusive!['m]) -> u32 {
+fn drive(mutex: Mutex['m, u32], guarded: Guarded!['m, u32], owner: Exclusive!['m]) -> u32 {
     let exists 'a, 'b. (reader, rest, join) = owner.split();
-    run(mutex, reader, rest, join)
+    run(mutex, guarded, reader, rest, join)
 }
 
 fn main() -> i32 {
-    let exists 'm. (mutex, owner) = Mutex::new(0u32);
-    if drive(mutex, owner) == 2000u32 { 0 } else { 1 }
+    let exists 'm. (mutex, owner, guarded) = Mutex::new(0u32);
+    if drive(mutex, guarded, owner) == 2000u32 { 0 } else { 1 }
 }
 
 /// The root's other half and the proof they rejoin: kept until the handle is closed.
 forall 'm, 'a, 'b.
-struct Root! { rest: Tag!['m, 'b], join: Join!['m, 'm, 'a, 'b], present: bool }
+struct Root! { rest: Tag!['m, 'b], join: Split!['m, 'm, 'a, 'b], present: bool }
 
 /// What `event::open` would return: the handle foreign code keeps, plus what close needs.
 forall 'm, 'a, 'b.
-struct Trigger! { raw: *u8, root: *u8, mutex: Mutex['m, u32] }
+struct Trigger! { raw: *u8, root: *u8, mutex: Mutex['m, u32], guarded: Guarded!['m, u32] }
 
 fn open_trigger() -> exists 'm, 'a, 'b. Trigger!['m, 'a, 'b] {
-    let exists 'm. (mutex, owner) = Mutex::new(0u32);
+    let exists 'm. (mutex, owner, guarded) = Mutex::new(0u32);
     let exists 'a, 'b. (reader, rest, join) = owner.split();
     let raw = HeapAllocator::alloc(sizeof[Ctx!['m, 'a]]()).into_raw();
     unsafe *(unsafe (raw as *Ctx!['m, 'a])) = Ctx!.{ mutex, reader };
     let root = HeapAllocator::alloc(sizeof[Root!['m, 'a, 'b]]()).into_raw();
     unsafe *(unsafe (root as *Root!['m, 'a, 'b])) = Root!.{ rest, join, present: true };
-    pack 'm, 'a, 'b. Trigger!.{ raw, root, mutex }
+    pack 'm, 'a, 'b. Trigger!.{ raw, root, mutex, guarded }
 }
 
 forall 'm, 'a, 'b.
 fn close_trigger(t: Trigger!['m, 'a, 'b]) -> u32 {
-    let { raw, root, mutex } = t;
+    let { raw, root, mutex, guarded } = t;
     let { mutex: same, reader } = unsafe *(unsafe (raw as *Ctx!['m, 'a]));
     let { rest, join, present } = unsafe *(unsafe (root as *Root!['m, 'a, 'b]));
-    let owner = join.join(reader, rest);
+    let owner = join.discharge((reader, rest));
     let (value, held) = mutex.lock(&owner);
-    mutex.dispose(owner, value, held)
+    guarded.dispose(owner, value, held)
 }
 
 /// The shape Kable needs: a runner that owns a trigger must carry its brands.
