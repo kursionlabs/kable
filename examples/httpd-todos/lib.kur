@@ -49,19 +49,19 @@ instance Serialize[Todo!] {
 }
 
 
-fn insert(&mut todos: Todos!, todo: NewTodo!) -> usize {
+fn insert(&mut todos: Todos!, &todo: NewTodo!) -> usize {
     let id = &mut todos.items.len() + 1;
-    &mut todos.items.push(Todo!.{ id, title: todo.title, done: false });
+    &mut todos.items.push(Todo!.{ id, title: &todo.title.clone(), done: false });
     id
 }
 
 fn lookup(&mut todos: Todos!, id: usize) -> Option[Todo!] {
     if id == 0 { return Option::None; }
-    &mut todos.items.update(id - 1, |&mut todo| &todo.clone())
+    &mut todos.items.update(id - 1, &mut |&mut todo| &todo.clone())
 }
 
 fn set_done(&mut todos: Todos!, id: usize, change: Change) -> Option[Todo!] {
-    &mut todos.items.update(id - 1, |&mut todo| {
+    &mut todos.items.update(id - 1, &mut |&mut todo| {
         todo.done = change.done;
         &todo.clone()
     })
@@ -76,7 +76,7 @@ fn item_response(todo: Option[Todo!]) -> Response! {
 
 forall 'k.
 fn list(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
-    let items = todos.with(&mut runner, |&mut todos| {
+    let items = todos.with(&mut runner, &mut |&mut todos| {
         let mut items = Array!::new();
         let mut index = 0usize;
         while index < &mut todos.items.len() {
@@ -92,7 +92,9 @@ forall 'k.
 fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     match &mut request.json(&mut runner, decode_as[NewTodo!]) {
         Ok(todo) => {
-            let id = todos.with(&mut runner, |&mut todos| insert(&mut todos, todo));
+            let mut todo = todo;
+            let id = todos.with(&mut runner, &mut |&mut todos| insert(&mut todos, &todo));
+            todo.title.destroy();
             Response!::buffered(201, "application/json", Object!::new().field("id", id).encode())
         },
         Err(status) => Response!::rejected(status),
@@ -102,7 +104,7 @@ fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request
 forall 'k.
 fn show(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     let found = match &mut request.path_param("id", |&bytes| parse_usize(&bytes)) {
-        Some(id) => todos.with(&mut runner, |&mut todos| lookup(&mut todos, id)),
+        Some(id) => todos.with(&mut runner, &mut |&mut todos| lookup(&mut todos, id)),
         None => Option::None,
     };
     item_response(found)
@@ -113,7 +115,7 @@ fn patch(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!
     let id = &mut request.path_param("id", |&bytes| parse_usize(&bytes)).unwrap_or(0);
     if id == 0 { return Response!::rejected(404); }
     match &mut request.json(&mut runner, decode_as[Change]) {
-        Ok(change) => item_response(todos.with(&mut runner, |&mut todos| set_done(&mut todos, id, change))),
+        Ok(change) => item_response(todos.with(&mut runner, &mut |&mut todos| set_done(&mut todos, id, change))),
         Err(status) => Response!::rejected(status),
     }
 }

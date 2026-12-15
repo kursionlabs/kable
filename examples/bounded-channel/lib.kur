@@ -22,16 +22,16 @@ struct Chan! { items: OwnedVec![u32], capacity: usize, closed: bool }
 forall 'k.
 fn send(&mut rt: Runner!, chan: Shared[Chan!, 'k], value: u32) -> bool {
     let mut token = match chan.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    let mut full = chan.update(&mut token, |&mut c| (&mut c.items.len()) >= c.capacity && !c.closed);
+    let mut full = chan.update(&mut token, &mut |&mut c| (&mut c.items.len()) >= c.capacity && !c.closed);
     while full {
         let (back, how) = chan.wait(&mut rt, token);
         token = back;
         match how { Done(unit) => (), Failed(code) => trap(), Cancelled => trap() }
-        full = chan.update(&mut token, |&mut c| (&mut c.items.len()) >= c.capacity && !c.closed);
+        full = chan.update(&mut token, &mut |&mut c| (&mut c.items.len()) >= c.capacity && !c.closed);
     }
-    let open = chan.update(&mut token, |&mut c| !c.closed);
+    let open = chan.update(&mut token, &mut |&mut c| !c.closed);
     if open {
-        chan.update(&mut token, |&mut c| { &mut c.items.push(value); });
+        chan.update(&mut token, &mut |&mut c| { &mut c.items.push(value); });
         chan.notify_all(&mut rt, &token);
     }
     chan.unlock(&mut rt, token);
@@ -42,14 +42,14 @@ fn send(&mut rt: Runner!, chan: Shared[Chan!, 'k], value: u32) -> bool {
 forall 'k.
 fn recv(&mut rt: Runner!, chan: Shared[Chan!, 'k]) -> Option[u32] {
     let mut token = match chan.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    let mut idle = chan.update(&mut token, |&mut c| (&mut c.items.len()) == 0usize && !c.closed);
+    let mut idle = chan.update(&mut token, &mut |&mut c| (&mut c.items.len()) == 0usize && !c.closed);
     while idle {
         let (back, how) = chan.wait(&mut rt, token);
         token = back;
         match how { Done(unit) => (), Failed(code) => trap(), Cancelled => trap() }
-        idle = chan.update(&mut token, |&mut c| (&mut c.items.len()) == 0usize && !c.closed);
+        idle = chan.update(&mut token, &mut |&mut c| (&mut c.items.len()) == 0usize && !c.closed);
     }
-    let item = chan.update(&mut token, |&mut c| &mut c.items.remove(0usize));
+    let item = chan.update(&mut token, &mut |&mut c| &mut c.items.remove(0usize));
     if item.is_some() { chan.notify_all(&mut rt, &token); }
     chan.unlock(&mut rt, token);
     item
@@ -58,7 +58,7 @@ fn recv(&mut rt: Runner!, chan: Shared[Chan!, 'k]) -> Option[u32] {
 forall 'k.
 fn close(&mut rt: Runner!, chan: Shared[Chan!, 'k]) {
     let mut token = match chan.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    chan.update(&mut token, |&mut c| { c.closed = true; });
+    chan.update(&mut token, &mut |&mut c| { c.closed = true; });
     chan.notify_all(&mut rt, &token);
     chan.unlock(&mut rt, token);
 }

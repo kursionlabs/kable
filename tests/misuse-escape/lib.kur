@@ -16,7 +16,7 @@ fn main() -> i32 {
     });
     with_runner(Sim!::new(), |&mut rt| -> i32 {
         let exists 'j. s = stale;
-        let v = s.with(&mut rt, |&mut n| n);
+        let v = s.with(&mut rt, &mut |&mut n| n);
         (v as i32)
     })
 }

@@ -385,8 +385,8 @@ fn array(&tag: Exclusive!['t], &mut cur: Cursor['t], depth: usize) -> Result[Jso
 fn find_key(&mut obj: Object!, &mut key: Text!) -> Option[usize] {
     let mut i = 0usize;
     while i < &mut obj.members.len() {
-        let found = &mut obj.members.update_in(i, &mut key, |&mut member, &mut candidate| {
-            key_eq(&(), &member.key.bytes, &candidate.bytes)
+        let found = &mut obj.members.update(i, &mut |&mut member| {
+            key_eq(&(), &member.key.bytes, &key.bytes)
         }).unwrap();
         if found { return Option::Some.(i); }
         i = i + 1;

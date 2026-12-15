@@ -21,15 +21,15 @@ struct Pool! { free: OwnedVec![u32] }
 forall 'k.
 fn borrow(&mut rt: Runner!, pool: Shared[Pool!, 'k]) -> Option[u32] {
     let mut token = match pool.lock(&mut rt) { Done(held) => held, Failed(code) => { return Option::None; }, Cancelled => { return Option::None; } };
-    let mut empty = pool.update(&mut token, |&mut p| (&mut p.free.len()) == 0usize);
+    let mut empty = pool.update(&mut token, &mut |&mut p| (&mut p.free.len()) == 0usize);
     let mut cut = false;
     while empty && !cut {
         let (back, how) = pool.wait(&mut rt, token);
         token = back;
         match how { Done(unit) => (), Failed(code) => { cut = true; }, Cancelled => { cut = true; } }
-        empty = pool.update(&mut token, |&mut p| (&mut p.free.len()) == 0usize);
+        empty = pool.update(&mut token, &mut |&mut p| (&mut p.free.len()) == 0usize);
     }
-    let got = if empty { Option::None } else { pool.update(&mut token, |&mut p| &mut p.free.remove(0usize)) };
+    let got = if empty { Option::None } else { pool.update(&mut token, &mut |&mut p| &mut p.free.remove(0usize)) };
     pool.unlock(&mut rt, token);
     got
 }
@@ -38,7 +38,7 @@ fn borrow(&mut rt: Runner!, pool: Shared[Pool!, 'k]) -> Option[u32] {
 forall 'k.
 fn give_back(&mut rt: Runner!, pool: Shared[Pool!, 'k], id: u32) {
     let mut token = match pool.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    pool.update(&mut token, |&mut p| { &mut p.free.push(id); });
+    pool.update(&mut token, &mut |&mut p| { &mut p.free.push(id); });
     pool.notify_all(&mut rt, &token);
     pool.unlock(&mut rt, token);
 }

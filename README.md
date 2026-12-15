@@ -142,11 +142,11 @@ whether the task was asked to stop.
 `State!::open(value)` returns an owner and a copyable `Shared` reference under a fresh brand. A task
 takes the write capability with `lock`, which parks while another task holds it and serves waiters in the
 order they asked, and returns it with `unlock`. `update` needs the capability, so two accesses cannot
-overlap, and a nested update is a compile error. `with(&mut rt, |&mut value| ...)` holds the lock for one
+overlap, and a nested update is a compile error. `with(&mut rt, &mut |&mut value| ...)` holds the lock for one
 call that cannot wait. `acquire()` is the same wait as a plan, for a task that is a state machine. The
 wait of `lock` can be cancelled (a deadline or a stop request): it then answers `Cancelled`, the task leaves the
 line, and a token `unlock` had already reserved for it is not lost. `with` shields its wait, since its
-closure must run exactly once; `try_with` is the cancellable form for a closure that captures nothing linear (`where Copy[Env]`), and answers
+closure must run exactly once; `try_with` is the cancellable form (its closure may go uncalled, and is lent like `with`'s), and answers
 `Cancelled` if the wait was cut short; use it or `lock` where a stuck lock must not hang the task.
 
 Each state also has one condition. `shared.wait(&mut rt, token)` lets go of the lock, parks until
@@ -324,7 +324,9 @@ forall 'k.
 fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
     match &mut request.json(&mut runner, decode_as[NewTodo!]) {
         Ok(todo) => {
-            let id = todos.with(&mut runner, |&mut todos| insert(&mut todos, todo));
+            let mut todo = todo;
+            let id = todos.with(&mut runner, &mut |&mut todos| insert(&mut todos, &todo));
+            todo.title.destroy();
             Response!::buffered(201, "application/json", Object!::new().field("id", id).encode())
         },
         Err(status) => Response!::rejected(status),
@@ -334,7 +336,7 @@ fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request
 
 `todos.with` holds the lock for one call that cannot wait. A handler that must wait while it holds the
 store takes the capability itself with `todos.lock(&mut runner)`, reads and writes with
-`todos.update(&mut token, ...)`, and returns it with `todos.unlock(&mut runner, token)`. A task that is
+`todos.update(&mut token, &mut |&mut value| ...)`, and returns it with `todos.unlock(&mut runner, token)`. A task that is
 waiting for the lock is cancelled with the rest on shutdown, and it still takes its turn, so the lock
 never stays held.
 

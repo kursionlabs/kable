@@ -7,7 +7,7 @@ forall 'k.
 fn after(&mut rt: Runner!, state: State![u32, 'k], shared: Shared[u32, 'k]) -> u32 {
     let n = state.into_inner(&mut rt);
     // The state is gone, but its copyable reference still names the lock.
-    shared.with(&mut rt, |&mut v| v)
+    shared.with(&mut rt, &mut |&mut v| v)
 }
 
 fn main() -> i32 {

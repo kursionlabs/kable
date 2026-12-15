@@ -11,10 +11,10 @@ use sync::{Shared, State!};
 forall 'k.
 fn bump(&mut rt: Runner!, counter: Shared[u32, 'k]) {
     let mut token = match counter.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    let seen = counter.update(&mut token, |&mut n| n);
+    let seen = counter.update(&mut token, &mut |&mut n| n);
     // Everyone else parks on the lock while this task waits.
     run(&mut rt, sleep(1u64));
-    counter.update(&mut token, |&mut n| { n = seen + 1u32; });
+    counter.update(&mut token, &mut |&mut n| { n = seen + 1u32; });
     counter.unlock(&mut rt, token);
 }
 
@@ -38,7 +38,7 @@ fn hog(&mut rt: Runner!, tally: Shared[Tally, 'k], rounds: u32) {
     while round < rounds {
         let mut token = match tally.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
         run(&mut rt, sleep(1u64));
-        tally.update(&mut token, |&mut t| { t.hog = t.hog + 1u32; });
+        tally.update(&mut token, &mut |&mut t| { t.hog = t.hog + 1u32; });
         tally.unlock(&mut rt, token);
         round = round + 1u32;
     }
@@ -48,7 +48,7 @@ fn hog(&mut rt: Runner!, tally: Shared[Tally, 'k], rounds: u32) {
 forall 'k.
 fn latecomer(&mut rt: Runner!, tally: Shared[Tally, 'k]) {
     run(&mut rt, sleep(3u64));
-    tally.with(&mut rt, |&mut t| { t.saw = t.hog; });
+    tally.with(&mut rt, &mut |&mut t| { t.saw = t.hog; });
 }
 
 forall 'k.
@@ -65,12 +65,12 @@ fn own_stack(&mut rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
     spawn_detached(&mut rt, |&mut lane| {
         let mut token = match cell.lock(&mut lane) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
         run(&mut lane, sleep(10u64));
-        cell.update(&mut token, |&mut n| { n = 7u32; });
+        cell.update(&mut token, &mut |&mut n| { n = 7u32; });
         cell.unlock(&mut lane, token);
     });
     run(&mut rt, sleep(1u64));
     let mut token = match cell.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    let seen = cell.update(&mut token, |&mut n| n);
+    let seen = cell.update(&mut token, &mut |&mut n| n);
     cell.unlock(&mut rt, token);
     &mut rt.run_until_idle();
     seen
@@ -108,7 +108,7 @@ fn cancelling(&mut rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
     let timed = &mut scope.collect(&mut rt, limited);
     if timed != 1u32 { failed = failed + 1u32; }
     // `try_with` ends the same way, and its closure does not run.
-    let tried: Outcome[u32] = &mut rt.within(10u64, |&mut inner| -> Outcome[u32] { cell.try_with(&mut inner, |&mut n| n) });
+    let tried: Outcome[u32] = &mut rt.within(10u64, |&mut inner| -> Outcome[u32] { cell.try_with(&mut inner, &mut |&mut n| n) });
     match tried { Done(v) => { failed = failed + 1u32; }, Failed(code) => { failed = failed + 1u32; }, Cancelled => () }
     cell.unlock(&mut rt, held);
     // 3. A cycle: this task holds the lock and collects a child that waits for it. Bounded, it ends.
@@ -130,14 +130,14 @@ fn cancelling(&mut rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
 forall 'k.
 fn consume(&mut rt: Runner!, line: Shared[u32, 'k]) -> u32 {
     let mut token = match line.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    let mut have = line.update(&mut token, |&mut n| n);
+    let mut have = line.update(&mut token, &mut |&mut n| n);
     while have == 0u32 {
         let (back, how) = line.wait(&mut rt, token);
         token = back;
         match how { Done(u) => (), Failed(code) => trap(), Cancelled => trap() }
-        have = line.update(&mut token, |&mut n| n);
+        have = line.update(&mut token, &mut |&mut n| n);
     }
-    line.update(&mut token, |&mut n| { n = n - 1u32; });
+    line.update(&mut token, &mut |&mut n| { n = n - 1u32; });
     line.unlock(&mut rt, token);
     have
 }
@@ -157,7 +157,7 @@ fn condition(&mut rt: Runner!, line: Shared[u32, 'k]) -> u32 {
     let mut round = 0u32;
     while round < 3u32 {
         let mut token = match line.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-        line.update(&mut token, |&mut n| { n = n + 1u32; });
+        line.update(&mut token, &mut |&mut n| { n = n + 1u32; });
         line.notify_one(&mut rt, &token);
         line.unlock(&mut rt, token);
         run(&mut rt, sleep(10u64));
@@ -183,7 +183,7 @@ fn condition(&mut rt: Runner!, line: Shared[u32, 'k]) -> u32 {
     let w2 = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { consume(&mut lane, line) });
     run(&mut rt, sleep(5u64));
     let mut token = match line.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    line.update(&mut token, |&mut n| { n = 2u32; });
+    line.update(&mut token, &mut |&mut n| { n = 2u32; });
     let woken = line.notify_all(&mut rt, &token);
     line.unlock(&mut rt, token);
     if woken != 2u32 { failed = failed + 1u32; }
