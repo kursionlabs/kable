@@ -34,7 +34,7 @@ fn main(args: Args) -> i32 {
         let root = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { chain(&mut lane, depth) });
         let count = &mut scope.collect(&mut rt, root);
         scope.close();
-        f"tasks={count}\n".write(stdout()).dispose();
+        f"tasks={count}\n".write(stdout()).dispose().ignore();
         if count == depth + 1u32 { 0i32 } else { 1i32 }
     })
 }

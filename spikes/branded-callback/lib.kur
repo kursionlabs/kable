@@ -4,6 +4,7 @@
 use std::sync::{Guarded!, Mutex};
 use std::cap::{Exclusive!, Split!, Tag!};
 use std::thread::spawn;
+use std::process::trap;
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 
@@ -28,8 +29,8 @@ fn run(mutex: Mutex['m, u32], guarded: Guarded!['m, u32], reader: Tag!['m, 'a], 
     unsafe *(unsafe (raw as *Ctx!['m, 'a])) = Ctx!.{ mutex, reader };
     let first = spawn(|| { let mut i = 0u32; while i < 1000u32 { unsafe bump['m, 'a](raw); i = i + 1u32; } });
     let second = spawn(|| { let mut i = 0u32; while i < 1000u32 { unsafe bump['m, 'a](raw); i = i + 1u32; } });
-    first.unwrap().join();
-    second.unwrap().join();
+    match first { Ok(thread) => { thread.join(); }, Err(e) => trap() }
+    match second { Ok(thread) => { thread.join(); }, Err(e) => trap() }
     let { mutex, reader } = unsafe *(unsafe (raw as *Ctx!['m, 'a]));
     let owner = join.discharge((reader, rest));
     let (value, held) = mutex.lock(&owner);

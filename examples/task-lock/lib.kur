@@ -64,11 +64,11 @@ fn main() -> i32 {
         let exists 'k. (state, counter) = State!::open(&mut runner, 0u32);
         fan_out(&mut runner, counter, 50);
         let total = state.into_inner(&mut runner);
-        f"count={total}\n".write(stdout()).dispose();
+        f"count={total}\n".write(stdout()).dispose().ignore();
         let exists 'f. (fair, tally) = State!::open(&mut runner, Tally.{ hog: 0, saw: 0 });
         contend(&mut runner, tally);
         let outcome = fair.into_inner(&mut runner);
-        f"waited={outcome.saw} of {outcome.hog}\n".write(stdout()).dispose();
+        f"waited={outcome.saw} of {outcome.hog}\n".write(stdout()).dispose().ignore();
         // A fair lock serves the latecomer after the round in progress; a barging one
         // lets the hog take every round first.
         if total == 50 && outcome.saw < 10 { 0i32 } else { 1i32 }

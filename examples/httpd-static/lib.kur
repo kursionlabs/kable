@@ -11,7 +11,7 @@ use std::process::Args;
 extern "C" fn chdir(path: *u8) -> i32;
 
 fn usage() -> i32 {
-    eprint("usage: static-files ROOT [PORT]\n");
+    eprint("usage: static-files ROOT [PORT]\n").ignore();
     2
 }
 
@@ -29,7 +29,7 @@ fn main(args: Args) -> i32 {
     let root = args.get(1).unwrap();
     let status = unsafe chdir(root.as_ptr());
     if status < 0 {
-        f"static-files: cannot enter the document root (error {status})\n".write(stderr()).dispose();
+        f"static-files: cannot enter the document root (error {status})\n".write(stderr()).dispose().ignore();
         return 1;
     }
 
@@ -37,11 +37,11 @@ fn main(args: Args) -> i32 {
         let (listener, port) = match run(&mut runner, listen(port)).result() {
             Ok(opened) => opened,
             Err(code) => {
-                f"static-files: cannot listen (libuv error {code})\n".write(stderr()).dispose();
+                f"static-files: cannot listen (libuv error {code})\n".write(stderr()).dispose().ignore();
                 return 1;
             },
         };
-        f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose();
+        f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().ignore();
         serve_until_terminated(&mut runner, listener,
             |&mut lane, &mut request| static_files::serve_from_cwd(&mut lane, &mut request));
         0

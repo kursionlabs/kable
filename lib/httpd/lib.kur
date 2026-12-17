@@ -320,7 +320,7 @@ fn log_request(method: Method, target: Buffer!, status: u16, bytes: u64, elapsed
     let line = Buffer!::new().put(method_name(method)).put(" ").put(target).put(" ")
         .put(status as usize).put(" ").put(bytes).put("B ")
         .put(elapsed).put("ms\n");
-    stderr().put(line).dispose();
+    stderr().put(line).dispose().ignore();
 }
 
 /// Serves one request whose first bytes have been read, and says whether the

@@ -60,11 +60,11 @@ fn main() -> i32 {
         let (listener, port) = match run(&mut runner, listen(0u16)).result() {
             Ok(opened) => opened,
             Err(code) => {
-                f"httpd-hello: cannot listen (libuv error {code})\n".write(stderr()).dispose();
+                f"httpd-hello: cannot listen (libuv error {code})\n".write(stderr()).dispose().ignore();
                 return 1;
             },
         };
-        f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose();
+        f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().ignore();
         let router = Router!::new().get("/", hello).get("/delay", delay).post("/echo", echo).post("/upload", upload);
         serve_routes(&mut runner, listener, (), router);
         0

@@ -50,7 +50,7 @@ fn serve(&mut rt: Runner!, socket: Socket!) {
                 // Nothing arrived in a second: once is forgiven.
                 if retried { open = false; } else {
                     retried = true;
-                    eprint("Retrying idle read.\n");
+                    eprint("Retrying idle read.\n").ignore();
                 }
             } else {
                 open = false;
@@ -58,7 +58,7 @@ fn serve(&mut rt: Runner!, socket: Socket!) {
         }
     }
     let length = &pending.len();
-    f"Closed session with {length} buffered bytes.\n".write(stderr()).dispose();
+    f"Closed session with {length} buffered bytes.\n".write(stderr()).dispose().ignore();
     pending.dispose();
     run(&mut rt, close(socket));
 }
@@ -80,11 +80,11 @@ fn main() -> i32 {
         let (listener, port) = match run(&mut rt, listen(0u16)).result() {
             Ok(opened) => opened,
             Err(code) => {
-                f"socket-session: cannot listen (error {code})\n".write(stderr()).dispose();
+                f"socket-session: cannot listen (error {code})\n".write(stderr()).dispose().ignore();
                 return 1i32;
             },
         };
-        f"Listening on 127.0.0.1:{port}\n".write(stdout()).dispose();
+        f"Listening on 127.0.0.1:{port}\n".write(stdout()).dispose().ignore();
         accept_all(&mut rt, listener);
         &mut rt.run_until_idle();
         0i32

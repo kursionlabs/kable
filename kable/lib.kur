@@ -121,9 +121,9 @@ fn ipv4(text: Str['static]) -> Option[u32] {
 }
 
 fn usage() -> i32 {
-    eprint("usage: kable [--host ADDRESS] [--read-ms N] [--idle-ms N] [--write-ms N]\n");
-    eprint("             [--max-connections N] [--max-requests N] [--max-head BYTES]\n");
-    eprint("             [--access-log] [--metrics] [PORT]\n");
+    eprint("usage: kable [--host ADDRESS] [--read-ms N] [--idle-ms N] [--write-ms N]\n").ignore();
+    eprint("             [--max-connections N] [--max-requests N] [--max-head BYTES]\n").ignore();
+    eprint("             [--access-log] [--metrics] [PORT]\n").ignore();
     2i32
 }
 
@@ -141,13 +141,17 @@ fn main(args: Args) -> i32 {
         let (listener, port) = match run(&mut runner, listen_at(address, port)).result() {
             Ok(opened) => opened,
             Err(code) => {
-                f"kable: cannot listen (error {code})\n".write(stderr()).dispose();
+                f"kable: cannot listen (error {code})\n".write(stderr()).dispose().ignore();
                 return 1i32;
             },
         };
-        if f"Listening on http://{host}:{port}\n".write(stdout()).dispose().is_err() {
-            run(&mut runner, tcp::close_listener(listener));
-            return 1i32;
+        match f"Listening on http://{host}:{port}\n".write(stdout()).dispose() {
+            Ok(done) => (),
+            Err(error) => {
+                error.dispose();
+                run(&mut runner, tcp::close_listener(listener));
+                return 1i32;
+            },
         }
         let metrics = if counting { Metrics::open() } else { Metrics::none() };
         let router = Router!::new().get("/", home).get("/health", health).get("/delay", delay).post("/echo", echo);

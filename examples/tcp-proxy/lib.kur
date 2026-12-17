@@ -149,7 +149,7 @@ fn main() -> i32 {
         let got = &mut scope.collect(&mut rt, user);
         scope.close();
         let open = match run(&mut rt, open_sockets()) { Done(n) => n, Failed(code) => 99usize, Cancelled => 99usize };
-        f"client sent 12 and got {got} back; server echoed {echoed}; proxy moved {moved}; sockets left open: {open}\n".write(stdout()).dispose();
+        f"client sent 12 and got {got} back; server echoed {echoed}; proxy moved {moved}; sockets left open: {open}\n".write(stdout()).dispose().ignore();
         if got == 12u32 && echoed == 12u32 && moved == 24u32 && open == 0usize { 0i32 } else { 1i32 }
     })
 }

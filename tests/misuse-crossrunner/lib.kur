@@ -22,9 +22,9 @@ fn main() -> i32 {
         let x = spawn_fiber(&mut mine, &mut a, |&mut r| -> u32 { run(&mut r, sleep(5u64)); 9u32 });
         // Collecting B's job on A frees A's fiber X.
         let v = &mut scope.collect(&mut a, job);
-        f"collected {v}\n".write(stdout()).dispose();
+        f"collected {v}\n".write(stdout()).dispose().ignore();
         let w = &mut mine.collect(&mut a, x);
-        f"collected {w}\n".write(stdout()).dispose();
+        f"collected {w}\n".write(stdout()).dispose().ignore();
         scope.close();
         mine.close();
         0i32

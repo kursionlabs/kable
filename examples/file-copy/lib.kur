@@ -25,25 +25,25 @@ fn transfer(&mut rt: Runner!, &input: File!, &output: File!, length: u64, budget
             Done(n) => n,
             Failed(code) => {
                 chunk.dispose();
-                f"file-copy: read failed ({code})\n".write(stderr()).dispose();
+                f"file-copy: read failed ({code})\n".write(stderr()).dispose().ignore();
                 return false;
             },
             Cancelled => {
                 chunk.dispose();
-                eprint("file-copy: read cancelled\n");
+                eprint("file-copy: read cancelled\n").ignore();
                 return false;
             },
         };
         if count == 0usize {
             chunk.dispose();
-            eprint("file-copy: source ended early\n");
+            eprint("file-copy: source ended early\n").ignore();
             return false;
         }
         match budget {
             Some(ms) => if ms == 0u64 {
                 // A budget of nothing is spent before the write could start.
                 chunk.dispose();
-                f"file-copy: write timed out after {offset} bytes\n".write(stderr()).dispose();
+                f"file-copy: write timed out after {offset} bytes\n".write(stderr()).dispose().ignore();
                 return false;
             },
             None => (),
@@ -54,19 +54,19 @@ fn transfer(&mut rt: Runner!, &input: File!, &output: File!, length: u64, budget
         back.dispose();
         match sent {
             Done(n) => if n != count {
-                f"file-copy: write failed after {offset} bytes (short write)\n".write(stderr()).dispose();
+                f"file-copy: write failed after {offset} bytes (short write)\n".write(stderr()).dispose().ignore();
                 return false;
             },
             Failed(code) => {
-                f"file-copy: write failed after {offset} bytes ({code})\n".write(stderr()).dispose();
+                f"file-copy: write failed after {offset} bytes ({code})\n".write(stderr()).dispose().ignore();
                 return false;
             },
             // The budget ran out, unless the whole task was asked to stop.
             Cancelled => {
                 if !(&mut rt.cancelled()) {
-                    f"file-copy: write timed out after {offset} bytes\n".write(stderr()).dispose();
+                    f"file-copy: write timed out after {offset} bytes\n".write(stderr()).dispose().ignore();
                 } else {
-                    f"file-copy: write failed after {offset} bytes (cancelled)\n".write(stderr()).dispose();
+                    f"file-copy: write failed after {offset} bytes (cancelled)\n".write(stderr()).dispose().ignore();
                 }
                 return false;
             },
@@ -81,8 +81,8 @@ fn copy(&mut rt: Runner!, source: Str['static], destination: Str['static], budge
     named.dispose();
     let input = match opened {
         Done(file) => file,
-        Failed(code) => { f"file-copy: opening source failed ({code})\n".write(stderr()).dispose(); return 1; },
-        Cancelled => { eprint("file-copy: opening source cancelled\n"); return 1; },
+        Failed(code) => { f"file-copy: opening source failed ({code})\n".write(stderr()).dispose().ignore(); return 1; },
+        Cancelled => { eprint("file-copy: opening source cancelled\n").ignore(); return 1; },
     };
     let (created, named) = run(&mut rt, open(path(destination), Mode::Create));
     named.dispose();
@@ -90,12 +90,12 @@ fn copy(&mut rt: Runner!, source: Str['static], destination: Str['static], budge
         Done(file) => file,
         Failed(code) => {
             run(&mut rt, close(input));
-            f"file-copy: creating destination failed ({code})\n".write(stderr()).dispose();
+            f"file-copy: creating destination failed ({code})\n".write(stderr()).dispose().ignore();
             return 1;
         },
         Cancelled => {
             run(&mut rt, close(input));
-            eprint("file-copy: creating destination cancelled\n");
+            eprint("file-copy: creating destination cancelled\n").ignore();
             return 1;
         },
     };
@@ -104,7 +104,7 @@ fn copy(&mut rt: Runner!, source: Str['static], destination: Str['static], budge
         Err(code) => {
             run(&mut rt, close(input));
             run(&mut rt, close(output));
-            f"file-copy: sizing source failed ({code})\n".write(stderr()).dispose();
+            f"file-copy: sizing source failed ({code})\n".write(stderr()).dispose().ignore();
             return 1;
         },
     };
@@ -113,14 +113,14 @@ fn copy(&mut rt: Runner!, source: Str['static], destination: Str['static], budge
     let closed = run(&mut rt, close(output));
     match closed {
         Done(unit) => (),
-        Failed(code) => { f"file-copy: closing destination failed ({code})\n".write(stderr()).dispose(); return 1; },
-        Cancelled => { eprint("file-copy: closing destination cancelled\n"); return 1; },
+        Failed(code) => { f"file-copy: closing destination failed ({code})\n".write(stderr()).dispose().ignore(); return 1; },
+        Cancelled => { eprint("file-copy: closing destination cancelled\n").ignore(); return 1; },
     }
     if copied { 0 } else { 1 }
 }
 
 fn usage() -> i32 {
-    eprint("usage: file-copy SOURCE DESTINATION [WRITE_DEADLINE_MS]\n");
+    eprint("usage: file-copy SOURCE DESTINATION [WRITE_DEADLINE_MS]\n").ignore();
     2
 }
 

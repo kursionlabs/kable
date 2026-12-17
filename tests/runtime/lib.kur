@@ -14,7 +14,7 @@ fn demo(&mut rt: Runner!) -> u32 {
     let (a, b, won) = run(&mut rt, select(sleep(5u64), sleep(7u64)));
     let t = &mut rt.now();
     let (won, a, b) = (side(won), end(a), end(b));
-    f"plan on the loop: winner {won} (statuses {a}, {b}) at t={t}\n".write(stdout()).dispose();
+    f"plan on the loop: winner {won} (statuses {a}, {b}) at t={t}\n".write(stdout()).dispose().ignore();
 
     let mut exists 's. scope = open_scope();
     // A fiber running the same kind of plan with straight-line code around it.
@@ -22,7 +22,7 @@ fn demo(&mut rt: Runner!) -> u32 {
         let (x, y, w) = run(&mut r, select(sleep(30u64), sleep(50u64)));
         let t = &mut r.now();
         let (w, x, y) = (side(w), end(x), end(y));
-        f"fiber: winner {w} (statuses {x}, {y}) at t={t}\n".write(stdout()).dispose();
+        f"fiber: winner {w} (statuses {x}, {y}) at t={t}\n".write(stdout()).dispose().ignore();
         w
     });
     // A stackless job waiting on the fiber's end, which is just an op.
@@ -31,7 +31,7 @@ fn demo(&mut rt: Runner!) -> u32 {
     let (s, j, ww) = &mut scope.collect(&mut rt, watcher);
     let t = &mut rt.now();
     let (ww, s, j) = (side(ww), end(s), end(j));
-    f"plan job: winner {ww} (statuses {s}, {j}) at t={t}\n".write(stdout()).dispose();
+    f"plan job: winner {ww} (statuses {s}, {j}) at t={t}\n".write(stdout()).dispose().ignore();
     scope.close();
     (fw as u32) * 10u32 + (ww as u32)
 }
@@ -72,8 +72,8 @@ fn stress(&mut rt: Runner!) -> u32 {
 
 fn main() -> i32 {
     let total = with_runner(Sim!::new(), |&mut rt| -> u32 { stress(&mut rt) });
-    f"stress {total}\n".write(stdout()).dispose();
+    f"stress {total}\n".write(stdout()).dispose().ignore();
     let code = with_runner(Sim!::new(), |&mut rt| -> u32 { demo(&mut rt) });
-    f"code {code}\n".write(stdout()).dispose();
+    f"code {code}\n".write(stdout()).dispose().ignore();
     if code == 12u32 && total == 10200u32 { 0 } else { 1 }
 }

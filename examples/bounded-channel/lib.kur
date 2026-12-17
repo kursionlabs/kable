@@ -120,7 +120,7 @@ fn main() -> i32 {
         let mut items = items;
         let remaining = &mut items.len();
         items.dispose();
-        f"sum={sum} (in order), producer's last send at t={sent_at}, consumer done at t={end}, left over {remaining}\n".write(stdout()).dispose();
+        f"sum={sum} (in order), producer's last send at t={sent_at}, consumer done at t={end}, left over {remaining}\n".write(stdout()).dispose().ignore();
         if sum == 36u32 && remaining == 0usize && closed { 0i32 } else { 1i32 }
     })
 }

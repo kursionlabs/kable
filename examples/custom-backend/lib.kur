@@ -103,7 +103,7 @@ fn main() -> i32 {
             let mut n = 0u32;
             while n < 3u32 {
                 match run(&mut lane, take()) {
-                    Done(message) => { let t = &mut lane.now(); f"took {message} at t={t}\n".write(stdout()).dispose(); sum = sum + (message as u32); },
+                    Done(message) => { let t = &mut lane.now(); f"took {message} at t={t}\n".write(stdout()).dispose().ignore(); sum = sum + (message as u32); },
                     Failed(code) => (),
                     Cancelled => (),
                 }
@@ -117,7 +117,7 @@ fn main() -> i32 {
         let sum = &mut scope.collect(&mut rt, consumer);
         let end = &mut rt.now();
         scope.close();
-        f"sum={sum}, the last take was cut at t={end}\n".write(stdout()).dispose();
+        f"sum={sum}, the last take was cut at t={end}\n".write(stdout()).dispose().ignore();
         if a == 0u32 && sum == 600u32 && end == 55u64 { 0i32 } else { 1i32 }
     })
 }

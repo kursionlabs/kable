@@ -35,7 +35,7 @@ fn main() -> i32 {
         let c = spawn(&mut scope, &mut rt, |&mut lane| -> i32 { work(&mut lane, 50u64, 0i32) });
         let first = first_of(&mut rt, &a, &b, &c);
         let t = &mut rt.now();
-        f"worker {first} ended first, at t={t}\n".write(stdout()).dispose();
+        f"worker {first} ended first, at t={t}\n".write(stdout()).dispose().ignore();
         // Cancel the two that were not first (all three are asked; one already ended, so asking is a no-op).
         &a.cancel(&mut rt);
         &b.cancel(&mut rt);
@@ -44,7 +44,7 @@ fn main() -> i32 {
         let rb = &mut scope.collect(&mut rt, b);
         let rc = &mut scope.collect(&mut rt, c);
         let end = &mut rt.now();
-        f"results: {ra} {rb} {rc}, done at t={end}\n".write(stdout()).dispose();
+        f"results: {ra} {rb} {rc}, done at t={end}\n".write(stdout()).dispose().ignore();
         scope.close();
         if first == 1u32 && t == 10u64 && ra == -1i32 && rb == 7i32 && rc == -1i32 && end == 10u64 { 0i32 } else { 1i32 }
     })

@@ -90,7 +90,7 @@ fn main() -> i32 {
         let mut free = free;
         let back = &mut free.len();
         free.dispose();
-        f"4 served, 1 gave up: {outcome} (41 = yes), done at t={end}, connections back in the pool: {back}\n".write(stdout()).dispose();
+        f"4 served, 1 gave up: {outcome} (41 = yes), done at t={end}, connections back in the pool: {back}\n".write(stdout()).dispose().ignore();
         if outcome == 41u32 && end == 40u64 && back == 2usize { 0i32 } else { 1i32 }
     })
 }
