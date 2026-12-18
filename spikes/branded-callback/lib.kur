@@ -44,7 +44,7 @@ fn drive(mutex: Mutex['m, u32], guarded: Guarded!['m, u32], owner: Exclusive!['m
 }
 
 fn main() -> i32 {
-    let exists 'm. (mutex, owner, guarded) = Mutex::new(0u32);
+    let exists 'm. (mutex, owner, guarded) = std::sync::mutex(0u32);
     if drive(mutex, guarded, owner) == 2000u32 { 0 } else { 1 }
 }
 
@@ -57,7 +57,7 @@ forall 'm, 'a, 'b.
 struct Trigger! { raw: *u8, root: *u8, mutex: Mutex['m, u32], guarded: Guarded!['m, u32] }
 
 fn open_trigger() -> exists 'm, 'a, 'b. Trigger!['m, 'a, 'b] {
-    let exists 'm. (mutex, owner, guarded) = Mutex::new(0u32);
+    let exists 'm. (mutex, owner, guarded) = std::sync::mutex(0u32);
     let exists 'a, 'b. (reader, rest, join) = owner.split();
     let raw = HeapAllocator::alloc(sizeof[Ctx!['m, 'a]]()).into_raw();
     unsafe *(unsafe (raw as *Ctx!['m, 'a])) = Ctx!.{ mutex, reader };
