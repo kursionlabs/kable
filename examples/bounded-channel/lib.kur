@@ -15,6 +15,7 @@ use std::io::stdout;
 use std::option::Option;
 use std::process::trap;
 use sync::{Shared, State!};
+use std::io::printf;
 
 struct Chan! { items: OwnedVec![u32], capacity: usize, closed: bool }
 
@@ -120,7 +121,7 @@ fn main() -> i32 {
         var items = items;
         let remaining = items.@len();
         items.dispose();
-        f"sum={sum} (in order), producer's last send at t={sent_at}, consumer done at t={end}, left over {remaining}\n".write(stdout()).dispose().ignore();
+        printf(f"sum={sum} (in order), producer's last send at t={sent_at}, consumer done at t={end}, left over {remaining}\n");
         if sum == 36u32 && remaining == 0usize && closed { 0i32 } else { 1i32 }
     })
 }

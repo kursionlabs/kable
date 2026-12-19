@@ -9,6 +9,7 @@ use std::option::{Option, Result};
 use std::process::Args;
 use std::str::Str;
 use std::parse::parse_all;
+use std::io::eprintf;
 
 fn home(@runner: Runner!, metrics: Metrics, @request: Request!) -> Response! {
     Response!::text(200, "Kable\n")
@@ -141,11 +142,11 @@ fn main(args: Args) -> i32 {
         let (listener, port) = match run(@runner, listen_at(address, port)).result() {
             Ok(opened) => opened,
             Err(code) => {
-                f"kable: cannot listen (error {code})\n".write(stderr()).dispose().ignore();
+                eprintf(f"kable: cannot listen (error {code})\n");
                 return 1i32;
             },
         };
-        match f"Listening on http://{host}:{port}\n".write(stdout()).dispose() {
+        match stdout().writef(f"Listening on http://{host}:{port}\n").dispose() {
             Ok(done) => (),
             Err(error) => {
                 error.dispose();

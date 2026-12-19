@@ -4,6 +4,7 @@ use runtime::{run, sleep, with_runner, open_scope, Runner!, Scope!, Job!};
 use sim::Sim!;
 use std::io::stdout;
 use std::fmt::Write;
+use std::io::printf;
 fn main() -> i32 {
     // A job made on runner B leaves it (finished, uncollected) with its scope.
     let pair = with_runner(Sim!::new(), |@b| -> exists 's. (Scope!['s], Job![u32, 's]) {
@@ -22,9 +23,9 @@ fn main() -> i32 {
         let x = spawn_fiber(@mine, @a, |@r| -> u32 { run(@r, sleep(5u64)); 9u32 });
         // Collecting B's job on A frees A's fiber X.
         let v = scope.@collect(@a, job);
-        f"collected {v}\n".write(stdout()).dispose().ignore();
+        printf(f"collected {v}\n");
         let w = mine.@collect(@a, x);
-        f"collected {w}\n".write(stdout()).dispose().ignore();
+        printf(f"collected {w}\n");
         scope.close();
         mine.close();
         0i32

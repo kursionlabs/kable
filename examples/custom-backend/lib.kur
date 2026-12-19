@@ -11,6 +11,7 @@ use std::collections::vec::OwnedVec!;
 use std::fmt::Write;
 use std::io::stdout;
 use std::option::Option;
+use std::io::printf;
 
 fn kind_put() -> u32 { 200u32 }
 fn kind_take() -> u32 { 201u32 }
@@ -103,7 +104,7 @@ fn main() -> i32 {
             var n = 0u32;
             while n < 3u32 {
                 match run(@lane, take()) {
-                    Done(message) => { let t = lane.@now(); f"took {message} at t={t}\n".write(stdout()).dispose().ignore(); sum = sum + (message as u32); },
+                    Done(message) => { let t = lane.@now(); printf(f"took {message} at t={t}\n"); sum = sum + (message as u32); },
                     Failed(code) => (),
                     Cancelled => (),
                 }
@@ -117,7 +118,7 @@ fn main() -> i32 {
         let sum = scope.@collect(@rt, consumer);
         let end = rt.@now();
         scope.close();
-        f"sum={sum}, the last take was cut at t={end}\n".write(stdout()).dispose().ignore();
+        printf(f"sum={sum}, the last take was cut at t={end}\n");
         if a == 0u32 && sum == 600u32 && end == 55u64 { 0i32 } else { 1i32 }
     })
 }

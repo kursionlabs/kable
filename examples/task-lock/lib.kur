@@ -7,6 +7,7 @@ use std::io::stdout;
 use runtime::{Outcome, run, sleep, with_runner, Runner!};
 use std::process::trap;
 use sync::{Shared, State!};
+use std::io::printf;
 
 forall 'k.
 fn bump(@runner: Runner!, counter: Shared[u32, 'k]) {
@@ -64,11 +65,11 @@ fn main() -> i32 {
         let exists 'k. (state, counter) = State!::open(@runner, 0u32);
         fan_out(@runner, counter, 50);
         let total = state.into_inner(@runner);
-        f"count={total}\n".write(stdout()).dispose().ignore();
+        printf(f"count={total}\n");
         let exists 'f. (fair, tally) = State!::open(@runner, Tally.{ hog: 0, saw: 0 });
         contend(@runner, tally);
         let outcome = fair.into_inner(@runner);
-        f"waited={outcome.saw} of {outcome.hog}\n".write(stdout()).dispose().ignore();
+        printf(f"waited={outcome.saw} of {outcome.hog}\n");
         // A fair lock serves the latecomer after the round in progress; a barging one
         // lets the hog take every round first.
         if total == 50 && outcome.saw < 10 { 0i32 } else { 1i32 }

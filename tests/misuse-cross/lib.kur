@@ -2,6 +2,7 @@ use runtime::{run, sleep, with_runner, Runner!};
 use sim::Sim!;
 use std::io::stdout;
 use std::fmt::Write;
+use std::io::printf;
 fn main() -> i32 {
     with_runner(Sim!::new(), |@rt| -> i32 {
         let outer = rt.@bound(20u64);
@@ -12,7 +13,7 @@ fn main() -> i32 {
         // The outer 20ms bound should still cut this 100ms sleep.
         let status = match run(@rt, sleep(100u64)) { Done(u) => 0i32, Failed(code) => code, Cancelled => -1i32 };
         let t = rt.@now();
-        f"status {status} at t={t}\n".write(stdout()).dispose().ignore();
+        printf(f"status {status} at t={t}\n");
         rt.@unbound(outer);
         0i32
     })

@@ -15,6 +15,7 @@ use std::io::stdout;
 use std::option::Result;
 use std::process::trap;
 use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write, Listener!, Read!, Socket!, Write!};
+use std::io::printf;
 
 // ------------------------------------------------------------------ stackful --
 
@@ -176,7 +177,7 @@ fn main() -> i32 {
         run(@rt, close_listener(l2));
         scope.close();
         let open = match run(@rt, open_sockets()) { Done(n) => n, Failed(code) => 99usize, Cancelled => 99usize };
-        f"fiber echo: {fiber_echoed} bytes, client got {fiber_got}; plan echo: {plan_echoed} bytes, client got {plan_got}; sockets left open: {open}\n".write(stdout()).dispose().ignore();
+        printf(f"fiber echo: {fiber_echoed} bytes, client got {fiber_got}; plan echo: {plan_echoed} bytes, client got {plan_got}; sockets left open: {open}\n");
         if fiber_echoed == 11u32 && fiber_got == 11u32 && plan_echoed == 11u32 && plan_got == 11u32 && open == 0usize { 0i32 } else { 1i32 }
     })
 }

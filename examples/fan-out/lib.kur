@@ -10,6 +10,7 @@ use runtime::{job_done, open_scope, run, select, sleep, with_runner, Job!, Runne
 use sim::Sim!;
 use std::fmt::Write;
 use std::io::stdout;
+use std::io::printf;
 
 /// Works for `ms`, then reports `code` (0 is success). A cancelled worker reports -1.
 fn work(@rt: Runner!, ms: u64, code: i32) -> i32 {
@@ -35,7 +36,7 @@ fn main() -> i32 {
         let c = spawn(@scope, @rt, |@lane| -> i32 { work(@lane, 50u64, 0i32) });
         let first = first_of(@rt, &a, &b, &c);
         let t = rt.@now();
-        f"worker {first} ended first, at t={t}\n".write(stdout()).dispose().ignore();
+        printf(f"worker {first} ended first, at t={t}\n");
         // Cancel the two that were not first (all three are asked; one already ended, so asking is a no-op).
         a.&cancel(@rt);
         b.&cancel(@rt);
@@ -44,7 +45,7 @@ fn main() -> i32 {
         let rb = scope.@collect(@rt, b);
         let rc = scope.@collect(@rt, c);
         let end = rt.@now();
-        f"results: {ra} {rb} {rc}, done at t={end}\n".write(stdout()).dispose().ignore();
+        printf(f"results: {ra} {rb} {rc}, done at t={end}\n");
         scope.close();
         if first == 1u32 && t == 10u64 && ra == -1i32 && rb == 7i32 && rc == -1i32 && end == 10u64 { 0i32 } else { 1i32 }
     })

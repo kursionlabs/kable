@@ -16,6 +16,7 @@ use std::io::stdout;
 use std::option::Result;
 use std::process::trap;
 use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write, Socket!};
+use std::io::printf;
 
 fn socket_of(r: Result[Socket!, i32]) -> Socket! { match r { Ok(s) => s, Err(e) => trap() } }
 
@@ -149,7 +150,7 @@ fn main() -> i32 {
         let got = scope.@collect(@rt, user);
         scope.close();
         let open = match run(@rt, open_sockets()) { Done(n) => n, Failed(code) => 99usize, Cancelled => 99usize };
-        f"client sent 12 and got {got} back; server echoed {echoed}; proxy moved {moved}; sockets left open: {open}\n".write(stdout()).dispose().ignore();
+        printf(f"client sent 12 and got {got} back; server echoed {echoed}; proxy moved {moved}; sockets left open: {open}\n");
         if got == 12u32 && echoed == 12u32 && moved == 24u32 && open == 0usize { 0i32 } else { 1i32 }
     })
 }

@@ -6,6 +6,7 @@ use runtime::{open_scope, run, sleep, with_runner, Outcome, Runner!};
 use std::fmt::Write;
 use std::io::stdout;
 use uvio::Uvio;
+use std::io::printf;
 
 /// 0 when the sleep ran its course, 1 when it was cancelled.
 fn nap(@rt: Runner!, ms: u64) -> u32 {
@@ -30,7 +31,7 @@ fn main() -> i32 {
         // The slow task is parked on a 30 second sleep; cancel ends it now.
         slow.&cancel(@rt);
         let second = scope.@collect(@rt, slow);
-        f"quick={first} slow={second}\n".write(stdout()).dispose().ignore();
+        printf(f"quick={first} slow={second}\n");
 
         // A task that waits on another from inside, and a cancelled task that is cancelled again by
         // each later wait it starts.
@@ -39,7 +40,7 @@ fn main() -> i32 {
         stubborn.&cancel(@rt);
         let total = scope.@collect(@rt, stubborn);
         let inside = scope.@collect(@rt, outer);
-        f"nested={inside} stubborn={total}\n".write(stdout()).dispose().ignore();
+        printf(f"nested={inside} stubborn={total}\n");
 
         // Cancelling a task parked in collect cancels the task it waits for.
         let parent = spawn(@scope, @rt, |@lane| -> u32 { nested(@lane, 30000u64) });
@@ -47,7 +48,7 @@ fn main() -> i32 {
         run(@rt, sleep(20u64));
         parent.&cancel(@rt);
         let propagated = scope.@collect(@rt, parent);
-        f"propagated={propagated}\n".write(stdout()).dispose().ignore();
+        printf(f"propagated={propagated}\n");
 
         // One budget covers every wait inside it.
         let budget = spawn(@scope, @rt, |@lane| -> u32 {
@@ -55,7 +56,7 @@ fn main() -> i32 {
         });
         let spent = scope.@collect(@rt, budget);
         let roomy = rt.@within(5000u64, |@lane| -> u32 { nap(@lane, 10u64) });
-        f"spent={spent} roomy={roomy}\n".write(stdout()).dispose().ignore();
+        printf(f"spent={spent} roomy={roomy}\n");
         scope.close();
         if first == 0u32 && second == 1u32 && inside == 10u32 && total == 2u32 && propagated == 11u32 && spent == 2u32 && roomy == 0u32 {
             0i32

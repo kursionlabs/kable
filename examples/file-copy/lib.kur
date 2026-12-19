@@ -12,6 +12,7 @@ use std::parse::parse_all;
 use std::process::Args;
 use std::str::Str;
 use uvio::Uvio;
+use std::io::eprintf;
 
 fn path(text: Str['static]) -> Buffer! { Buffer!::new().write_static(text).write_byte(0u8) }
 
@@ -25,7 +26,7 @@ fn transfer(@rt: Runner!, &input: File!, &output: File!, length: u64, budget: Op
             Done(n) => n,
             Failed(code) => {
                 chunk.dispose();
-                f"file-copy: read failed ({code})\n".write(stderr()).dispose().ignore();
+                eprintf(f"file-copy: read failed ({code})\n");
                 return false;
             },
             Cancelled => {
@@ -43,7 +44,7 @@ fn transfer(@rt: Runner!, &input: File!, &output: File!, length: u64, budget: Op
             Some(ms) => if ms == 0u64 {
                 // A budget of nothing is spent before the write could start.
                 chunk.dispose();
-                f"file-copy: write timed out after {offset} bytes\n".write(stderr()).dispose().ignore();
+                eprintf(f"file-copy: write timed out after {offset} bytes\n");
                 return false;
             },
             None => (),
@@ -54,19 +55,19 @@ fn transfer(@rt: Runner!, &input: File!, &output: File!, length: u64, budget: Op
         back.dispose();
         match sent {
             Done(n) => if n != count {
-                f"file-copy: write failed after {offset} bytes (short write)\n".write(stderr()).dispose().ignore();
+                eprintf(f"file-copy: write failed after {offset} bytes (short write)\n");
                 return false;
             },
             Failed(code) => {
-                f"file-copy: write failed after {offset} bytes ({code})\n".write(stderr()).dispose().ignore();
+                eprintf(f"file-copy: write failed after {offset} bytes ({code})\n");
                 return false;
             },
             // The budget ran out, unless the whole task was asked to stop.
             Cancelled => {
                 if !(rt.@cancelled()) {
-                    f"file-copy: write timed out after {offset} bytes\n".write(stderr()).dispose().ignore();
+                    eprintf(f"file-copy: write timed out after {offset} bytes\n");
                 } else {
-                    f"file-copy: write failed after {offset} bytes (cancelled)\n".write(stderr()).dispose().ignore();
+                    eprintf(f"file-copy: write failed after {offset} bytes (cancelled)\n");
                 }
                 return false;
             },
@@ -81,7 +82,7 @@ fn copy(@rt: Runner!, source: Str['static], destination: Str['static], budget: O
     named.dispose();
     let input = match opened {
         Done(file) => file,
-        Failed(code) => { f"file-copy: opening source failed ({code})\n".write(stderr()).dispose().ignore(); return 1; },
+        Failed(code) => { eprintf(f"file-copy: opening source failed ({code})\n"); return 1; },
         Cancelled => { eprint("file-copy: opening source cancelled\n").ignore(); return 1; },
     };
     let (created, named) = run(@rt, open(path(destination), Mode::Create));
@@ -90,7 +91,7 @@ fn copy(@rt: Runner!, source: Str['static], destination: Str['static], budget: O
         Done(file) => file,
         Failed(code) => {
             run(@rt, close(input));
-            f"file-copy: creating destination failed ({code})\n".write(stderr()).dispose().ignore();
+            eprintf(f"file-copy: creating destination failed ({code})\n");
             return 1;
         },
         Cancelled => {
@@ -104,7 +105,7 @@ fn copy(@rt: Runner!, source: Str['static], destination: Str['static], budget: O
         Err(code) => {
             run(@rt, close(input));
             run(@rt, close(output));
-            f"file-copy: sizing source failed ({code})\n".write(stderr()).dispose().ignore();
+            eprintf(f"file-copy: sizing source failed ({code})\n");
             return 1;
         },
     };
@@ -113,7 +114,7 @@ fn copy(@rt: Runner!, source: Str['static], destination: Str['static], budget: O
     let closed = run(@rt, close(output));
     match closed {
         Done(unit) => (),
-        Failed(code) => { f"file-copy: closing destination failed ({code})\n".write(stderr()).dispose().ignore(); return 1; },
+        Failed(code) => { eprintf(f"file-copy: closing destination failed ({code})\n"); return 1; },
         Cancelled => { eprint("file-copy: closing destination cancelled\n").ignore(); return 1; },
     }
     if copied { 0 } else { 1 }

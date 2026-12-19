@@ -6,6 +6,7 @@ use std::io::stdout;
 use std::parse::parse_all;
 use std::process::Args;
 use uvio::Uvio;
+use std::io::printf;
 
 /// Counts the tasks beneath this one, parking in every collect on the way down.
 fn chain(@rt: Runner!, depth: u32) -> u32 {
@@ -34,7 +35,7 @@ fn main(args: Args) -> i32 {
         let root = spawn(@scope, @rt, |@lane| -> u32 { chain(@lane, depth) });
         let count = scope.@collect(@rt, root);
         scope.close();
-        f"tasks={count}\n".write(stdout()).dispose().ignore();
+        printf(f"tasks={count}\n");
         if count == depth + 1u32 { 0i32 } else { 1i32 }
     })
 }

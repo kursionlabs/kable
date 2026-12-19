@@ -9,6 +9,7 @@ use std::io::{eprint, stderr, stdout};
 use std::option::Result;
 use tcp::{accept, close, close_listener, listen, read, write, Listener!, Socket!};
 use uvio::Uvio;
+use std::io::{eprintf, printf};
 
 /// Serves one connection. Every value has one owner at every line.
 fn serve(@rt: Runner!, socket: Socket!) {
@@ -31,9 +32,9 @@ fn serve(@rt: Runner!, socket: Socket!) {
                 },
                 Some(index) => {
                     let end = index + 1usize;
-                    let line = f"{span.take(end)}".write(&access, Buffer!::with_capacity(end));
+                    let line = Buffer!::with_capacity(end).writef_with(&access, f"{span.take(end)}");
                     let rest = span.skip(end);
-                    let tail = f"{rest}".write(&access, Buffer!::with_capacity(rest.len()));
+                    let tail = Buffer!::with_capacity(rest.len()).writef_with(&access, f"{rest}");
                     restore.discharge(access).dispose();
                     pending = tail;
                     let total = line.&len();
@@ -58,7 +59,7 @@ fn serve(@rt: Runner!, socket: Socket!) {
         }
     }
     let length = pending.&len();
-    f"Closed session with {length} buffered bytes.\n".write(stderr()).dispose().ignore();
+    eprintf(f"Closed session with {length} buffered bytes.\n");
     pending.dispose();
     run(@rt, close(socket));
 }
@@ -80,11 +81,11 @@ fn main() -> i32 {
         let (listener, port) = match run(@rt, listen(0u16)).result() {
             Ok(opened) => opened,
             Err(code) => {
-                f"socket-session: cannot listen (error {code})\n".write(stderr()).dispose().ignore();
+                eprintf(f"socket-session: cannot listen (error {code})\n");
                 return 1i32;
             },
         };
-        f"Listening on 127.0.0.1:{port}\n".write(stdout()).dispose().ignore();
+        printf(f"Listening on 127.0.0.1:{port}\n");
         accept_all(@rt, listener);
         rt.@run_until_idle();
         0i32

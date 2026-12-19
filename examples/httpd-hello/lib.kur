@@ -8,6 +8,7 @@ use runtime::{run, sleep, with_runner, Runner!};
 use httpd::{Request!, Response!};
 use httpd::router::{Router!, serve_routes};
 use tcp::listen;
+use std::io::{eprintf, printf};
 
 fn hello(@runner: Runner!, nothing: (), @request: Request!) -> Response! {
     Response!::text(200, "Hello from Kable!\n")
@@ -52,7 +53,7 @@ fn upload(@runner: Runner!, nothing: (), @request: Request!) -> Response! {
         }
     }
     if failure != 0 { return Response!::rejected(failure); }
-    Response!::bytes(f"bytes={total} sum={sum}\n".write(Buffer!::new()), "text/plain")
+    Response!::bytes(Buffer!::new().writef(f"bytes={total} sum={sum}\n"), "text/plain")
 }
 
 fn main() -> i32 {
@@ -60,11 +61,11 @@ fn main() -> i32 {
         let (listener, port) = match run(@runner, listen(0u16)).result() {
             Ok(opened) => opened,
             Err(code) => {
-                f"httpd-hello: cannot listen (libuv error {code})\n".write(stderr()).dispose().ignore();
+                eprintf(f"httpd-hello: cannot listen (libuv error {code})\n");
                 return 1;
             },
         };
-        f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().ignore();
+        printf(f"Listening on http://127.0.0.1:{port}\n");
         let router = Router!::new().get("/", hello).get("/delay", delay).post("/echo", echo).post("/upload", upload);
         serve_routes(@runner, listener, (), router);
         0

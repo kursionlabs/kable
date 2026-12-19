@@ -14,6 +14,7 @@ use std::io::stdout;
 use std::option::Option;
 use std::process::trap;
 use sync::{Shared, State!};
+use std::io::printf;
 
 struct Pool! { free: OwnedVec![u32] }
 
@@ -90,7 +91,7 @@ fn main() -> i32 {
         var free = free;
         let back = free.@len();
         free.dispose();
-        f"4 served, 1 gave up: {outcome} (41 = yes), done at t={end}, connections back in the pool: {back}\n".write(stdout()).dispose().ignore();
+        printf(f"4 served, 1 gave up: {outcome} (41 = yes), done at t={end}, connections back in the pool: {back}\n");
         if outcome == 41u32 && end == 40u64 && back == 2usize { 0i32 } else { 1i32 }
     })
 }
