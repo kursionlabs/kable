@@ -1193,7 +1193,6 @@ kind="executable"
 entry="main"
 
 [dependencies.std]
-path="{(ROOT / '../kursal/lib/std').resolve()}"
 
 [dependencies.runtime]
 path="{ROOT / 'lib/runtime'}"
@@ -1377,7 +1376,6 @@ kind="executable"
 entry="main"
 
 [dependencies.std]
-path="{(ROOT / '../kursal/lib/std').resolve()}"
 
 [dependencies.runtime]
 path="{ROOT / 'lib/runtime'}"

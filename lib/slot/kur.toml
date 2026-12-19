@@ -3,4 +3,3 @@ name="slot"
 source_root="."
 
 [dependencies.std]
-path="../../../kursal/lib/std"

@@ -4,4 +4,3 @@ source_root="."
 c_sources=["native/serial.c"]
 
 [dependencies.std]
-path="../../../kursal/lib/std"

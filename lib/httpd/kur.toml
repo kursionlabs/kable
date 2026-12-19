@@ -5,7 +5,6 @@ c_sources=["native/httpd.c", "native/request.c"]
 link_flags=["-lllhttp"]
 
 [dependencies.std]
-path="../../../kursal/lib/std"
 
 [dependencies.slot]
 path="../slot"

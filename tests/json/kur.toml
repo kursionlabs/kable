@@ -5,7 +5,6 @@ kind="executable"
 entry="main"
 
 [dependencies.std]
-path="../../../kursal/lib/std"
 
 [dependencies.json]
 path="../../lib/json"
