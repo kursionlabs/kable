@@ -11,12 +11,12 @@ use tcp::{accept, close, close_listener, listen, read, write, Listener!, Socket!
 use uvio::Uvio;
 
 /// Serves one connection. Every value has one owner at every line.
-fn serve(&mut rt: Runner!, socket: Socket!) {
+fn serve(@rt: Runner!, socket: Socket!) {
     let mut pending = Buffer!::new();
     let mut retried = false;
     let mut open = true;
     while open {
-        let (done, timer, winner) = run(&mut rt, select(read(&socket, Buffer!::with_capacity(4096usize)), sleep(1000u64)));
+        let (done, timer, winner) = run(@rt, select(read(&socket, Buffer!::with_capacity(4096usize)), sleep(1000u64)));
         let (count, bytes) = done;
         let got = match count { Done(n) => n, Failed(code) => 0usize, Cancelled => 0usize, };
         let failed = match count { Done(n) => false, Failed(code) => true, Cancelled => true, };
@@ -27,7 +27,7 @@ fn serve(&mut rt: Runner!, socket: Socket!) {
             match span.rfind_byte(&access, b'\n') {
                 None => {
                     pending = restore.discharge(access);
-                    if &pending.len() > 16384usize { open = false; }
+                    if pending.&len() > 16384usize { open = false; }
                 },
                 Some(index) => {
                     let end = index + 1usize;
@@ -36,8 +36,8 @@ fn serve(&mut rt: Runner!, socket: Socket!) {
                     let tail = f"{rest}".write(&access, Buffer!::with_capacity(rest.len()));
                     restore.discharge(access).dispose();
                     pending = tail;
-                    let total = &line.len();
-                    let (sent, echoed) = run(&mut rt, write(&socket, line));
+                    let total = line.&len();
+                    let (sent, echoed) = run(@rt, write(&socket, line));
                     echoed.dispose();
                     let all = match sent { Done(n) => n == total, Failed(code) => false, Cancelled => false, };
                     if !all { open = false; }
@@ -57,27 +57,27 @@ fn serve(&mut rt: Runner!, socket: Socket!) {
             }
         }
     }
-    let length = &pending.len();
+    let length = pending.&len();
     f"Closed session with {length} buffered bytes.\n".write(stderr()).dispose().ignore();
     pending.dispose();
-    run(&mut rt, close(socket));
+    run(@rt, close(socket));
 }
 
 /// Accepts connections and serves each as its own task.
-fn accept_all(&mut rt: Runner!, listener: Listener!) {
+fn accept_all(@rt: Runner!, listener: Listener!) {
     let mut serving = true;
     while serving {
-        match run(&mut rt, accept(&listener)).result() {
-            Ok(socket) => { spawn_detached(&mut rt, |&mut lane| serve(&mut lane, socket)); },
+        match run(@rt, accept(&listener)).result() {
+            Ok(socket) => { spawn_detached(@rt, |@lane| serve(@lane, socket)); },
             Err(code) => { serving = false; },
         }
     }
-    run(&mut rt, close_listener(listener));
+    run(@rt, close_listener(listener));
 }
 
 fn main() -> i32 {
-    with_runner(Uvio::new(), |&mut rt| -> i32 {
-        let (listener, port) = match run(&mut rt, listen(0u16)).result() {
+    with_runner(Uvio::new(), |@rt| -> i32 {
+        let (listener, port) = match run(@rt, listen(0u16)).result() {
             Ok(opened) => opened,
             Err(code) => {
                 f"socket-session: cannot listen (error {code})\n".write(stderr()).dispose().ignore();
@@ -85,8 +85,8 @@ fn main() -> i32 {
             },
         };
         f"Listening on 127.0.0.1:{port}\n".write(stdout()).dispose().ignore();
-        accept_all(&mut rt, listener);
-        &mut rt.run_until_idle();
+        accept_all(@rt, listener);
+        rt.@run_until_idle();
         0i32
     })
 }

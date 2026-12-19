@@ -20,76 +20,76 @@ struct Chan! { items: OwnedVec![u32], capacity: usize, closed: bool }
 
 /// Sends `value`, waiting while the channel is full. False if the channel was closed.
 forall 'k.
-fn send(&mut rt: Runner!, chan: Shared[Chan!, 'k], value: u32) -> bool {
-    let mut token = match chan.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    let mut full = chan.update(&mut token, &mut |&mut c| (&mut c.items.len()) >= c.capacity && !c.closed);
+fn send(@rt: Runner!, chan: Shared[Chan!, 'k], value: u32) -> bool {
+    let mut token = match chan.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    let mut full = chan.update(@token, @|@c| (c.items.@len()) >= c.capacity && !c.closed);
     while full {
-        let (back, how) = chan.wait(&mut rt, token);
+        let (back, how) = chan.wait(@rt, token);
         token = back;
         match how { Done(unit) => (), Failed(code) => trap(), Cancelled => trap() }
-        full = chan.update(&mut token, &mut |&mut c| (&mut c.items.len()) >= c.capacity && !c.closed);
+        full = chan.update(@token, @|@c| (c.items.@len()) >= c.capacity && !c.closed);
     }
-    let open = chan.update(&mut token, &mut |&mut c| !c.closed);
+    let open = chan.update(@token, @|@c| !c.closed);
     if open {
-        chan.update(&mut token, &mut |&mut c| { &mut c.items.push(value); });
-        chan.notify_all(&mut rt, &token);
+        chan.update(@token, @|@c| { c.items.@push(value); });
+        chan.notify_all(@rt, &token);
     }
-    chan.unlock(&mut rt, token);
+    chan.unlock(@rt, token);
     open
 }
 
 /// Takes the oldest item, waiting while the channel is empty. `None` once it is closed and drained.
 forall 'k.
-fn recv(&mut rt: Runner!, chan: Shared[Chan!, 'k]) -> Option[u32] {
-    let mut token = match chan.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    let mut idle = chan.update(&mut token, &mut |&mut c| (&mut c.items.len()) == 0usize && !c.closed);
+fn recv(@rt: Runner!, chan: Shared[Chan!, 'k]) -> Option[u32] {
+    let mut token = match chan.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    let mut idle = chan.update(@token, @|@c| (c.items.@len()) == 0usize && !c.closed);
     while idle {
-        let (back, how) = chan.wait(&mut rt, token);
+        let (back, how) = chan.wait(@rt, token);
         token = back;
         match how { Done(unit) => (), Failed(code) => trap(), Cancelled => trap() }
-        idle = chan.update(&mut token, &mut |&mut c| (&mut c.items.len()) == 0usize && !c.closed);
+        idle = chan.update(@token, @|@c| (c.items.@len()) == 0usize && !c.closed);
     }
-    let item = chan.update(&mut token, &mut |&mut c| &mut c.items.remove(0usize));
-    if item.is_some() { chan.notify_all(&mut rt, &token); }
-    chan.unlock(&mut rt, token);
+    let item = chan.update(@token, @|@c| c.items.@remove(0usize));
+    if item.is_some() { chan.notify_all(@rt, &token); }
+    chan.unlock(@rt, token);
     item
 }
 
 forall 'k.
-fn close(&mut rt: Runner!, chan: Shared[Chan!, 'k]) {
-    let mut token = match chan.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    chan.update(&mut token, &mut |&mut c| { c.closed = true; });
-    chan.notify_all(&mut rt, &token);
-    chan.unlock(&mut rt, token);
+fn close(@rt: Runner!, chan: Shared[Chan!, 'k]) {
+    let mut token = match chan.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    chan.update(@token, @|@c| { c.closed = true; });
+    chan.notify_all(@rt, &token);
+    chan.unlock(@rt, token);
 }
 
 /// Sends 1..=count, then closes. Gives the time the last send went through.
 forall 'k.
-fn producer(&mut rt: Runner!, chan: Shared[Chan!, 'k], count: u32) -> u32 {
+fn producer(@rt: Runner!, chan: Shared[Chan!, 'k], count: u32) -> u32 {
     let mut next = 1u32;
     while next <= count {
-        send(&mut rt, chan, next);
+        send(@rt, chan, next);
         next = next + 1u32;
     }
-    let done = (&mut rt.now()) as u32;
-    close(&mut rt, chan);
+    let done = (rt.@now()) as u32;
+    close(@rt, chan);
     done
 }
 
 /// Takes items, 10 ms apart, until the end. Gives the sum, and keeps the order check in the high bits.
 forall 'k.
-fn consumer(&mut rt: Runner!, chan: Shared[Chan!, 'k]) -> u32 {
+fn consumer(@rt: Runner!, chan: Shared[Chan!, 'k]) -> u32 {
     let mut sum = 0u32;
     let mut last = 0u32;
     let mut ordered = true;
     let mut live = true;
     while live {
-        match recv(&mut rt, chan) {
+        match recv(@rt, chan) {
             Some(item) => {
                 if item != last + 1u32 { ordered = false; }
                 last = item;
                 sum = sum + item;
-                run(&mut rt, sleep(10u64));
+                run(@rt, sleep(10u64));
             },
             None => { live = false; },
         }
@@ -100,25 +100,25 @@ fn consumer(&mut rt: Runner!, chan: Shared[Chan!, 'k]) -> u32 {
 /// Runs the pair (a function generic over the brand, since a closure cannot mention a brand opened in
 /// its own block). Gives when the producer's last send went through, the consumer's sum, and the end time.
 forall 'k.
-fn session(&mut rt: Runner!, chan: Shared[Chan!, 'k]) -> (u32, u32, u64) {
+fn session(@rt: Runner!, chan: Shared[Chan!, 'k]) -> (u32, u32, u64) {
     let mut exists 's. scope = open_scope();
-    let sender = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { producer(&mut lane, chan, 8u32) });
-    let taker = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { consumer(&mut lane, chan) });
-    let sent_at = &mut scope.collect(&mut rt, sender);
-    let sum = &mut scope.collect(&mut rt, taker);
-    let end = &mut rt.now();
+    let sender = spawn(@scope, @rt, |@lane| -> u32 { producer(@lane, chan, 8u32) });
+    let taker = spawn(@scope, @rt, |@lane| -> u32 { consumer(@lane, chan) });
+    let sent_at = scope.@collect(@rt, sender);
+    let sum = scope.@collect(@rt, taker);
+    let end = rt.@now();
     scope.close();
     (sent_at, sum, end)
 }
 
 fn main() -> i32 {
-    with_runner(Sim!::new(), |&mut rt| -> i32 {
-        let exists 'k. (state, chan) = State!::open(&mut rt, Chan!.{ items: OwnedVec![u32]::new(), capacity: 2usize, closed: false });
-        let (sent_at, sum, end) = session(&mut rt, chan);
-        let left = state.into_inner(&mut rt);
+    with_runner(Sim!::new(), |@rt| -> i32 {
+        let exists 'k. (state, chan) = State!::open(@rt, Chan!.{ items: OwnedVec![u32]::new(), capacity: 2usize, closed: false });
+        let (sent_at, sum, end) = session(@rt, chan);
+        let left = state.into_inner(@rt);
         let { items, capacity, closed } = left;
         let mut items = items;
-        let remaining = &mut items.len();
+        let remaining = items.@len();
         items.dispose();
         f"sum={sum} (in order), producer's last send at t={sent_at}, consumer done at t={end}, left over {remaining}\n".write(stdout()).dispose().ignore();
         if sum == 36u32 && remaining == 0usize && closed { 0i32 } else { 1i32 }

@@ -17,14 +17,14 @@ fn depth(n: u64) -> u64 {
 
 fn main(args: Args) -> i32 {
     let big = match args.bytes(1) { Some(v) => true, None => false };
-    with_runner(Sim!::new(), |&mut rt| -> i32 {
+    with_runner(Sim!::new(), |@rt| -> i32 {
         let mut exists 's. scope = open_scope();
         let job = if big {
-            spawn_sized(&mut scope, &mut rt, 64usize * 1024usize * 1024usize, |&mut r| -> u64 { depth(200000u64) })
+            spawn_sized(@scope, @rt, 64usize * 1024usize * 1024usize, |@r| -> u64 { depth(200000u64) })
         } else {
-            spawn(&mut scope, &mut rt, |&mut r| -> u64 { depth(200000u64) })
+            spawn(@scope, @rt, |@r| -> u64 { depth(200000u64) })
         };
-        let n = &mut scope.collect(&mut rt, job);
+        let n = scope.@collect(@rt, job);
         scope.close();
         if n == 200000u64 { 0i32 } else { 1i32 }
     })

@@ -7,7 +7,7 @@ sits underneath (libuv, or a deterministic simulator). Services such as TCP, fil
 written once, as plans, and work with either.
 
 The flagship application is an HTTP server whose handlers are straight-line code: each connection is a
-fiber on a single-threaded runner, and a handler waits with `run(&mut runner, plan)` while the other
+fiber on a single-threaded runner, and a handler waits with `run(@runner, plan)` while the other
 connections carry on. It uses libuv for sockets and the event loop, and llhttp for incremental HTTP
 request parsing.
 
@@ -71,11 +71,11 @@ drive it through the same five methods:
 ```kursal
 forall Task -> Output.
 trait Plan {
-    fn stage(&mut task: Task, &mut rt: Runner!);               // submit its ops
-    fn watch(&mut task: Task, &mut rt: Runner!, who: usize);   // name the task to wake when they complete
-    fn ready(&mut task: Task, &mut rt: Runner!) -> bool;       // can collect finish without waiting?
-    fn cancel(&mut task: Task, &mut rt: Runner!);              // end it early
-    fn collect(task: Task, &mut rt: Runner!) -> Output;        // consume it, releasing its ops
+    fn stage(@task: Task, @rt: Runner!);               // submit its ops
+    fn watch(@task: Task, @rt: Runner!, who: usize);   // name the task to wake when they complete
+    fn ready(@task: Task, @rt: Runner!) -> bool;       // can collect finish without waiting?
+    fn cancel(@task: Task, @rt: Runner!);              // end it early
+    fn collect(task: Task, @rt: Runner!) -> Output;        // consume it, releasing its ops
 }
 ```
 
@@ -86,17 +86,17 @@ made of two. Plans hold plain op ids, never handles of the runtime, so they are 
 
 ### Two ways to suspend
 
-**Stackful.** A fiber is straight-line code with its own stack. Inside one, `run(&mut rt, plan)` parks
+**Stackful.** A fiber is straight-line code with its own stack. Inside one, `run(@rt, plan)` parks
 the fiber until the plan completes and then returns its value, so a task reads like the steps it takes.
 A fiber is started in a scope, which gives back a `Job!` that must be collected:
 
 ```kursal
 let mut exists 's. scope = open_scope();
-let job = spawn(&mut scope, &mut rt, |&mut lane| -> u32 {
-    let (count, bytes) = run(&mut lane, read(&socket, Buffer!::with_capacity(4096usize)));
+let job = spawn(@scope, @rt, |@lane| -> u32 {
+    let (count, bytes) = run(@lane, read(&socket, Buffer!::with_capacity(4096usize)));
     ...
 });
-let value = &mut scope.collect(&mut rt, job);
+let value = scope.@collect(@rt, job);
 scope.close();
 ```
 
@@ -124,13 +124,13 @@ Code that does not care about the difference writes `.result()`, which folds `Ca
 
 ### Cancellation, budgets and shields
 
-`job.cancel(&mut rt)` asks a task to stop. Its parked wait ends at once, reading as `Cancelled`, and each later wait it starts is cancelled too, so a cancelled task unwinds through ordinary
+`job.cancel(@rt)` asks a task to stop. Its parked wait ends at once, reading as `Cancelled`, and each later wait it starts is cancelled too, so a cancelled task unwinds through ordinary
 control flow. Cancelling a task parked in `collect` cancels the task it waits for. `rt.cancelled()` says
 whether the task was asked to stop.
 
-- `rt.within(ms, |&mut lane| ...)` gives every wait inside it one shared budget; a wait that starts after
+- `rt.within(ms, |@lane| ...)` gives every wait inside it one shared budget; a wait that starts after
   it has run out is cancelled at once. Inside another bound it can only tighten it.
-- `rt.shielded(|&mut lane| ...)` lets the plans it starts finish although the task is cancelled. Use it
+- `rt.shielded(|@lane| ...)` lets the plans it starts finish although the task is cancelled. Use it
   for the one thing that must complete, such as sending a response. It also clears an outer deadline,
   while a `within` inside it still applies.
 - A closure cannot lend what it captured, so code holding a `&socket` uses the guard forms instead:
@@ -142,15 +142,15 @@ whether the task was asked to stop.
 `State!::open(value)` returns an owner and a copyable `Shared` reference under a fresh brand. A task
 takes the write capability with `lock`, which parks while another task holds it and serves waiters in the
 order they asked, and returns it with `unlock`. `update` needs the capability, so two accesses cannot
-overlap, and a nested update is a compile error. `with(&mut rt, &mut |&mut value| ...)` holds the lock for one
+overlap, and a nested update is a compile error. `with(@rt, @|@value| ...)` holds the lock for one
 call that cannot wait. `acquire()` is the same wait as a plan, for a task that is a state machine. The
 wait of `lock` can be cancelled (a deadline or a stop request): it then answers `Cancelled`, the task leaves the
 line, and a token `unlock` had already reserved for it is not lost. `with` shields its wait, since its
 closure must run exactly once; `try_with` is the cancellable form (its closure may go uncalled, and is lent like `with`'s), and answers
 `Cancelled` if the wait was cut short; use it or `lock` where a stuck lock must not hang the task.
 
-Each state also has one condition. `shared.wait(&mut rt, token)` lets go of the lock, parks until
-`notify_one(&mut rt, &token)` or `notify_all` (which take the token by lend, so the notifier holds the lock),
+Each state also has one condition. `shared.wait(@rt, token)` lets go of the lock, parks until
+`notify_one(@rt, &token)` or `notify_all` (which take the token by lend, so the notifier holds the lock),
 then takes the lock again and returns the token with an `Outcome[()]`: `Done` if notified, `Cancelled` if a
 deadline or stop cut the wait first. The token always comes back, so a cut wait unwinds with the lock held.
 Waiters wake in order and must recheck their condition in a loop. `examples/bounded-channel` and
@@ -171,7 +171,7 @@ of the order its tasks run in, so it is instant and repeatable.
 let sim = Sim::new();
 let world = sim.world();                          // a copyable name for the simulator's state
 world.add_file("note.txt", "served from memory\n");
-with_runner(sim, |&mut rt| -> u32 { ... world.raise(15i32); ... })   // deliver SIGTERM
+with_runner(sim, |@rt| -> u32 { ... world.raise(15i32); ... })   // deliver SIGTERM
 ```
 
 [tests/tcp](tests/tcp/lib.kur) and [tests/fsio](tests/fsio/lib.kur) run each scenario on libuv and on
@@ -190,17 +190,17 @@ sent. `httpd::router` maps method and path to handlers, answers 404 and 405 with
 GET, and passes every handler one copyable context.
 
 ```kursal
-fn hello(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
+fn hello(@runner: Runner!, nothing: (), @request: Request!) -> Response! {
     Response!::text(200, "Hello from Kable!\n")
 }
 
-fn delay(&mut runner: Runner!, nothing: (), &mut request: Request!) -> Response! {
-    run(&mut runner, sleep(1000u64));
+fn delay(@runner: Runner!, nothing: (), @request: Request!) -> Response! {
+    run(@runner, sleep(1000u64));
     Response!::text(200, "done\n")
 }
 
 let router = Router!::new().get("/", hello).get("/delay", delay).post("/echo", echo);
-serve_routes(&mut runner, listener, (), router);
+serve_routes(@runner, listener, (), router);
 ```
 
 [examples/httpd-hello](examples/httpd-hello/lib.kur) is the complete program, including a request body
@@ -230,13 +230,13 @@ body in flight (a 413, say) would be answered with a connection reset the client
 
 A handler reads its body one of two ways, and should not mix them:
 
-- `request.body(&mut runner, limit)` reads the whole body up to `limit` bytes. A declared length over
+- `request.body(@runner, limit)` reads the whole body up to `limit` bytes. A declared length over
   the limit is refused with 413 before anything is read.
-- `request.chunk(&mut runner, limit)` returns the next piece, `Some(bytes)` while the body goes on and
+- `request.chunk(@runner, limit)` returns the next piece, `Some(bytes)` while the body goes on and
   `None` at the end, so an upload need not fit in memory. The error in either case is the status to send:
   413 over the limit, 408 when the peer stalls, 400 when it hangs up early.
 
-`request.json(&mut runner, decode)` checks the media type, reads at most 4096 bytes and hands the buffer
+`request.json(@runner, decode)` checks the media type, reads at most 4096 bytes and hands the buffer
 to the decoder. It is the first thing the todo handlers do, so a wrong media type is refused with 415
 before any body is read.
 
@@ -246,8 +246,8 @@ A response body can be pulled from a source as it is sent. A source implements `
 
 ```kursal
 instance ByteSource[Chunks!] {
-    fn pull(&mut source: Chunks!, &mut rt: Runner!) -> Pulled!;    // Bytes(buffer), Eof or Failed
-    fn discard(source: Chunks!, &mut rt: Runner!);                  // let go of it, finished or not
+    fn pull(@source: Chunks!, @rt: Runner!) -> Pulled!;    // Bytes(buffer), Eof or Failed
+    fn discard(source: Chunks!, @rt: Runner!);                  // let go of it, finished or not
 }
 
 stream::stream(head, Option::Some.(length), source)                 // a Response!
@@ -265,7 +265,7 @@ pieces with `fsio::read_at`.
 
 ```kursal
 let config = Config::default().with_idle_ms(2000).with_max_connections(512);
-serve_routes_with(&mut runner, listener, config, (), router);
+serve_routes_with(@runner, listener, config, (), router);
 ```
 
 | Field | Default | Meaning |
@@ -321,11 +321,11 @@ handler reads like the steps it takes:
 
 ```kursal
 forall 'k.
-fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request!) -> Response! {
-    match &mut request.json(&mut runner, decode_as[NewTodo!]) {
+fn create(@runner: Runner!, todos: Shared[Todos!, 'k], @request: Request!) -> Response! {
+    match request.@json(@runner, decode_as[NewTodo!]) {
         Ok(todo) => {
             let mut todo = todo;
-            let id = todos.with(&mut runner, &mut |&mut todos| insert(&mut todos, &todo));
+            let id = todos.with(@runner, @|@todos| insert(@todos, &todo));
             todo.title.destroy();
             Response!::buffered(201, "application/json", Object!::new().field("id", id).encode())
         },
@@ -335,12 +335,12 @@ fn create(&mut runner: Runner!, todos: Shared[Todos!, 'k], &mut request: Request
 ```
 
 `todos.with` holds the lock for one call that cannot wait. A handler that must wait while it holds the
-store takes the capability itself with `todos.lock(&mut runner)`, reads and writes with
-`todos.update(&mut token, &mut |&mut value| ...)`, and returns it with `todos.unlock(&mut runner, token)`. A task that is
+store takes the capability itself with `todos.lock(@runner)`, reads and writes with
+`todos.update(@token, @|@value| ...)`, and returns it with `todos.unlock(@runner, token)`. A task that is
 waiting for the lock is cancelled with the rest on shutdown, and it still takes its turn, so the lock
 never stays held.
 
-Route parameters come from `&mut request.path_param("id", |&bytes| parse_usize(&bytes))`, which lends the
+Route parameters come from `request.@path_param("id", |&bytes| parse_usize(&bytes))`, which lends the
 captured bytes to the parser and returns an optional integer. A named segment matches one nonempty path
 segment. Matching excludes the query string and keeps percent escapes. Routes are tried in the order they
 were added.

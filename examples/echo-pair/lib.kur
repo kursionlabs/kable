@@ -19,17 +19,17 @@ use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write,
 // ------------------------------------------------------------------ stackful --
 
 /// Echoes until end of stream. Gives the byte count.
-fn echo_fiber(&mut rt: Runner!, socket: Socket!) -> u32 {
+fn echo_fiber(@rt: Runner!, socket: Socket!) -> u32 {
     let mut echoed = 0u32;
     let mut live = true;
     while live {
-        let (n, data) = run(&mut rt, read(&socket, Buffer!::with_capacity(64usize)));
+        let (n, data) = run(@rt, read(&socket, Buffer!::with_capacity(64usize)));
         match n {
             Done(count) => {
                 if count == 0usize { data.dispose(); live = false; }
                 else {
                     echoed = echoed + (count as u32);
-                    let (sent, back) = run(&mut rt, write(&socket, data));
+                    let (sent, back) = run(@rt, write(&socket, data));
                     back.dispose();
                 }
             },
@@ -37,7 +37,7 @@ fn echo_fiber(&mut rt: Runner!, socket: Socket!) -> u32 {
             Cancelled => { data.dispose(); live = false; },
         }
     }
-    run(&mut rt, close(socket));
+    run(@rt, close(socket));
     echoed
 }
 
@@ -54,18 +54,18 @@ fn echo_plan(socket: Socket!) -> Echo! {
 
 /// Advances one step if the current operation has finished. Gives the new phase, the count, and whether
 /// the echo is over.
-fn step(&socket: Socket!, phase: Phase!, echoed: u32, &mut rt: Runner!) -> (Phase!, u32, bool) {
+fn step(&socket: Socket!, phase: Phase!, echoed: u32, @rt: Runner!) -> (Phase!, u32, bool) {
     match phase {
         Reading(op) => {
             let mut op = op;
-            if !(&mut op.ready(&mut rt)) { return (Phase!::Reading.(op), echoed, false); }
-            let (n, data) = op.collect(&mut rt);
+            if !(op.@ready(@rt)) { return (Phase!::Reading.(op), echoed, false); }
+            let (n, data) = op.collect(@rt);
             match n {
                 Done(count) => {
                     if count == 0usize { data.dispose(); (Phase!::Finished, echoed, true) }
                     else {
                         let mut next = write(&socket, data);
-                        &mut next.stage(&mut rt);
+                        next.@stage(@rt);
                         (Phase!::Writing.(next), echoed + (count as u32), false)
                     }
                 },
@@ -75,13 +75,13 @@ fn step(&socket: Socket!, phase: Phase!, echoed: u32, &mut rt: Runner!) -> (Phas
         },
         Writing(op) => {
             let mut op = op;
-            if !(&mut op.ready(&mut rt)) { return (Phase!::Writing.(op), echoed, false); }
-            let (n, back) = op.collect(&mut rt);
+            if !(op.@ready(@rt)) { return (Phase!::Writing.(op), echoed, false); }
+            let (n, back) = op.collect(@rt);
             back.dispose();
             match n {
                 Done(count) => {
                     let mut next = read(&socket, Buffer!::with_capacity(64usize));
-                    &mut next.stage(&mut rt);
+                    next.@stage(@rt);
                     (Phase!::Reading.(next), echoed, false)
                 },
                 Failed(code) => (Phase!::Finished, echoed, true),
@@ -93,36 +93,36 @@ fn step(&socket: Socket!, phase: Phase!, echoed: u32, &mut rt: Runner!) -> (Phas
 }
 
 instance Plan[Echo! -> (Socket!, u32)] {
-    fn stage(&mut task: Echo!, &mut rt: Runner!) {
+    fn stage(@task: Echo!, @rt: Runner!) {
         let { socket, phase, echoed } = task;
         match phase { Finished => (), Reading(op) => trap(), Writing(op) => trap() }
         let mut first = read(&socket, Buffer!::with_capacity(64usize));
-        &mut first.stage(&mut rt);
+        first.@stage(@rt);
         task = Echo!.{ socket, phase: Phase!::Reading.(first), echoed };
     }
-    fn watch(&mut task: Echo!, &mut rt: Runner!, who: Waiter) {
-        match &mut task.phase {
-            Reading(op) => { &mut op.watch(&mut rt, who); },
-            Writing(op) => { &mut op.watch(&mut rt, who); },
+    fn watch(@task: Echo!, @rt: Runner!, who: Waiter) {
+        match @task.phase {
+            Reading(op) => { op.@watch(@rt, who); },
+            Writing(op) => { op.@watch(@rt, who); },
             Finished => (),
         }
     }
     // Ready advances the machine by one step: a finished operation starts the next one, and only the end
     // is ready. The driver calls `watch` again after each `false`, so the new operation is waited on.
-    fn ready(&mut task: Echo!, &mut rt: Runner!) -> bool {
+    fn ready(@task: Echo!, @rt: Runner!) -> bool {
         let { socket, phase, echoed } = task;
-        let (next, total, over) = step(&socket, phase, echoed, &mut rt);
+        let (next, total, over) = step(&socket, phase, echoed, @rt);
         task = Echo!.{ socket, phase: next, echoed: total };
         over
     }
-    fn cancel(&mut task: Echo!, &mut rt: Runner!) {
-        match &mut task.phase {
-            Reading(op) => { &mut op.cancel(&mut rt); },
-            Writing(op) => { &mut op.cancel(&mut rt); },
+    fn cancel(@task: Echo!, @rt: Runner!) {
+        match @task.phase {
+            Reading(op) => { op.@cancel(@rt); },
+            Writing(op) => { op.@cancel(@rt); },
             Finished => (),
         }
     }
-    fn collect(task: Echo!, &mut rt: Runner!) -> (Socket!, u32) {
+    fn collect(task: Echo!, @rt: Runner!) -> (Socket!, u32) {
         let { socket, phase, echoed } = task;
         match phase { Finished => (), Reading(op) => trap(), Writing(op) => trap() }
         (socket, echoed)
@@ -131,15 +131,15 @@ instance Plan[Echo! -> (Socket!, u32)] {
 
 // -------------------------------------------------------------------- client --
 
-fn client(&mut rt: Runner!, port: u16) -> u32 {
-    let socket = match run(&mut rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
-    let (sent, back) = run(&mut rt, write(&socket, Buffer!::new().write_static("hello, echo")));
+fn client(@rt: Runner!, port: u16) -> u32 {
+    let socket = match run(@rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    let (sent, back) = run(@rt, write(&socket, Buffer!::new().write_static("hello, echo")));
     back.dispose();
-    run(&mut rt, shutdown(&socket));
+    run(@rt, shutdown(&socket));
     let mut collected = Buffer!::with_capacity(64usize);
     let mut live = true;
     while live {
-        let (n, grown) = run(&mut rt, read(&socket, collected));
+        let (n, grown) = run(@rt, read(&socket, collected));
         collected = grown;
         match n {
             Done(count) => { if count == 0usize { live = false; } },
@@ -147,35 +147,35 @@ fn client(&mut rt: Runner!, port: u16) -> u32 {
             Cancelled => { live = false; },
         }
     }
-    let ok = &collected.starts_with(&(), "hello, echo");
-    let got = &collected.len();
+    let ok = collected.&starts_with(&(), "hello, echo");
+    let got = collected.&len();
     collected.dispose();
-    run(&mut rt, close(socket));
+    run(@rt, close(socket));
     if ok { got as u32 } else { 0u32 }
 }
 
 fn main() -> i32 {
-    with_runner(Sim!::new(), |&mut rt| -> i32 {
+    with_runner(Sim!::new(), |@rt| -> i32 {
         let mut exists 's. scope = open_scope();
         // Round one: the echo is a fiber.
-        let (l1, p1) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
-        let c1 = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, p1) });
-        let s1 = match run(&mut rt, accept(&l1)).result() { Ok(s) => s, Err(e) => trap() };
-        let e1 = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { echo_fiber(&mut lane, s1) });
-        let fiber_echoed = &mut scope.collect(&mut rt, e1);
-        let fiber_got = &mut scope.collect(&mut rt, c1);
-        run(&mut rt, close_listener(l1));
+        let (l1, p1) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+        let c1 = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, p1) });
+        let s1 = match run(@rt, accept(&l1)).result() { Ok(s) => s, Err(e) => trap() };
+        let e1 = spawn(@scope, @rt, |@lane| -> u32 { echo_fiber(@lane, s1) });
+        let fiber_echoed = scope.@collect(@rt, e1);
+        let fiber_got = scope.@collect(@rt, c1);
+        run(@rt, close_listener(l1));
         // Round two: the same, with the echo a plan.
-        let (l2, p2) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
-        let c2 = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, p2) });
-        let s2 = match run(&mut rt, accept(&l2)).result() { Ok(s) => s, Err(e) => trap() };
-        let e2 = spawn_plan(&mut scope, &mut rt, echo_plan(s2));
-        let (done, plan_echoed) = &mut scope.collect(&mut rt, e2);
-        run(&mut rt, close(done));
-        let plan_got = &mut scope.collect(&mut rt, c2);
-        run(&mut rt, close_listener(l2));
+        let (l2, p2) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+        let c2 = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, p2) });
+        let s2 = match run(@rt, accept(&l2)).result() { Ok(s) => s, Err(e) => trap() };
+        let e2 = spawn_plan(@scope, @rt, echo_plan(s2));
+        let (done, plan_echoed) = scope.@collect(@rt, e2);
+        run(@rt, close(done));
+        let plan_got = scope.@collect(@rt, c2);
+        run(@rt, close_listener(l2));
         scope.close();
-        let open = match run(&mut rt, open_sockets()) { Done(n) => n, Failed(code) => 99usize, Cancelled => 99usize };
+        let open = match run(@rt, open_sockets()) { Done(n) => n, Failed(code) => 99usize, Cancelled => 99usize };
         f"fiber echo: {fiber_echoed} bytes, client got {fiber_got}; plan echo: {plan_echoed} bytes, client got {plan_got}; sockets left open: {open}\n".write(stdout()).dispose().ignore();
         if fiber_echoed == 11u32 && fiber_got == 11u32 && plan_echoed == 11u32 && plan_got == 11u32 && open == 0usize { 0i32 } else { 1i32 }
     })

@@ -3,17 +3,17 @@ use sim::Sim!;
 use std::io::stdout;
 use std::fmt::Write;
 fn main() -> i32 {
-    with_runner(Sim!::new(), |&mut rt| -> i32 {
-        let outer = &mut rt.bound(20u64);
-        let s = &mut rt.shield();
-        let b = &mut rt.bound(1000u64);
-        &mut rt.unshield(s);
-        &mut rt.unbound(b);
+    with_runner(Sim!::new(), |@rt| -> i32 {
+        let outer = rt.@bound(20u64);
+        let s = rt.@shield();
+        let b = rt.@bound(1000u64);
+        rt.@unshield(s);
+        rt.@unbound(b);
         // The outer 20ms bound should still cut this 100ms sleep.
-        let status = match run(&mut rt, sleep(100u64)) { Done(u) => 0i32, Failed(code) => code, Cancelled => -1i32 };
-        let t = &mut rt.now();
+        let status = match run(@rt, sleep(100u64)) { Done(u) => 0i32, Failed(code) => code, Cancelled => -1i32 };
+        let t = rt.@now();
         f"status {status} at t={t}\n".write(stdout()).dispose().ignore();
-        &mut rt.unbound(outer);
+        rt.@unbound(outer);
         0i32
     })
 }

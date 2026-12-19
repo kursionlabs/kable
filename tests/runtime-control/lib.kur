@@ -9,151 +9,151 @@ fn end(o: Outcome[()]) -> i32 { match o { Done(u) => 0i32, Failed(code) => code,
 struct Nap! { inner: Sleep! }
 
 instance Plan[Nap! -> ()] {
-    fn stage(&mut task: Nap!, &mut rt: Runner!) { &mut task.inner.stage(&mut rt); }
-    fn watch(&mut task: Nap!, &mut rt: Runner!, who: Waiter) { &mut task.inner.watch(&mut rt, who); }
-    fn ready(&mut task: Nap!, &mut rt: Runner!) -> bool { &mut task.inner.ready(&mut rt) }
-    fn cancel(&mut task: Nap!, &mut rt: Runner!) { &mut task.inner.cancel(&mut rt); }
-    fn collect(task: Nap!, &mut rt: Runner!) -> () { let status = task.inner.collect(&mut rt); }
+    fn stage(@task: Nap!, @rt: Runner!) { task.inner.@stage(@rt); }
+    fn watch(@task: Nap!, @rt: Runner!, who: Waiter) { task.inner.@watch(@rt, who); }
+    fn ready(@task: Nap!, @rt: Runner!) -> bool { task.inner.@ready(@rt) }
+    fn cancel(@task: Nap!, @rt: Runner!) { task.inner.@cancel(@rt); }
+    fn collect(task: Nap!, @rt: Runner!) -> () { let status = task.inner.collect(@rt); }
 }
 
-fn checks(&mut rt: Runner!) -> u32 {
+fn checks(@rt: Runner!) -> u32 {
     let mut failed = 0u32;
     let mut exists 's. scope = open_scope();
 
     // 1. A cancelled fiber's parked wait ends at once, reading as cancelled.
-    let victim = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
-        let status = end(run(&mut r, sleep(1000u64)));
-        if &mut r.cancelled() { status } else { 99i32 }
+    let victim = spawn(@scope, @rt, |@r| -> i32 {
+        let status = end(run(@r, sleep(1000u64)));
+        if r.@cancelled() { status } else { 99i32 }
     });
-    run(&mut rt, sleep(5u64));
-    &victim.cancel(&mut rt);
-    let status = &mut scope.collect(&mut rt, victim);
-    if status != -1i32 || (&mut rt.now()) >= 1000u64 { failed = failed + 1u32; }
+    run(@rt, sleep(5u64));
+    victim.&cancel(@rt);
+    let status = scope.@collect(@rt, victim);
+    if status != -1i32 || (rt.@now()) >= 1000u64 { failed = failed + 1u32; }
 
     // 2. A budget cancels the waits it covers; one that is long enough does not.
-    let bounded = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
-        let late = &mut r.within(30u64, |&mut r2| -> i32 { end(run(&mut r2, sleep(100u64))) });
-        let early = &mut r.within(30u64, |&mut r2| -> i32 { end(run(&mut r2, sleep(10u64))) });
+    let bounded = spawn(@scope, @rt, |@r| -> i32 {
+        let late = r.@within(30u64, |@r2| -> i32 { end(run(@r2, sleep(100u64))) });
+        let early = r.@within(30u64, |@r2| -> i32 { end(run(@r2, sleep(10u64))) });
         // Inside a bound a second bound can only tighten it.
-        let tight = &mut r.within(50u64, |&mut r2| -> i32 { &mut r2.within(5u64, |&mut r3| -> i32 { end(run(&mut r3, sleep(20u64))) }) });
-        let loose = &mut r.within(5u64, |&mut r2| -> i32 { &mut r2.within(500u64, |&mut r3| -> i32 { end(run(&mut r3, sleep(20u64))) }) });
+        let tight = r.@within(50u64, |@r2| -> i32 { r2.@within(5u64, |@r3| -> i32 { end(run(@r3, sleep(20u64))) }) });
+        let loose = r.@within(5u64, |@r2| -> i32 { r2.@within(500u64, |@r3| -> i32 { end(run(@r3, sleep(20u64))) }) });
         // After the bounds, waits are free again.
-        let after = end(run(&mut r, sleep(7u64)));
+        let after = end(run(@r, sleep(7u64)));
         if late == -1i32 && early == 0i32 && tight == -1i32 && loose == -1i32 && after == 0i32 { 1i32 } else { 0i32 }
     });
-    let ok = &mut scope.collect(&mut rt, bounded);
+    let ok = scope.@collect(@rt, bounded);
     if ok != 1i32 { failed = failed + 1u32; }
 
     // 3. A shielded wait finishes although the task is cancelled; waits after it are cancelled.
-    let shielded = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
-        let inside = &mut r.shielded(|&mut r2| -> i32 { end(run(&mut r2, sleep(20u64))) });
-        let after = end(run(&mut r, sleep(20u64)));
-        if inside == 0i32 && after == -1i32 && (&mut r.cancelled()) { 1i32 } else { 0i32 }
+    let shielded = spawn(@scope, @rt, |@r| -> i32 {
+        let inside = r.@shielded(|@r2| -> i32 { end(run(@r2, sleep(20u64))) });
+        let after = end(run(@r, sleep(20u64)));
+        if inside == 0i32 && after == -1i32 && (r.@cancelled()) { 1i32 } else { 0i32 }
     });
-    run(&mut rt, sleep(5u64));
-    &shielded.cancel(&mut rt);
-    let ok = &mut scope.collect(&mut rt, shielded);
+    run(@rt, sleep(5u64));
+    shielded.&cancel(@rt);
+    let ok = scope.@collect(@rt, shielded);
     if ok != 1i32 { failed = failed + 1u32; }
 
     // 4. A spawned plan that is cancelled ends early.
-    let plan = &mut scope.spawn_plan(&mut rt, sleep(1000u64));
-    run(&mut rt, sleep(3u64));
-    &plan.cancel(&mut rt);
-    let status = end(&mut scope.collect(&mut rt, plan));
+    let plan = scope.@spawn_plan(@rt, sleep(1000u64));
+    run(@rt, sleep(3u64));
+    plan.&cancel(@rt);
+    let status = end(scope.@collect(@rt, plan));
     if status != -1i32 { failed = failed + 1u32; }
 
     // 4b. A shield keeps out an outer deadline, but a bound set inside it applies. The guard forms
     // (`shield`/`bound`) behave like the closure forms, for code that lends what it holds.
-    let guarded = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
-        let outer = &mut r.within(5u64, |&mut r2| -> i32 { &mut r2.shielded(|&mut r3| -> i32 { end(run(&mut r3, sleep(20u64))) }) });
-        let shield = &mut r.shield();
-        let limit = &mut r.bound(10u64);
-        let before = &mut r.now();
-        let inner = end(run(&mut r, sleep(100u64)));
-        let spent = &mut r.now() - before;
-        &mut r.unbound(limit);
-        let free = end(run(&mut r, sleep(15u64)));
-        &mut r.unshield(shield);
+    let guarded = spawn(@scope, @rt, |@r| -> i32 {
+        let outer = r.@within(5u64, |@r2| -> i32 { r2.@shielded(|@r3| -> i32 { end(run(@r3, sleep(20u64))) }) });
+        let shield = r.@shield();
+        let limit = r.@bound(10u64);
+        let before = r.@now();
+        let inner = end(run(@r, sleep(100u64)));
+        let spent = r.@now() - before;
+        r.@unbound(limit);
+        let free = end(run(@r, sleep(15u64)));
+        r.@unshield(shield);
         if outer == 0i32 && inner == -1i32 && spent < 100u64 && free == 0i32 { 1i32 } else { 0i32 }
     });
-    let ok = &mut scope.collect(&mut rt, guarded);
+    let ok = scope.@collect(@rt, guarded);
     if ok != 1i32 { failed = failed + 1u32; }
 
     // 4c. Several tasks may wait on the same job; all of them wake.
-    let target = spawn(&mut scope, &mut rt, |&mut r| -> i32 { end(run(&mut r, sleep(10u64))); 7i32 });
+    let target = spawn(@scope, @rt, |@r| -> i32 { end(run(@r, sleep(10u64))); 7i32 });
     let d1 = job_done(&target);
     let d2 = job_done(&target);
-    let w1 = spawn(&mut scope, &mut rt, |&mut r| -> i32 { end(run(&mut r, d1)) });
-    let w2 = spawn(&mut scope, &mut rt, |&mut r| -> i32 { end(run(&mut r, d2)) });
-    let a = &mut scope.collect(&mut rt, w1);
-    let b = &mut scope.collect(&mut rt, w2);
-    let t = &mut scope.collect(&mut rt, target);
+    let w1 = spawn(@scope, @rt, |@r| -> i32 { end(run(@r, d1)) });
+    let w2 = spawn(@scope, @rt, |@r| -> i32 { end(run(@r, d2)) });
+    let a = scope.@collect(@rt, w1);
+    let b = scope.@collect(@rt, w2);
+    let t = scope.@collect(@rt, target);
     if a != 0i32 || b != 0i32 || t != 7i32 { failed = failed + 1u32; }
 
     // 4d. A bound that runs out while a shielded child is still unwinding ends the wait (no spin);
     // the shielded child itself runs to its end.
-    let parent = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
+    let parent = spawn(@scope, @rt, |@r| -> i32 {
         let mut exists 't. inner = open_scope();
-        let child = spawn(&mut inner, &mut r, |&mut c| -> i32 {
-            &mut c.shielded(|&mut c2| -> i32 { end(run(&mut c2, sleep(50u64))) })
+        let child = spawn(@inner, @r, |@c| -> i32 {
+            c.@shielded(|@c2| -> i32 { end(run(@c2, sleep(50u64))) })
         });
-        let g = &mut r.bound(5u64);
-        let v = &mut inner.collect(&mut r, child);
-        &mut r.unbound(g);
+        let g = r.@bound(5u64);
+        let v = inner.@collect(@r, child);
+        r.@unbound(g);
         inner.close();
         v
     });
-    let v = &mut scope.collect(&mut rt, parent);
+    let v = scope.@collect(@rt, parent);
     if v != 0i32 { failed = failed + 1u32; }
 
     // 4e. Task slots are reused, so a server that spawns a task per connection does not grow, and a
     // name for a collected task cannot reach the task that took its slot.
     let mut n = 0u32;
     while n < 300u32 {
-        let job = &mut scope.spawn_plan(&mut rt, sleep(1u64));
-        &mut scope.collect(&mut rt, job);
+        let job = scope.@spawn_plan(@rt, sleep(1u64));
+        scope.@collect(@rt, job);
         n = n + 1u32;
     }
-    if (&mut rt.task_count()) > 8usize { failed = failed + 1u32; }
-    let old = spawn(&mut scope, &mut rt, |&mut r| -> i32 { 0i32 });
+    if (rt.@task_count()) > 8usize { failed = failed + 1u32; }
+    let old = spawn(@scope, @rt, |@r| -> i32 { 0i32 });
     let mut name = job_done(&old);
-    &mut scope.collect(&mut rt, old);
-    let next = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
-        end(run(&mut r, sleep(10u64)));
-        if &mut r.cancelled() { 0i32 } else { 1i32 }
+    scope.@collect(@rt, old);
+    let next = spawn(@scope, @rt, |@r| -> i32 {
+        end(run(@r, sleep(10u64)));
+        if r.@cancelled() { 0i32 } else { 1i32 }
     });
-    &mut name.cancel(&mut rt);
-    let alive = &mut scope.collect(&mut rt, next);
+    name.@cancel(@rt);
+    let alive = scope.@collect(@rt, next);
     if alive != 1i32 { failed = failed + 1u32; }
-    let status = run(&mut rt, name);
+    let status = run(@rt, name);
 
     // 4c. A task started inside a budget inherits its deadline: the child's long sleep is cut at 30,
     // and one started inside a shield inside the budget is not.
-    let inherit = spawn(&mut scope, &mut rt, |&mut r| -> i32 {
-        let start = &mut r.now();
-        let bounded = &mut r.within(30u64, |&mut r2| -> i32 {
+    let inherit = spawn(@scope, @rt, |@r| -> i32 {
+        let start = r.@now();
+        let bounded = r.@within(30u64, |@r2| -> i32 {
             let mut exists 'c. inner = open_scope();
-            let child = spawn(&mut inner, &mut r2, |&mut r3| -> i32 { end(run(&mut r3, sleep(100u64))) });
+            let child = spawn(@inner, @r2, |@r3| -> i32 { end(run(@r3, sleep(100u64))) });
             // The parent waits shielded, so only the child's own inherited deadline can cut it.
-            let sh = &mut r2.shield();
-            let got = &mut inner.collect(&mut r2, child);
-            &mut r2.unshield(sh);
+            let sh = r2.@shield();
+            let got = inner.@collect(@r2, child);
+            r2.@unshield(sh);
             inner.close();
             got
         });
-        let cut_at = &mut r.now() - start;
-        let free = &mut r.within(30u64, |&mut r2| -> i32 {
-            &mut r2.shielded(|&mut r3| -> i32 {
+        let cut_at = r.@now() - start;
+        let free = r.@within(30u64, |@r2| -> i32 {
+            r2.@shielded(|@r3| -> i32 {
                 let mut exists 'd. inner = open_scope();
-                let child = spawn(&mut inner, &mut r3, |&mut r4| -> i32 { end(run(&mut r4, sleep(50u64))) });
-                let got = &mut inner.collect(&mut r3, child);
+                let child = spawn(@inner, @r3, |@r4| -> i32 { end(run(@r4, sleep(50u64))) });
+                let got = inner.@collect(@r3, child);
                 inner.close();
                 got
             })
         });
         if bounded == -1i32 && cut_at == 30u64 && free == 0i32 { 1i32 } else { 0i32 }
     });
-    let inherited = &mut scope.collect(&mut rt, inherit);
+    let inherited = scope.@collect(@rt, inherit);
     if inherited != 1i32 { failed = failed + 1u32; }
 
     // 5. Waiting for a task that is cancelled while collecting asks it to stop too: here the
@@ -163,43 +163,43 @@ fn checks(&mut rt: Runner!) -> u32 {
     failed
 }
 
-fn detached(&mut rt: Runner!) -> u32 {
+fn detached(@rt: Runner!) -> u32 {
     let mut failed = 0u32;
     // Detached tasks nobody collects: `run_until_idle` returns once they all end.
-    spawn_detached(&mut rt, |&mut r| -> () { end(run(&mut r, sleep(10u64))); });
-    spawn_detached(&mut rt, |&mut r| -> () { end(run(&mut r, sleep(30u64))); });
-    spawn_detached(&mut rt, |&mut r| -> () { end(run(&mut r, sleep(20u64))); });
-    if (&mut rt.tasks()) != 3u64 { failed = failed + 1u32; }
-    &mut rt.run_until_idle();
-    if (&mut rt.tasks()) != 0u64 { failed = failed + 1u32; }
+    spawn_detached(@rt, |@r| -> () { end(run(@r, sleep(10u64))); });
+    spawn_detached(@rt, |@r| -> () { end(run(@r, sleep(30u64))); });
+    spawn_detached(@rt, |@r| -> () { end(run(@r, sleep(20u64))); });
+    if (rt.@tasks()) != 3u64 { failed = failed + 1u32; }
+    rt.@run_until_idle();
+    if (rt.@tasks()) != 0u64 { failed = failed + 1u32; }
     // A task that never ends by itself is cancelled by `drain` once the grace period is over.
-    spawn_detached(&mut rt, |&mut r| -> () {
+    spawn_detached(@rt, |@r| -> () {
         let mut spins = 0u32;
-        while !(&mut r.cancelled()) && spins < 100000u32 { end(run(&mut r, sleep(10u64))); spins = spins + 1u32; }
+        while !(r.@cancelled()) && spins < 100000u32 { end(run(@r, sleep(10u64))); spins = spins + 1u32; }
     });
-    let before = &mut rt.now();
-    &mut rt.drain(55u64);
-    if (&mut rt.tasks()) != 0u64 || (&mut rt.now()) < before + 55u64 || (&mut rt.now()) > before + 200u64 { failed = failed + 1u32; }
+    let before = rt.@now();
+    rt.@drain(55u64);
+    if (rt.@tasks()) != 0u64 || (rt.@now()) < before + 55u64 || (rt.@now()) > before + 200u64 { failed = failed + 1u32; }
     // Detached plan tasks (no stack) behave the same: `run_until_idle` returns when they end, and `drain`
     // cancels one that would run on.
-    spawn_plan_detached(&mut rt, Nap!.{ inner: sleep(10u64) });
-    spawn_plan_detached(&mut rt, Nap!.{ inner: sleep(30u64) });
-    if (&mut rt.tasks()) != 2u64 { failed = failed + 1u32; }
-    &mut rt.run_until_idle();
-    if (&mut rt.tasks()) != 0u64 { failed = failed + 1u32; }
+    spawn_plan_detached(@rt, Nap!.{ inner: sleep(10u64) });
+    spawn_plan_detached(@rt, Nap!.{ inner: sleep(30u64) });
+    if (rt.@tasks()) != 2u64 { failed = failed + 1u32; }
+    rt.@run_until_idle();
+    if (rt.@tasks()) != 0u64 { failed = failed + 1u32; }
     // (A fiber ticks along so the virtual clock moves in small steps instead of jumping to the nap's end.)
-    spawn_plan_detached(&mut rt, Nap!.{ inner: sleep(100000u64) });
-    spawn_detached(&mut rt, |&mut r| -> () {
+    spawn_plan_detached(@rt, Nap!.{ inner: sleep(100000u64) });
+    spawn_detached(@rt, |@r| -> () {
         let mut spins = 0u32;
-        while !(&mut r.cancelled()) && spins < 100000u32 { end(run(&mut r, sleep(10u64))); spins = spins + 1u32; }
+        while !(r.@cancelled()) && spins < 100000u32 { end(run(@r, sleep(10u64))); spins = spins + 1u32; }
     });
-    let before = &mut rt.now();
-    &mut rt.drain(40u64);
-    if (&mut rt.tasks()) != 0u64 || (&mut rt.now()) > before + 200u64 { failed = failed + 1u32; }
+    let before = rt.@now();
+    rt.@drain(40u64);
+    if (rt.@tasks()) != 0u64 || (rt.@now()) > before + 200u64 { failed = failed + 1u32; }
     failed
 }
 
 fn main() -> i32 {
-    let failed = with_runner(Sim!::new(), |&mut rt| -> u32 { checks(&mut rt) + detached(&mut rt) });
+    let failed = with_runner(Sim!::new(), |@rt| -> u32 { checks(@rt) + detached(@rt) });
     if failed == 0u32 { 0 } else { 1 }
 }

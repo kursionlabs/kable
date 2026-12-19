@@ -9,23 +9,23 @@ use std::process::trap;
 use sync::{Shared, State!};
 
 forall 'k.
-fn bump(&mut runner: Runner!, counter: Shared[u32, 'k]) {
-    let mut token = match counter.lock(&mut runner) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    let seen = counter.update(&mut token, &mut |&mut n| n);
+fn bump(@runner: Runner!, counter: Shared[u32, 'k]) {
+    let mut token = match counter.lock(@runner) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    let seen = counter.update(@token, @|@n| n);
     // Everyone else parks on the lock while this task waits.
-    run(&mut runner, sleep(1u64));
-    counter.update(&mut token, &mut |&mut n| { n = seen + 1; });
-    counter.unlock(&mut runner, token);
+    run(@runner, sleep(1u64));
+    counter.update(@token, @|@n| { n = seen + 1; });
+    counter.unlock(@runner, token);
 }
 
 forall 'k.
-fn fan_out(&mut runner: Runner!, counter: Shared[u32, 'k], tasks: u32) {
+fn fan_out(@runner: Runner!, counter: Shared[u32, 'k], tasks: u32) {
     let mut started = 0u32;
     while started < tasks {
-        spawn_detached(&mut runner, |&mut lane| bump(&mut lane, counter));
+        spawn_detached(@runner, |@lane| bump(@lane, counter));
         started = started + 1;
     }
-    &mut runner.run_until_idle();
+    runner.@run_until_idle();
 }
 
 struct Tally { hog: u32, saw: u32 }
@@ -33,13 +33,13 @@ struct Tally { hog: u32, saw: u32 }
 /// Holds the lock across a wait, lets go, and asks again at once. Letting go and
 /// asking again never waits, so only a handoff can put someone else in between.
 forall 'k.
-fn hog(&mut runner: Runner!, tally: Shared[Tally, 'k], rounds: u32) {
+fn hog(@runner: Runner!, tally: Shared[Tally, 'k], rounds: u32) {
     let mut round = 0u32;
     while round < rounds {
-        let mut token = match tally.lock(&mut runner) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-        run(&mut runner, sleep(1u64));
-        tally.update(&mut token, &mut |&mut t| { t.hog = t.hog + 1; });
-        tally.unlock(&mut runner, token);
+        let mut token = match tally.lock(@runner) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+        run(@runner, sleep(1u64));
+        tally.update(@token, @|@t| { t.hog = t.hog + 1; });
+        tally.unlock(@runner, token);
         round = round + 1;
     }
 }
@@ -47,27 +47,27 @@ fn hog(&mut runner: Runner!, tally: Shared[Tally, 'k], rounds: u32) {
 /// Arrives while the hog is running and records how many rounds it had finished
 /// by the time this task got the lock.
 forall 'k.
-fn latecomer(&mut runner: Runner!, tally: Shared[Tally, 'k]) {
-    run(&mut runner, sleep(3u64));
-    tally.with(&mut runner, &mut |&mut t| { t.saw = t.hog; });
+fn latecomer(@runner: Runner!, tally: Shared[Tally, 'k]) {
+    run(@runner, sleep(3u64));
+    tally.with(@runner, @|@t| { t.saw = t.hog; });
 }
 
 forall 'k.
-fn contend(&mut runner: Runner!, tally: Shared[Tally, 'k]) {
-    spawn_detached(&mut runner, |&mut lane| hog(&mut lane, tally, 30));
-    spawn_detached(&mut runner, |&mut lane| latecomer(&mut lane, tally));
-    &mut runner.run_until_idle();
+fn contend(@runner: Runner!, tally: Shared[Tally, 'k]) {
+    spawn_detached(@runner, |@lane| hog(@lane, tally, 30));
+    spawn_detached(@runner, |@lane| latecomer(@lane, tally));
+    runner.@run_until_idle();
 }
 
 fn main() -> i32 {
-    with_runner(Uvio::new(), |&mut runner| -> i32 {
-        let exists 'k. (state, counter) = State!::open(&mut runner, 0u32);
-        fan_out(&mut runner, counter, 50);
-        let total = state.into_inner(&mut runner);
+    with_runner(Uvio::new(), |@runner| -> i32 {
+        let exists 'k. (state, counter) = State!::open(@runner, 0u32);
+        fan_out(@runner, counter, 50);
+        let total = state.into_inner(@runner);
         f"count={total}\n".write(stdout()).dispose().ignore();
-        let exists 'f. (fair, tally) = State!::open(&mut runner, Tally.{ hog: 0, saw: 0 });
-        contend(&mut runner, tally);
-        let outcome = fair.into_inner(&mut runner);
+        let exists 'f. (fair, tally) = State!::open(@runner, Tally.{ hog: 0, saw: 0 });
+        contend(@runner, tally);
+        let outcome = fair.into_inner(@runner);
         f"waited={outcome.saw} of {outcome.hog}\n".write(stdout()).dispose().ignore();
         // A fair lock serves the latecomer after the round in progress; a barging one
         // lets the hog take every round first.

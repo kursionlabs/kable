@@ -1210,17 +1210,17 @@ use sync::{Shared, State!};
 use uvio::Uvio;
 
 forall 'k.
-fn nested(&mut runner: Runner!, shared: Shared[u32, 'k]) -> u32 {
-    shared.with(&mut runner, |&mut outer| {
+fn nested(@runner: Runner!, shared: Shared[u32, 'k]) -> u32 {
+    shared.with(@runner, |@outer| {
         outer = 10;
-        shared.with(&mut runner, |&mut inner| { inner = 99; 0 })
+        shared.with(@runner, |@inner| { inner = 99; 0 })
     })
 }
 
 fn main() -> i32 {
-    with_runner(Uvio::new(), |&mut runner| -> i32 {
+    with_runner(Uvio::new(), |@runner| -> i32 {
         let exists 'k. (state, shared) = State!::open(1u32);
-        nested(&mut runner, shared);
+        nested(@runner, shared);
         let end = state.into_inner();
         0
     })
@@ -1342,7 +1342,7 @@ def check_termination_signal(binary):
 RUNTIME_REJECTED = {
     # name: (body of a closure over `rt` and `scope`, message the compiler must give)
     "forged-job": (
-        "let job = &mut scope.spawn_plan(&mut rt, sleep(1u64)); let { marker, op, task, out } = job;",
+        "let job = scope.@spawn_plan(@rt, sleep(1u64)); let { marker, op, task, out } = job;",
         "is not exposed here",
     ),
     "forged-sim": (
@@ -1350,11 +1350,11 @@ RUNTIME_REJECTED = {
         "is not exposed here",
     ),
     "kernel-set-current": (
-        "&mut rt.set_current(Option::Some.(0usize));",
+        "rt.@set_current(Option::Some.(0usize));",
         "calling an unsafe function needs unsafe",
     ),
     "kernel-add-task": (
-        "let n = &mut rt.task_count(); &mut rt.finish_task(n);",
+        "let n = rt.@task_count(); rt.@finish_task(n);",
         "calling an unsafe function needs unsafe",
     ),
     "forged-flight": (
@@ -1391,7 +1391,7 @@ use runtime::{{with_runner, open_scope, sleep, Flight!}};
 use sim::Sim!;
 
 fn main() -> i32 {{
-    with_runner(Sim!::new(), |&mut rt| -> i32 {{
+    with_runner(Sim!::new(), |@rt| -> i32 {{
         let exists 's. scope = open_scope();
         let mut scope = scope;
         {body}

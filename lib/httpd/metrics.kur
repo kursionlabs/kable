@@ -26,23 +26,23 @@ const COUNTERS: u32 = 16;
 /// server has stopped. One server updates its counters from one thread.
 exposed struct Metrics { cells: Slot[OwnedVec![u64]] }
 
-fn bump(&mut cells: OwnedVec![u64], index: u32, delta: u64, up: bool) {
+fn bump(@cells: OwnedVec![u64], index: u32, delta: u64, up: bool) {
     let at = index as usize;
     if index >= COUNTERS { return; }
-    let current = &mut cells.at(at);
+    let current = cells.@at(at);
     let next = if up { current + delta } else if current >= delta { current - delta } else { 0u64 };
-    &mut cells.set(at, next);
+    cells.@set(at, next);
 }
 
-fn read_cell(&mut cells: OwnedVec![u64], index: u32) -> u64 {
-    if index >= COUNTERS { 0u64 } else { &mut cells.at(index as usize) }
+fn read_cell(@cells: OwnedVec![u64], index: u32) -> u64 {
+    if index >= COUNTERS { 0u64 } else { cells.@at(index as usize) }
 }
 
 fn zeroed() -> OwnedVec![u64] {
     let mut cells = OwnedVec![u64]::new();
     let mut index = 0u32;
     while index < COUNTERS {
-        &mut cells.push(0u64);
+        cells.@push(0u64);
         index = index + 1u32;
     }
     cells
@@ -60,17 +60,17 @@ impl Metrics {
 
     fn add(self, index: u32, delta: u64) {
         let { cells } = self;
-        if !cells.is_none() { cells.with(|&mut c| bump(&mut c, index, delta, true)); }
+        if !cells.is_none() { cells.with(|@c| bump(@c, index, delta, true)); }
     }
 
     fn sub(self, index: u32, delta: u64) {
         let { cells } = self;
-        if !cells.is_none() { cells.with(|&mut c| bump(&mut c, index, delta, false)); }
+        if !cells.is_none() { cells.with(|@c| bump(@c, index, delta, false)); }
     }
 
     fn get(self, index: u32) -> u64 {
         let { cells } = self;
-        if cells.is_none() { 0u64 } else { cells.with(|&mut c| read_cell(&mut c, index)) }
+        if cells.is_none() { 0u64 } else { cells.with(|@c| read_cell(@c, index)) }
     }
 
     /// Counts a response by the class of its status.

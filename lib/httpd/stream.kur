@@ -14,8 +14,8 @@ use tcp::{write, Socket!};
 /// the end, or a failure; `discard` lets go of the source, finished or not.
 forall Source.
 trait ByteSource {
-    fn pull(&mut source: Source, &mut rt: Runner!) -> Pulled!;
-    fn discard(source: Source, &mut rt: Runner!);
+    fn pull(@source: Source, @rt: Runner!) -> Pulled!;
+    fn discard(source: Source, @rt: Runner!);
 }
 
 /// A response whose body is pulled from `source` as it is sent. `length` is the exact body size,
@@ -29,16 +29,16 @@ fn stream(head: ResponseHead, length: Option[u64], source: Source) -> Response! 
 
 /// Caller: `context` is the box `stream` made, not yet released.
 forall Source where ByteSource[Source], Sized[Source].
-unsafe fn pull_next(context: *u8, &mut rt: Runner!) -> Pulled! {
-    ByteSource[Source]::pull(unsafe &mut *(unsafe (context as *Source)), &mut rt)
+unsafe fn pull_next(context: *u8, @rt: Runner!) -> Pulled! {
+    ByteSource[Source]::pull(unsafe @*(unsafe (context as *Source)), @rt)
 }
 
 /// Caller: as `pull_next`; this frees the box.
 forall Source where ByteSource[Source], Sized[Source].
-unsafe fn release(context: *u8, &mut rt: Runner!) {
+unsafe fn release(context: *u8, @rt: Runner!) {
     let source = unsafe *(unsafe (context as *Source));
     (unsafe HeapAllocator::adopt_raw(context)).dispose();
-    ByteSource[Source]::discard(source, &mut rt);
+    ByteSource[Source]::discard(source, @rt);
 }
 
 fn complete(framing: ResponseFraming) -> bool {
@@ -63,7 +63,7 @@ fn frame(framing: ResponseFraming, outcome: Pulled!) -> Step! {
     match framing {
         Fixed(remaining) => {
             let mut bytes = bytes;
-            let length = &bytes.len() as u64;
+            let length = bytes.&len() as u64;
             if length > remaining {
                 bytes.dispose();
                 Step!::Finish.(false)
@@ -76,11 +76,11 @@ fn frame(framing: ResponseFraming, outcome: Pulled!) -> Step! {
 
 /// Writes one buffer within `idle_ms` and reports whether all of it went out. A write that has
 /// started finishes, within its limit, even during shutdown.
-fn write_within(&mut rt: Runner!, socket: Socket!, bytes: Buffer!, idle_ms: u64) -> (Socket!, bool) {
-    let total = &bytes.len();
-    let guard = &mut rt.shield();
-    let (done, timer, winner) = run(&mut rt, select(write(&socket, bytes), sleep(idle_ms)));
-    &mut rt.unshield(guard);
+fn write_within(@rt: Runner!, socket: Socket!, bytes: Buffer!, idle_ms: u64) -> (Socket!, bool) {
+    let total = bytes.&len();
+    let guard = rt.@shield();
+    let (done, timer, winner) = run(@rt, select(write(&socket, bytes), sleep(idle_ms)));
+    rt.@unshield(guard);
     let (sent, back) = done;
     back.dispose();
     let all = match winner {
@@ -92,29 +92,29 @@ fn write_within(&mut rt: Runner!, socket: Socket!, bytes: Buffer!, idle_ms: u64)
 
 /// Sends a streamed response on the connection and returns the socket, whether it can carry another
 /// request, and the bytes written.
-fn send(&mut rt: Runner!, socket: Socket!, body: StreamBody!, response: ResponseHead,
+fn send(@rt: Runner!, socket: Socket!, body: StreamBody!, response: ResponseHead,
     head: bool, http10: bool, idle_ms: u64, keep: bool) -> (Socket!, bool, u64) {
     let mut body = body;
-    let framing = match &body.length() {
+    let framing = match body.&length() {
         Some(length) => ResponseFraming::Fixed.(length),
         None => if http10 { ResponseFraming::CloseDelimited } else { ResponseFraming::Chunked },
     };
     let headers = response.encode(framing, http10, keep);
     let mut written = 0u64;
-    let header_length = &headers.len() as u64;
-    let (socket, sent) = write_within(&mut rt, socket, headers, idle_ms);
+    let header_length = headers.&len() as u64;
+    let (socket, sent) = write_within(@rt, socket, headers, idle_ms);
     if sent { written = header_length; }
     let mut socket = socket;
     let mut framing = framing;
     let mut live = sent && !head && !complete(framing);
     let mut ok = sent;
     while live {
-        let outcome = unsafe &mut body.next(&mut rt);
+        let outcome = unsafe body.@next(@rt);
         match frame(framing, outcome) {
             Send(next_framing, bytes) => {
                 framing = next_framing;
-                let length = &bytes.len() as u64;
-                let (next, sent) = write_within(&mut rt, socket, bytes, idle_ms);
+                let length = bytes.&len() as u64;
+                let (next, sent) = write_within(@rt, socket, bytes, idle_ms);
                 socket = next;
                 if sent { written = written + length; }
                 if !sent { ok = false; live = false; }
@@ -123,7 +123,7 @@ fn send(&mut rt: Runner!, socket: Socket!, body: StreamBody!, response: Response
             Finish(finished) => { ok = finished; live = false; },
         }
     }
-    body.destroy(&mut rt);
+    body.destroy(@rt);
     let open_ended = match framing { CloseDelimited => true, _ => false };
     (socket, keep && ok && !open_ended, written)
 }

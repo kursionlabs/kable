@@ -83,7 +83,7 @@ impl Request! {
     }
 
     /// Matches a route and records byte ranges for its named segments.
-    fn match_route(&mut self, pattern: Str['static]) -> bool {
+    fn match_route(@self, pattern: Str['static]) -> bool {
         let mut exists 'k. (access, bytes, restore) = self.target.open();
         let matched = match_path(&access, bytes.as_str(), pattern);
         self.target = restore.discharge(access);
@@ -96,9 +96,9 @@ impl Request! {
 
     /// Parses a captured segment before returning its owned result to the handler.
     forall T, Env where Copy[Env].
-    fn path_param(&mut self, name: Str['static], parse: closure[Env](&_: Array![u8]) -> Option[T]) -> Option[T] {
-        let segment = &mut self.captures.find(name)?;
-        segment.read(&mut self.target, parse)
+    fn path_param(@self, name: Str['static], parse: closure[Env](&_: Array![u8]) -> Option[T]) -> Option[T] {
+        let segment = self.captures.@find(name)?;
+        segment.read(@self.target, parse)
     }
 
     fn into_parts(self) -> (Method, Buffer!, Body!) {
@@ -108,7 +108,7 @@ impl Request! {
     }
 
     /// Checks the request path before the query string.
-    fn path_is(&mut self, path: Str['static]) -> bool {
+    fn path_is(@self, path: Str['static]) -> bool {
         let mut exists 'k. (access, bytes, restore) = self.target.open();
         let raw = bytes.as_str();
         let raw = match raw.find_byte(&access, b'?', 0usize) {
@@ -175,25 +175,25 @@ exposed enum Pulled! { Bytes(Buffer!), Eof, Failed }
 struct StreamBody! {
     context: *u8,
     length: Option[u64],
-    pull: unsafe fn(*u8, &mut _: Runner!) -> Pulled!,
-    release: unsafe fn(*u8, &mut _: Runner!) -> (),
+    pull: unsafe fn(*u8, @_: Runner!) -> Pulled!,
+    release: unsafe fn(*u8, @_: Runner!) -> (),
 }
 
 impl StreamBody! {
     /// The next chunk. Caller: `context` is the live state `pull` expects, not yet released.
-    unsafe fn next(&mut self, &mut rt: Runner!) -> Pulled! {
+    unsafe fn next(@self, @rt: Runner!) -> Pulled! {
         let context = self.context;
         let pull = self.pull;
-        unsafe pull(context, &mut rt)
+        unsafe pull(context, @rt)
     }
 
     /// The exact body size, or none when it is not known up front.
     fn length(&self) -> Option[u64] { self.length }
 
     /// Drops the body unfinished. It may need the runner to let go of what it holds (a file).
-    fn destroy(self, &mut rt: Runner!) {
+    fn destroy(self, @rt: Runner!) {
         let mut { context, length, pull, release } = self;
-        unsafe release(context, &mut rt);
+        unsafe release(context, @rt);
     }
 }
 
@@ -205,7 +205,7 @@ impl Response! {
     /// Both callbacks consume the same owned context. The release callback
     /// handles a response discarded before it starts.
     unsafe fn from_stream(head: ResponseHead, context: *u8, length: Option[u64],
-        pull: unsafe fn(*u8, &mut _: Runner!) -> Pulled!, release: unsafe fn(*u8, &mut _: Runner!) -> ()) -> Response! {
+        pull: unsafe fn(*u8, @_: Runner!) -> Pulled!, release: unsafe fn(*u8, @_: Runner!) -> ()) -> Response! {
         Response!.{ head, body: ResponseBody!::Streamed.(StreamBody!.{ context, length, pull, release }) }
     }
 
@@ -240,11 +240,11 @@ fn reason(status: u16) -> Str['static] {
 impl Response! {
     fn status(&self) -> u16 { self.head.status }
 
-    fn destroy(self, &mut rt: Runner!) {
+    fn destroy(self, @rt: Runner!) {
         let mut { head, body } = self;
         match body {
             Buffered(bytes) => bytes.dispose(),
-            Streamed(stream) => stream.destroy(&mut rt),
+            Streamed(stream) => stream.destroy(@rt),
         }
     }
 
@@ -290,7 +290,7 @@ fn push_hex(wire: Buffer!, value: usize) -> Buffer! {
 /// Frames a nonempty payload. Only clean EOF emits the terminal chunk.
 fn encode_chunk(bytes: Buffer!) -> Buffer! {
     let mut bytes = bytes;
-    let length = &bytes.len();
+    let length = bytes.&len();
     if length == 0 { return bytes; }
     push_hex(Buffer!::new(), length).put("\r\n").put(bytes).put("\r\n")
 }

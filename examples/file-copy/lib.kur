@@ -16,11 +16,11 @@ use uvio::Uvio;
 fn path(text: Str['static]) -> Buffer! { Buffer!::new().write_static(text).write_byte(0u8) }
 
 /// Copies `length` bytes; true when all of them were written.
-fn transfer(&mut rt: Runner!, &input: File!, &output: File!, length: u64, budget: Option[u64]) -> bool {
+fn transfer(@rt: Runner!, &input: File!, &output: File!, length: u64, budget: Option[u64]) -> bool {
     let mut offset = 0u64;
     while offset < length {
         let want = min(length - offset, 65536u64) as usize;
-        let (read, chunk) = run(&mut rt, read_at(&input, offset, Buffer!::with_capacity(want)));
+        let (read, chunk) = run(@rt, read_at(&input, offset, Buffer!::with_capacity(want)));
         let count = match read {
             Done(n) => n,
             Failed(code) => {
@@ -48,9 +48,9 @@ fn transfer(&mut rt: Runner!, &input: File!, &output: File!, length: u64, budget
             },
             None => (),
         }
-        let limit = match budget { Some(ms) => Option::Some.(&mut rt.bound(ms)), None => Option::None };
-        let (sent, back) = run(&mut rt, write_at(&output, offset, chunk));
-        match limit { Some(guard) => { &mut rt.unbound(guard); }, None => (), }
+        let limit = match budget { Some(ms) => Option::Some.(rt.@bound(ms)), None => Option::None };
+        let (sent, back) = run(@rt, write_at(&output, offset, chunk));
+        match limit { Some(guard) => { rt.@unbound(guard); }, None => (), }
         back.dispose();
         match sent {
             Done(n) => if n != count {
@@ -63,7 +63,7 @@ fn transfer(&mut rt: Runner!, &input: File!, &output: File!, length: u64, budget
             },
             // The budget ran out, unless the whole task was asked to stop.
             Cancelled => {
-                if !(&mut rt.cancelled()) {
+                if !(rt.@cancelled()) {
                     f"file-copy: write timed out after {offset} bytes\n".write(stderr()).dispose().ignore();
                 } else {
                     f"file-copy: write failed after {offset} bytes (cancelled)\n".write(stderr()).dispose().ignore();
@@ -76,41 +76,41 @@ fn transfer(&mut rt: Runner!, &input: File!, &output: File!, length: u64, budget
     true
 }
 
-fn copy(&mut rt: Runner!, source: Str['static], destination: Str['static], budget: Option[u64]) -> i32 {
-    let (opened, named) = run(&mut rt, open(path(source), Mode::Read));
+fn copy(@rt: Runner!, source: Str['static], destination: Str['static], budget: Option[u64]) -> i32 {
+    let (opened, named) = run(@rt, open(path(source), Mode::Read));
     named.dispose();
     let input = match opened {
         Done(file) => file,
         Failed(code) => { f"file-copy: opening source failed ({code})\n".write(stderr()).dispose().ignore(); return 1; },
         Cancelled => { eprint("file-copy: opening source cancelled\n").ignore(); return 1; },
     };
-    let (created, named) = run(&mut rt, open(path(destination), Mode::Create));
+    let (created, named) = run(@rt, open(path(destination), Mode::Create));
     named.dispose();
     let output = match created {
         Done(file) => file,
         Failed(code) => {
-            run(&mut rt, close(input));
+            run(@rt, close(input));
             f"file-copy: creating destination failed ({code})\n".write(stderr()).dispose().ignore();
             return 1;
         },
         Cancelled => {
-            run(&mut rt, close(input));
+            run(@rt, close(input));
             eprint("file-copy: creating destination cancelled\n").ignore();
             return 1;
         },
     };
-    let length = match run(&mut rt, size(&input)).result() {
+    let length = match run(@rt, size(&input)).result() {
         Ok(length) => length,
         Err(code) => {
-            run(&mut rt, close(input));
-            run(&mut rt, close(output));
+            run(@rt, close(input));
+            run(@rt, close(output));
             f"file-copy: sizing source failed ({code})\n".write(stderr()).dispose().ignore();
             return 1;
         },
     };
-    let copied = transfer(&mut rt, &input, &output, length, budget);
-    run(&mut rt, close(input));
-    let closed = run(&mut rt, close(output));
+    let copied = transfer(@rt, &input, &output, length, budget);
+    run(@rt, close(input));
+    let closed = run(@rt, close(output));
     match closed {
         Done(unit) => (),
         Failed(code) => { f"file-copy: closing destination failed ({code})\n".write(stderr()).dispose().ignore(); return 1; },
@@ -135,5 +135,5 @@ fn main(args: Args) -> i32 {
             None => return usage(),
         },
     };
-    with_runner(Uvio::new(), |&mut rt| -> i32 { copy(&mut rt, source, destination, budget) })
+    with_runner(Uvio::new(), |@rt| -> i32 { copy(@rt, source, destination, budget) })
 }

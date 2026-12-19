@@ -15,10 +15,10 @@ use std::str::Str;
 struct Chunks! { file: File!, offset: u64, remaining: u64 }
 
 instance ByteSource[Chunks!] {
-    fn pull(&mut source: Chunks!, &mut rt: Runner!) -> Pulled! {
+    fn pull(@source: Chunks!, @rt: Runner!) -> Pulled! {
         if source.remaining == 0 { return Pulled!::Eof; }
         let want = min(source.remaining, 65536u64) as usize;
-        let (outcome, bytes) = run(&mut rt, read_at(&source.file, source.offset, Buffer!::with_capacity(want)));
+        let (outcome, bytes) = run(@rt, read_at(&source.file, source.offset, Buffer!::with_capacity(want)));
         match outcome {
             Done(count) => {
                 if count == 0usize { bytes.dispose(); return Pulled!::Eof; }
@@ -30,12 +30,12 @@ instance ByteSource[Chunks!] {
             Cancelled => { bytes.dispose(); Pulled!::Failed },
         }
     }
-    fn discard(source: Chunks!, &mut rt: Runner!) {
+    fn discard(source: Chunks!, @rt: Runner!) {
         let { file, offset, remaining } = source;
         // Letting go of the file finishes even during shutdown.
-        let guard = &mut rt.shield();
-        run(&mut rt, close(file));
-        &mut rt.unshield(guard);
+        let guard = rt.@shield();
+        run(@rt, close(file));
+        rt.@unshield(guard);
     }
 }
 
@@ -49,44 +49,44 @@ fn open_status(code: i32) -> u16 {
 }
 
 /// Serves a request beneath the working directory. Keep that directory fixed while the server runs.
-fn serve_from_cwd(&mut rt: Runner!, &mut request: Request!) -> Response! {
-    match &request.method() {
+fn serve_from_cwd(@rt: Runner!, @request: Request!) -> Response! {
+    match request.&method() {
         Get | Head => (),
         _ => return Response!::method_not_allowed("GET, HEAD"),
     }
-    let path = match file_path(&mut request.target()) {
+    let path = match file_path(request.@target()) {
         Some(path) => path,
         None => return Response!::rejected(400),
     };
     let mut path = path;
-    let content_type = path_type(&mut path);
+    let content_type = path_type(@path);
     // The backend wants the path to end in a NUL byte.
     let named = path.write_byte(0u8);
-    let (opened, named) = &mut rt.within(2000u64, |&mut lane| -> (Outcome[File!], Buffer!) {
-        run(&mut lane, open(named, Mode::ReadBeneath))
+    let (opened, named) = rt.@within(2000u64, |@lane| -> (Outcome[File!], Buffer!) {
+        run(@lane, open(named, Mode::ReadBeneath))
     });
     named.dispose();
     match opened {
-        Done(file) => file_reply(&mut rt, &mut request, file, content_type),
+        Done(file) => file_reply(@rt, @request, file, content_type),
         Failed(code) => Response!::rejected(open_status(code)),
         // Cancelled: the budget ran out (504), or the server is shutting down (408).
-        Cancelled => Response!::rejected(if &mut rt.cancelled() { 408u16 } else { 504u16 }),
+        Cancelled => Response!::rejected(if rt.@cancelled() { 408u16 } else { 504u16 }),
     }
 }
 
-fn file_reply(&mut rt: Runner!, &mut request: Request!, file: File!, content_type: Str['static]) -> Response! {
-    let total = match run(&mut rt, size(&file)) {
+fn file_reply(@rt: Runner!, @request: Request!, file: File!, content_type: Str['static]) -> Response! {
+    let total = match run(@rt, size(&file)) {
         Done(total) => total,
         Failed(code) => {
-            run(&mut rt, close(file));
+            run(@rt, close(file));
             return Response!::rejected(500);
         },
         Cancelled => {
-            run(&mut rt, close(file));
+            run(@rt, close(file));
             return Response!::rejected(408);
         },
     };
-    let (status, start, count) = &mut request.select_range(total);
+    let (status, start, count) = request.@select_range(total);
     let head = ResponseHead::new(200, content_type).with_range(status, start, total);
     stream::stream(head, Option::Some.(count), Chunks!.{ file, offset: start, remaining: count })
 }
@@ -138,7 +138,7 @@ fn file_path(target: Buffer!) -> Option[Buffer!] {
     }
 }
 
-fn path_type(&mut path: Buffer!) -> Str['static] {
+fn path_type(@path: Buffer!) -> Str['static] {
     let mut exists 'k. (access, bytes, restore) = path.open();
     let name = bytes.as_str();
     let suffix = match name.rfind_byte(&access, b'.') {

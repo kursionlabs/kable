@@ -9,27 +9,27 @@ use std::option::Option;
 fn side(w: Winner) -> u8 { match w { First => 1u8, Second => 2u8, } }
 fn end(o: Outcome[()]) -> i32 { match o { Done(u) => 0i32, Failed(code) => code, Cancelled => -1i32, } }
 
-fn demo(&mut rt: Runner!) -> u32 {
+fn demo(@rt: Runner!) -> u32 {
     // Stackless, on the runner's own stack: no fiber at all.
-    let (a, b, won) = run(&mut rt, select(sleep(5u64), sleep(7u64)));
-    let t = &mut rt.now();
+    let (a, b, won) = run(@rt, select(sleep(5u64), sleep(7u64)));
+    let t = rt.@now();
     let (won, a, b) = (side(won), end(a), end(b));
     f"plan on the loop: winner {won} (statuses {a}, {b}) at t={t}\n".write(stdout()).dispose().ignore();
 
     let mut exists 's. scope = open_scope();
     // A fiber running the same kind of plan with straight-line code around it.
-    let fiber = spawn_fiber(&mut scope, &mut rt, |&mut r| -> u8 {
-        let (x, y, w) = run(&mut r, select(sleep(30u64), sleep(50u64)));
-        let t = &mut r.now();
+    let fiber = spawn_fiber(@scope, @rt, |@r| -> u8 {
+        let (x, y, w) = run(@r, select(sleep(30u64), sleep(50u64)));
+        let t = r.@now();
         let (w, x, y) = (side(w), end(x), end(y));
         f"fiber: winner {w} (statuses {x}, {y}) at t={t}\n".write(stdout()).dispose().ignore();
         w
     });
     // A stackless job waiting on the fiber's end, which is just an op.
-    let watcher = spawn_plan(&mut scope, &mut rt, select(sleep(100u64), job_done(&fiber)));
-    let fw = &mut scope.collect(&mut rt, fiber);
-    let (s, j, ww) = &mut scope.collect(&mut rt, watcher);
-    let t = &mut rt.now();
+    let watcher = spawn_plan(@scope, @rt, select(sleep(100u64), job_done(&fiber)));
+    let fw = scope.@collect(@rt, fiber);
+    let (s, j, ww) = scope.@collect(@rt, watcher);
+    let t = rt.@now();
     let (ww, s, j) = (side(ww), end(s), end(j));
     f"plan job: winner {ww} (statuses {s}, {j}) at t={t}\n".write(stdout()).dispose().ignore();
     scope.close();
@@ -39,41 +39,41 @@ fn demo(&mut rt: Runner!) -> u32 {
 /// Spawns `n` jobs (alternating fibers and plans), each sleeping several times, then
 /// collects them in reverse. Op slots are reused many times over.
 forall 's.
-fn fan(&mut scope: Scope!['s], &mut rt: Runner!, n: u32) -> u32 {
+fn fan(@scope: Scope!['s], @rt: Runner!, n: u32) -> u32 {
     if n == 0u32 { return 0u32; }
     let total = if n % 2u32 == 0u32 {
-        let job = spawn_fiber(&mut scope, &mut rt, |&mut r| -> u32 {
+        let job = spawn_fiber(@scope, @rt, |@r| -> u32 {
             let mut i = 0u32;
-            while i < 5u32 { run(&mut r, sleep(((i + 1u32) as u64))); i = i + 1u32; }
+            while i < 5u32 { run(@r, sleep(((i + 1u32) as u64))); i = i + 1u32; }
             n
         });
-        fan(&mut scope, &mut rt, n - 1u32) + (&mut scope.collect(&mut rt, job))
+        fan(@scope, @rt, n - 1u32) + (scope.@collect(@rt, job))
     } else {
-        let job = &mut scope.spawn_plan(&mut rt, select(sleep(3u64), sleep(9u64)));
-        let (a, b, w) = fan_plan(&mut scope, &mut rt, job, n);
+        let job = scope.@spawn_plan(@rt, select(sleep(3u64), sleep(9u64)));
+        let (a, b, w) = fan_plan(@scope, @rt, job, n);
         a
     };
     total
 }
 
 forall 's.
-fn fan_plan(&mut scope: Scope!['s], &mut rt: Runner!, job: Job![(Outcome[()], Outcome[()], Winner), 's], n: u32) -> (u32, u32, u32) {
-    let rest = fan(&mut scope, &mut rt, n - 1u32);
-    let (x, y, w) = &mut scope.collect(&mut rt, job);
+fn fan_plan(@scope: Scope!['s], @rt: Runner!, job: Job![(Outcome[()], Outcome[()], Winner), 's], n: u32) -> (u32, u32, u32) {
+    let rest = fan(@scope, @rt, n - 1u32);
+    let (x, y, w) = scope.@collect(@rt, job);
     (rest + (side(w) as u32), 0u32, 0u32)
 }
 
-fn stress(&mut rt: Runner!) -> u32 {
+fn stress(@rt: Runner!) -> u32 {
     let mut exists 's. scope = open_scope();
-    let total = fan(&mut scope, &mut rt, 200u32);
+    let total = fan(@scope, @rt, 200u32);
     scope.close();
     total
 }
 
 fn main() -> i32 {
-    let total = with_runner(Sim!::new(), |&mut rt| -> u32 { stress(&mut rt) });
+    let total = with_runner(Sim!::new(), |@rt| -> u32 { stress(@rt) });
     f"stress {total}\n".write(stdout()).dispose().ignore();
-    let code = with_runner(Sim!::new(), |&mut rt| -> u32 { demo(&mut rt) });
+    let code = with_runner(Sim!::new(), |@rt| -> u32 { demo(@rt) });
     f"code {code}\n".write(stdout()).dispose().ignore();
     if code == 12u32 && total == 10200u32 { 0 } else { 1 }
 }

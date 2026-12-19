@@ -43,22 +43,22 @@ struct Open! { call: Call!, path: Buffer! }
 fn open(path: Buffer!, mode: Mode) -> Open! { Open!.{ call: Call!::new(kind_open(), mode_code(mode), 0usize), path } }
 
 instance Plan[Open! -> (Outcome[File!], Buffer!)] {
-    fn stage(&mut task: Open!, &mut rt: Runner!) {
+    fn stage(@task: Open!, @rt: Runner!) {
         let mut { call, path } = task;
-        let data = unsafe &path.as_ptr();
-        let size = &path.len();
+        let data = unsafe path.&as_ptr();
+        let size = path.&len();
         // The backend copies the path at submit.
         let call = unsafe call.target(data, size);
         let mut call = call;
-        &mut call.stage(&mut rt);
+        call.@stage(@rt);
         task = Open!.{ call, path };
     }
-    fn watch(&mut task: Open!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Open!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Open!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Open!, &mut rt: Runner!) -> (Outcome[File!], Buffer!) {
+    fn watch(@task: Open!, @rt: Runner!, who: Waiter) { task.call.@watch(@rt, who) }
+    fn ready(@task: Open!, @rt: Runner!) -> bool { task.call.@ready(@rt) }
+    fn cancel(@task: Open!, @rt: Runner!) { task.call.@cancel(@rt) }
+    fn collect(task: Open!, @rt: Runner!) -> (Outcome[File!], Buffer!) {
         let { call, path } = task;
-        match call.collect(&mut rt) {
+        match call.collect(@rt) {
             Done(pair) => { let (fd, word) = pair; (Outcome::Done.(File!.{ fd }), path) },
             Failed(code) => (Outcome::Failed.(code), path),
             Cancelled => (Outcome::Cancelled, path),
@@ -82,23 +82,23 @@ fn read_at(&file: File!, offset: u64, buffer: Buffer!) -> ReadAt! {
 }
 
 instance Plan[ReadAt! -> (Outcome[usize], Buffer!)] {
-    fn stage(&mut task: ReadAt!, &mut rt: Runner!) {
+    fn stage(@task: ReadAt!, @rt: Runner!) {
         let mut { call, buffer } = task;
         // The buffer stays put (heap) while the plan is moved, and the plan holds it until `collect`,
         // which is after the call has ended or been cancelled.
-        let target = unsafe &mut buffer.tail_ptr();
-        let room = &buffer.remaining_capacity();
+        let target = unsafe buffer.@tail_ptr();
+        let room = buffer.&remaining_capacity();
         let call = unsafe call.target(target, room);
         let mut call = call;
-        &mut call.stage(&mut rt);
+        call.@stage(@rt);
         task = ReadAt!.{ call, buffer };
     }
-    fn watch(&mut task: ReadAt!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: ReadAt!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: ReadAt!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: ReadAt!, &mut rt: Runner!) -> (Outcome[usize], Buffer!) {
+    fn watch(@task: ReadAt!, @rt: Runner!, who: Waiter) { task.call.@watch(@rt, who) }
+    fn ready(@task: ReadAt!, @rt: Runner!) -> bool { task.call.@ready(@rt) }
+    fn cancel(@task: ReadAt!, @rt: Runner!) { task.call.@cancel(@rt) }
+    fn collect(task: ReadAt!, @rt: Runner!) -> (Outcome[usize], Buffer!) {
         let { call, buffer } = task;
-        match call.collect(&mut rt) {
+        match call.collect(@rt) {
             // `commit`'s obligation: the backend wrote `count` bytes at the buffer's tail.
             Done(pair) => { let (count, word) = pair; (Outcome::Done.(count), if count > 0usize { unsafe buffer.commit(count) } else { buffer }) },
             Failed(code) => (Outcome::Failed.(code), buffer),
@@ -116,21 +116,21 @@ fn write_at(&file: File!, offset: u64, buffer: Buffer!) -> WriteAt! {
 }
 
 instance Plan[WriteAt! -> (Outcome[usize], Buffer!)] {
-    fn stage(&mut task: WriteAt!, &mut rt: Runner!) {
+    fn stage(@task: WriteAt!, @rt: Runner!) {
         let mut { call, buffer } = task;
-        let data = unsafe &buffer.as_ptr();
-        let size = &buffer.len();
+        let data = unsafe buffer.&as_ptr();
+        let size = buffer.&len();
         let call = unsafe call.target(data, size);
         let mut call = call;
-        &mut call.stage(&mut rt);
+        call.@stage(@rt);
         task = WriteAt!.{ call, buffer };
     }
-    fn watch(&mut task: WriteAt!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: WriteAt!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: WriteAt!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: WriteAt!, &mut rt: Runner!) -> (Outcome[usize], Buffer!) {
+    fn watch(@task: WriteAt!, @rt: Runner!, who: Waiter) { task.call.@watch(@rt, who) }
+    fn ready(@task: WriteAt!, @rt: Runner!) -> bool { task.call.@ready(@rt) }
+    fn cancel(@task: WriteAt!, @rt: Runner!) { task.call.@cancel(@rt) }
+    fn collect(task: WriteAt!, @rt: Runner!) -> (Outcome[usize], Buffer!) {
         let { call, buffer } = task;
-        match call.collect(&mut rt) {
+        match call.collect(@rt) {
             Done(pair) => { let (count, word) = pair; (Outcome::Done.(count), buffer) },
             Failed(code) => (Outcome::Failed.(code), buffer),
             Cancelled => (Outcome::Cancelled, buffer),

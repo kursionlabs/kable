@@ -33,8 +33,8 @@ fn main(args: Args) -> i32 {
         return 1;
     }
 
-    with_runner(Uvio::new(), |&mut runner| -> i32 {
-        let (listener, port) = match run(&mut runner, listen(port)).result() {
+    with_runner(Uvio::new(), |@runner| -> i32 {
+        let (listener, port) = match run(@runner, listen(port)).result() {
             Ok(opened) => opened,
             Err(code) => {
                 f"static-files: cannot listen (libuv error {code})\n".write(stderr()).dispose().ignore();
@@ -42,8 +42,8 @@ fn main(args: Args) -> i32 {
             },
         };
         f"Listening on http://127.0.0.1:{port}\n".write(stdout()).dispose().ignore();
-        serve_until_terminated(&mut runner, listener,
-            |&mut lane, &mut request| static_files::serve_from_cwd(&mut lane, &mut request));
+        serve_until_terminated(@runner, listener,
+            |@lane, @request| static_files::serve_from_cwd(@lane, @request));
         0
     })
 }

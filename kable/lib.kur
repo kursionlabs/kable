@@ -10,25 +10,25 @@ use std::process::Args;
 use std::str::Str;
 use std::parse::parse_all;
 
-fn home(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
+fn home(@runner: Runner!, metrics: Metrics, @request: Request!) -> Response! {
     Response!::text(200, "Kable\n")
 }
 
-fn health(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
+fn health(@runner: Runner!, metrics: Metrics, @request: Request!) -> Response! {
     Response!::text(200, "ok\n")
 }
 
-fn delay(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
-    run(&mut runner, sleep(1000u64));
+fn delay(@runner: Runner!, metrics: Metrics, @request: Request!) -> Response! {
+    run(@runner, sleep(1000u64));
     Response!::text(200, "done\n")
 }
 
-fn show_metrics(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
+fn show_metrics(@runner: Runner!, metrics: Metrics, @request: Request!) -> Response! {
     Response!::buffered(200, "text/plain; version=0.0.4", metrics.render())
 }
 
-fn echo(&mut runner: Runner!, metrics: Metrics, &mut request: Request!) -> Response! {
-    match &mut request.body(&mut runner, 1024 * 1024) {
+fn echo(@runner: Runner!, metrics: Metrics, @request: Request!) -> Response! {
+    match request.@body(@runner, 1024 * 1024) {
         Ok(bytes) => Response!::ok(bytes),
         Err(status) => Response!::rejected(status),
     }
@@ -137,8 +137,8 @@ fn main(args: Args) -> i32 {
         Some(address) => address,
         None => return usage(),
     };
-    with_runner(Uvio::new(), |&mut runner| -> i32 {
-        let (listener, port) = match run(&mut runner, listen_at(address, port)).result() {
+    with_runner(Uvio::new(), |@runner| -> i32 {
+        let (listener, port) = match run(@runner, listen_at(address, port)).result() {
             Ok(opened) => opened,
             Err(code) => {
                 f"kable: cannot listen (error {code})\n".write(stderr()).dispose().ignore();
@@ -149,14 +149,14 @@ fn main(args: Args) -> i32 {
             Ok(done) => (),
             Err(error) => {
                 error.dispose();
-                run(&mut runner, tcp::close_listener(listener));
+                run(@runner, tcp::close_listener(listener));
                 return 1i32;
             },
         }
         let metrics = if counting { Metrics::open() } else { Metrics::none() };
         let router = Router!::new().get("/", home).get("/health", health).get("/delay", delay).post("/echo", echo);
         let router = if counting { router.get("/metrics", show_metrics) } else { router };
-        serve_routes_with(&mut runner, listener, config.with_metrics(metrics), metrics, router);
+        serve_routes_with(@runner, listener, config.with_metrics(metrics), metrics, router);
         if counting { metrics.close(); }
         0i32
     })

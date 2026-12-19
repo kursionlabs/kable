@@ -14,164 +14,164 @@ fn side(w: Winner) -> u8 { match w { First => 1u8, Second => 2u8, } }
 fn end0(o: Outcome[()]) -> i32 { match o { Done(u) => 0i32, Failed(code) => code, Cancelled => -1i32, } }
 fn num(o: Outcome[usize]) -> i32 { match o { Done(c) => (c as i32), Failed(code) => code, Cancelled => -1i32, } }
 
-fn echo_client(&mut rt: Runner!, port: u16) -> u32 {
-    let socket = match run(&mut rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
-    let (sent, message) = run(&mut rt, write(&socket, Buffer!::new().write_static("hello")));
+fn echo_client(@rt: Runner!, port: u16) -> u32 {
+    let socket = match run(@rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    let (sent, message) = run(@rt, write(&socket, Buffer!::new().write_static("hello")));
     let sent = num(sent);
     message.dispose();
-    let (got, reply) = run(&mut rt, read(&socket, Buffer!::with_capacity(64usize)));
+    let (got, reply) = run(@rt, read(&socket, Buffer!::with_capacity(64usize)));
     let got = num(got);
-    let ok = &reply.starts_with(&(), "echo:hello");
+    let ok = reply.&starts_with(&(), "echo:hello");
     reply.dispose();
-    run(&mut rt, close(socket));
+    run(@rt, close(socket));
     if sent == 5i32 && got == 10i32 && ok { 1u32 } else { 0u32 }
 }
 
-fn serve_one(&mut rt: Runner!, listener: tcp::Listener!) {
-    let socket = match run(&mut rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
-    let (n, data) = run(&mut rt, read(&socket, Buffer!::with_capacity(64usize)));
+fn serve_one(@rt: Runner!, listener: tcp::Listener!) {
+    let socket = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
+    let (n, data) = run(@rt, read(&socket, Buffer!::with_capacity(64usize)));
     let n = num(n);
     let reply = Buffer!::new().write_static("echo:");
     // `write_raw`'s obligation: `data` is a live buffer and the pointer and length are its own.
-    let p = unsafe &data.as_ptr();
-    let n = &data.len();
+    let p = unsafe data.&as_ptr();
+    let n = data.&len();
     let reply = unsafe reply.write_raw(p, n);
     data.dispose();
-    let (sent, reply) = run(&mut rt, write(&socket, reply));
+    let (sent, reply) = run(@rt, write(&socket, reply));
     let sent = num(sent);
     reply.dispose();
-    run(&mut rt, close(socket));
-    run(&mut rt, close_listener(listener));
+    run(@rt, close(socket));
+    run(@rt, close_listener(listener));
 }
 
 /// An accept that nobody answers is cancelled by the timer; the listener still works afterwards. A
 /// read with nothing to read is cancelled too, and the data that arrives later is read normally.
-fn cancel_paths(&mut rt: Runner!) -> u32 {
-    let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
-    let (first, timer, who) = run(&mut rt, select(accept(&listener), sleep(20u64)));
+fn cancel_paths(@rt: Runner!) -> u32 {
+    let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+    let (first, timer, who) = run(@rt, select(accept(&listener), sleep(20u64)));
     let accept_cancelled = side(who) == 2u8;
     // `first` is Cancelled or never ran; either way it holds no socket.
     match first {
-        Done(socket) => { run(&mut rt, close(socket)); },
+        Done(socket) => { run(@rt, close(socket)); },
         Failed(e) => (),
         Cancelled => (),
     }
     let mut exists 's. scope = open_scope();
-    let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 {
-        let socket = match run(&mut r, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
-        run(&mut r, sleep(40u64));
-        let (n, m) = run(&mut r, write(&socket, Buffer!::new().write_static("late")));
+    let client = spawn(@scope, @rt, |@r| -> u32 {
+        let socket = match run(@r, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+        run(@r, sleep(40u64));
+        let (n, m) = run(@r, write(&socket, Buffer!::new().write_static("late")));
         let n = num(n);
         m.dispose();
-        run(&mut r, close(socket));
+        run(@r, close(socket));
         1u32
     });
-    let socket = match run(&mut rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
-    let (a, b, who) = run(&mut rt, select(read(&socket, Buffer!::with_capacity(16usize)), sleep(10u64)));
+    let socket = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
+    let (a, b, who) = run(@rt, select(read(&socket, Buffer!::with_capacity(16usize)), sleep(10u64)));
     let read_cancelled = side(who) == 2u8;
     let (n1, data1) = a;
     data1.dispose();
-    let (n2, data2) = run(&mut rt, read(&socket, Buffer!::with_capacity(16usize)));
+    let (n2, data2) = run(@rt, read(&socket, Buffer!::with_capacity(16usize)));
     let n2 = num(n2);
-    let late = &data2.starts_with(&(), "late");
+    let late = data2.&starts_with(&(), "late");
     data2.dispose();
-    run(&mut rt, close(socket));
-    run(&mut rt, close_listener(listener));
-    let c = &mut scope.collect(&mut rt, client);
+    run(@rt, close(socket));
+    run(@rt, close_listener(listener));
+    let c = scope.@collect(@rt, client);
     scope.close();
     if accept_cancelled && read_cancelled && n2 == 4i32 && late && c == 1u32 { 1u32 } else { 0u32 }
 }
 
-fn many(&mut rt: Runner!) -> u32 {
-    let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+fn many(@rt: Runner!) -> u32 {
+    let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
     let mut exists 's. scope = open_scope();
-    let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 {
+    let client = spawn(@scope, @rt, |@r| -> u32 {
         let mut ok = 0u32;
         let mut i = 0u32;
         while i < 50u32 {
-            ok = ok + echo_client(&mut r, port);
+            ok = ok + echo_client(@r, port);
             i = i + 1u32;
         }
         ok
     });
     let mut i = 0u32;
     while i < 50u32 {
-        let socket = match run(&mut rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
-        let (n, data) = run(&mut rt, read(&socket, Buffer!::with_capacity(64usize)));
+        let socket = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
+        let (n, data) = run(@rt, read(&socket, Buffer!::with_capacity(64usize)));
         let n = num(n);
         let reply = Buffer!::new().write_static("echo:");
-        let p = unsafe &data.as_ptr();
-        let len = &data.len();
+        let p = unsafe data.&as_ptr();
+        let len = data.&len();
         let reply = unsafe reply.write_raw(p, len);
         data.dispose();
-        let (sent, reply) = run(&mut rt, write(&socket, reply));
+        let (sent, reply) = run(@rt, write(&socket, reply));
         let sent = num(sent);
         reply.dispose();
-        run(&mut rt, close(socket));
+        run(@rt, close(socket));
         i = i + 1u32;
     }
-    run(&mut rt, close_listener(listener));
-    let got = &mut scope.collect(&mut rt, client);
+    run(@rt, close_listener(listener));
+    let got = scope.@collect(@rt, client);
     scope.close();
     if got == 50u32 { 1u32 } else { 0u32 }
 }
 
 /// A half-close: the client sends, shuts its sending side, and still reads the answer; the server
 /// sees the data and then end of stream (0) before it replies.
-fn half_close(&mut rt: Runner!) -> u32 {
-    let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+fn half_close(@rt: Runner!) -> u32 {
+    let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
     let mut exists 's. scope = open_scope();
-    let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 {
-        let socket = match run(&mut r, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
-        let (sent, m) = run(&mut r, write(&socket, Buffer!::new().write_static("ping")));
+    let client = spawn(@scope, @rt, |@r| -> u32 {
+        let socket = match run(@r, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+        let (sent, m) = run(@r, write(&socket, Buffer!::new().write_static("ping")));
         let sent = num(sent);
         m.dispose();
-        let down = end0(run(&mut r, shutdown(&socket)));
-        let (n, reply) = run(&mut r, read(&socket, Buffer!::with_capacity(16usize)));
+        let down = end0(run(@r, shutdown(&socket)));
+        let (n, reply) = run(@r, read(&socket, Buffer!::with_capacity(16usize)));
         let n = num(n);
-        let ok = &reply.starts_with(&(), "pong");
+        let ok = reply.&starts_with(&(), "pong");
         reply.dispose();
-        run(&mut r, close(socket));
+        run(@r, close(socket));
         if down == 0i32 && n == 4i32 && ok { 1u32 } else { 0u32 }
     });
-    let socket = match run(&mut rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
-    let (n1, d1) = run(&mut rt, read(&socket, Buffer!::with_capacity(16usize)));
+    let socket = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
+    let (n1, d1) = run(@rt, read(&socket, Buffer!::with_capacity(16usize)));
     let n1 = num(n1);
     d1.dispose();
-    let (n2, d2) = run(&mut rt, read(&socket, Buffer!::with_capacity(16usize)));
+    let (n2, d2) = run(@rt, read(&socket, Buffer!::with_capacity(16usize)));
     let n2 = num(n2);
     d2.dispose();
-    let (sent, pong) = run(&mut rt, write(&socket, Buffer!::new().write_static("pong")));
+    let (sent, pong) = run(@rt, write(&socket, Buffer!::new().write_static("pong")));
     let sent = num(sent);
     pong.dispose();
-    run(&mut rt, close(socket));
-    run(&mut rt, close_listener(listener));
-    let c = &mut scope.collect(&mut rt, client);
+    run(@rt, close(socket));
+    run(@rt, close_listener(listener));
+    let c = scope.@collect(@rt, client);
     scope.close();
     if n1 == 4i32 && n2 == 0i32 && c == 1u32 { 1u32 } else { 0u32 }
 }
 
 /// Every scenario, on whichever backend the runner sits on.
-fn scenarios(&mut rt: Runner!) -> u32 {
-    let (listener, port) = match run(&mut rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+fn scenarios(@rt: Runner!) -> u32 {
+    let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
     let mut exists 's. scope = open_scope();
-    let client = spawn(&mut scope, &mut rt, |&mut r| -> u32 { echo_client(&mut r, port) });
-    serve_one(&mut rt, listener);
-    let result = &mut scope.collect(&mut rt, client);
+    let client = spawn(@scope, @rt, |@r| -> u32 { echo_client(@r, port) });
+    serve_one(@rt, listener);
+    let result = scope.@collect(@rt, client);
     scope.close();
-    result + cancel_paths(&mut rt) + many(&mut rt) + half_close(&mut rt)
+    result + cancel_paths(@rt) + many(@rt) + half_close(@rt)
 }
 
 /// A connection to a port nobody listens on is refused, the same on both.
-fn refused(&mut rt: Runner!) -> u32 {
-    match run(&mut rt, connect(1u16)).result() {
-        Ok(socket) => { run(&mut rt, close(socket)); 0u32 },
+fn refused(@rt: Runner!) -> u32 {
+    match run(@rt, connect(1u16)).result() {
+        Ok(socket) => { run(@rt, close(socket)); 0u32 },
         Err(code) => if code == -111i32 { 1u32 } else { 0u32 },
     }
 }
 
 fn main() -> i32 {
-    let real = with_runner(Uvio::new(), |&mut rt| -> u32 { scenarios(&mut rt) + refused(&mut rt) });
-    let simulated = with_runner(Sim!::new(), |&mut rt| -> u32 { scenarios(&mut rt) + refused(&mut rt) });
+    let real = with_runner(Uvio::new(), |@rt| -> u32 { scenarios(@rt) + refused(@rt) });
+    let simulated = with_runner(Sim!::new(), |@rt| -> u32 { scenarios(@rt) + refused(@rt) });
     if real == 5u32 && simulated == 5u32 { 0 } else { 1 }
 }

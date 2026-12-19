@@ -65,10 +65,10 @@ fn state_new() -> State! {
 }
 
 /// Records a completion for the runtime to poll.
-fn record(&mut s: State!, id: usize, status: i32) { &mut s.done.push(Completion.{ id, status, value: 0usize }); }
+fn record(@s: State!, id: usize, status: i32) { s.done.@push(Completion.{ id, status, value: 0usize }); }
 
 /// Records a completion that also returns a word (a new socket's handle, a file's size).
-fn record_value(&mut s: State!, id: usize, status: i32, value: usize) { &mut s.done.push(Completion.{ id, status, value }); }
+fn record_value(@s: State!, id: usize, status: i32, value: usize) { s.done.@push(Completion.{ id, status, value }); }
 
 fn byte_at(p: *u8, i: usize) -> u8 { unsafe *(unsafe offset(p, i)) }
 
@@ -101,16 +101,16 @@ fn empty_sock(kind: u8) -> Sock {
 }
 
 /// A new socket; returns its serial.
-fn sock_add(&mut s: State!, sock: Sock) -> usize {
-    &mut s.socks.push(sock);
-    &mut s.socks.len()
+fn sock_add(@s: State!, sock: Sock) -> usize {
+    s.socks.@push(sock);
+    s.socks.@len()
 }
 
 /// The live socket for a handle, or none. A stale or never-issued handle is not found.
-fn sock_get(&mut s: State!, serial: usize) -> Option[Sock] {
-    if serial == 0usize || serial > (&mut s.socks.len()) { return Option::None; }
-    let sock = &mut s.socks.at(serial - 1usize);
+fn sock_get(@s: State!, serial: usize) -> Option[Sock] {
+    if serial == 0usize || serial > (s.socks.@len()) { return Option::None; }
+    let sock = s.socks.@at(serial - 1usize);
     if sock.kind == 0u8 { Option::None } else { Option::Some.(sock) }
 }
 
-fn sock_put(&mut s: State!, serial: usize, sock: Sock) { &mut s.socks.set(serial - 1usize, sock); }
+fn sock_put(@s: State!, serial: usize, sock: Sock) { s.socks.@set(serial - 1usize, sock); }

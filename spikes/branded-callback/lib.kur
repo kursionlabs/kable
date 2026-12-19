@@ -18,7 +18,7 @@ forall 'm, 'a.
 unsafe fn bump(raw: *u8) -> () {
     let cell = unsafe (raw as *Ctx!['m, 'a]);
     let { mutex, reader } = unsafe *cell;
-    mutex.update(&reader, &mut |&mut n| { n = n + 1u32; });
+    mutex.update(&reader, @|@n| { n = n + 1u32; });
     unsafe *cell = Ctx!.{ mutex, reader };
 }
 

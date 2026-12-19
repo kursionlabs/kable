@@ -1,5 +1,5 @@
 //! Stackful tasks: straight-line code on a stack of its own. A fiber waits by parking its
-//! stack, so `run(&mut rt, plan)` inside one reads like a blocking call.
+//! stack, so `run(@rt, plan)` inside one reads like a blocking call.
 //!
 //! The runner is one value that moves by value across every switch: the stack that wakes
 //! takes it from a hand-off slot before touching the runtime, and gives it back before it
@@ -26,8 +26,8 @@ struct Home! { held: Option[Runner!], thread: usize, ended: bool }
 unsafe fn drop_home(raw: *u8) -> () { (unsafe HeapAllocator::adopt_raw(raw)).dispose(); }
 
 /// This runner's `Home!`, made on first use. Must be called on the runner's own thread.
-fn home(&mut rt: Runner!) -> *Home! {
-    let existing = &mut rt.ext();
+fn home(@rt: Runner!) -> *Home! {
+    let existing = rt.@ext();
     if !(unsafe (existing as usize) == 0usize) {
         let h = unsafe (existing as *Home!);
         if thread_of(unsafe &*h) != unsafe kable_thread_id() { trap(); }
@@ -38,7 +38,7 @@ fn home(&mut rt: Runner!) -> *Home! {
     unsafe *h = Home!.{ held: Option::None, thread: unsafe kable_thread_id(), ended: false };
     // `set_ext`'s obligation: this package is the only model that reads `ext`, as a `Home!`,
     // which `drop_home` frees.
-    unsafe &mut rt.set_ext(raw, drop_home);
+    unsafe rt.@set_ext(raw, drop_home);
     h
 }
 
@@ -63,7 +63,7 @@ unsafe fn take(h: *Home!) -> Runner! {
         None => trap(),
     };
     let mut runner = runner;
-    if (unsafe ((&mut runner.ext()) as usize)) != (unsafe (h as usize)) { trap(); }
+    if (unsafe ((runner.@ext()) as usize)) != (unsafe (h as usize)) { trap(); }
     runner
 }
 
@@ -87,8 +87,8 @@ unsafe fn clear_ended(h: *Home!) {
 
 /// The loop resumes a fiber: it runs until it parks or ends. True once it has ended.
 /// Caller: `context` is this fiber's, made by `spawn`.
-unsafe fn fiber_step(context: *u8, &mut rt: Runner!) -> bool {
-    let h = home(&mut rt);
+unsafe fn fiber_step(context: *u8, @rt: Runner!) -> bool {
+    let h = home(@rt);
     let runner = rt;
     rt = unsafe switch(h, runner, context, true);
     // The entry sets `ended` just before its final hand-back; read it and clear it.
@@ -98,8 +98,8 @@ unsafe fn fiber_step(context: *u8, &mut rt: Runner!) -> bool {
 }
 
 /// A `run` inside the fiber waits: park its stack. Caller: `context` is the running fiber's own.
-unsafe fn fiber_park(context: *u8, &mut rt: Runner!) -> () {
-    let h = home(&mut rt);
+unsafe fn fiber_park(context: *u8, @rt: Runner!) -> () {
+    let h = home(@rt);
     let runner = rt;
     rt = unsafe switch(h, runner, context, false);
 }
@@ -108,14 +108,14 @@ unsafe fn fiber_park(context: *u8, &mut rt: Runner!) -> () {
 unsafe fn fiber_drop(context: *u8) -> () { unsafe kable_ctx_free(context); }
 
 forall Env, Out.
-struct Payload { body: closure[Env](&mut _: Runner!) -> Out, home: *Home!, out: *JobResult[Out] }
+struct Payload { body: closure[Env](@_: Runner!) -> Out, home: *Home!, out: *JobResult[Out] }
 
 forall Env, Out.
 unsafe fn entry(raw: *u8) {
     let { body, home, out } = unsafe *(unsafe (raw as *Payload[Env, Out]));
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
     let mut rt = unsafe take(home);
-    let value = body(&mut rt);
+    let value = body(@rt);
     unsafe leave(out, value);
     // The loop sees `ended` and finishes the task; the stack is freed at collect.
     unsafe give(home, rt, true);
@@ -127,8 +127,8 @@ fn default_stack() -> usize { 0usize }
 
 /// Starts `body` on a fiber of its own, in `scope`. `body` may `run` plans, which parks it.
 forall 's, Env, Out.
-fn spawn(&mut scope: Scope!['s], &mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> Out) -> Job![Out, 's] {
-    spawn_sized(&mut scope, &mut rt, default_stack(), body)
+fn spawn(@scope: Scope!['s], @rt: Runner!, body: closure[Env](@_: Runner!) -> Out) -> Job![Out, 's] {
+    spawn_sized(@scope, @rt, default_stack(), body)
 }
 
 /// As `spawn`, on a stack of at least `stack` bytes (rounded up to pages, and never less than a
@@ -136,26 +136,26 @@ fn spawn(&mut scope: Scope!['s], &mut rt: Runner!, body: closure[Env](&mut _: Ru
 /// but a single frame larger than the 64 KiB guard can step over it: give such code a stack, and
 /// keep frames small.
 forall 's, Env, Out.
-fn spawn_sized(&mut scope: Scope!['s], &mut rt: Runner!, stack: usize, body: closure[Env](&mut _: Runner!) -> Out) -> Job![Out, 's] {
-    let ticket = reserve[Out](&mut rt);
-    let h = home(&mut rt);
+fn spawn_sized(@scope: Scope!['s], @rt: Runner!, stack: usize, body: closure[Env](@_: Runner!) -> Out) -> Job![Out, 's] {
+    let ticket = reserve[Out](@rt);
+    let h = home(@rt);
     let raw = HeapAllocator::alloc(sizeof[Payload[Env, Out]]()).into_raw();
     unsafe *(unsafe (raw as *Payload[Env, Out])) = Payload.{ body, home: h, out: ticket_out(&ticket) };
     let context = unsafe kable_ctx_new(entry[Env, Out], raw, stack);
     // `install`'s obligation: `context` is this fiber's, which `fiber_step` and `fiber_park` expect
     // and `fiber_drop` frees.
-    unsafe &mut scope.install(&mut rt, ticket, context, fiber_step, fiber_park, fiber_drop)
+    unsafe scope.@install(@rt, ticket, context, fiber_step, fiber_park, fiber_drop)
 }
 
 /// Starts `body` on a fiber nobody collects: it runs until it returns, and the runtime frees it then.
 /// `Runner::run_until_idle` and `drain` wait for it.
 forall Env.
-fn spawn_detached(&mut rt: Runner!, body: closure[Env](&mut _: Runner!) -> ()) {
-    let ticket = reserve[()](&mut rt);
-    let h = home(&mut rt);
+fn spawn_detached(@rt: Runner!, body: closure[Env](@_: Runner!) -> ()) {
+    let ticket = reserve[()](@rt);
+    let h = home(@rt);
     let raw = HeapAllocator::alloc(sizeof[Payload[Env, ()]]()).into_raw();
     unsafe *(unsafe (raw as *Payload[Env, ()])) = Payload.{ body, home: h, out: ticket_out(&ticket) };
     let context = unsafe kable_ctx_new(entry[Env, ()], raw, default_stack());
     // `install_detached`'s obligation: as `spawn`'s.
-    unsafe install_detached(&mut rt, ticket, context, fiber_step, fiber_park, fiber_drop);
+    unsafe install_detached(@rt, ticket, context, fiber_step, fiber_park, fiber_drop);
 }

@@ -19,38 +19,38 @@ struct Pool! { free: OwnedVec![u32] }
 
 /// Borrows a connection (its id), waiting while none is free. `None` if the wait was cut first.
 forall 'k.
-fn borrow(&mut rt: Runner!, pool: Shared[Pool!, 'k]) -> Option[u32] {
-    let mut token = match pool.lock(&mut rt) { Done(held) => held, Failed(code) => { return Option::None; }, Cancelled => { return Option::None; } };
-    let mut empty = pool.update(&mut token, &mut |&mut p| (&mut p.free.len()) == 0usize);
+fn borrow(@rt: Runner!, pool: Shared[Pool!, 'k]) -> Option[u32] {
+    let mut token = match pool.lock(@rt) { Done(held) => held, Failed(code) => { return Option::None; }, Cancelled => { return Option::None; } };
+    let mut empty = pool.update(@token, @|@p| (p.free.@len()) == 0usize);
     let mut cut = false;
     while empty && !cut {
-        let (back, how) = pool.wait(&mut rt, token);
+        let (back, how) = pool.wait(@rt, token);
         token = back;
         match how { Done(unit) => (), Failed(code) => { cut = true; }, Cancelled => { cut = true; } }
-        empty = pool.update(&mut token, &mut |&mut p| (&mut p.free.len()) == 0usize);
+        empty = pool.update(@token, @|@p| (p.free.@len()) == 0usize);
     }
-    let got = if empty { Option::None } else { pool.update(&mut token, &mut |&mut p| &mut p.free.remove(0usize)) };
-    pool.unlock(&mut rt, token);
+    let got = if empty { Option::None } else { pool.update(@token, @|@p| p.free.@remove(0usize)) };
+    pool.unlock(@rt, token);
     got
 }
 
 /// Returns a connection and wakes the waiters.
 forall 'k.
-fn give_back(&mut rt: Runner!, pool: Shared[Pool!, 'k], id: u32) {
-    let mut token = match pool.lock(&mut rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    pool.update(&mut token, &mut |&mut p| { &mut p.free.push(id); });
-    pool.notify_all(&mut rt, &token);
-    pool.unlock(&mut rt, token);
+fn give_back(@rt: Runner!, pool: Shared[Pool!, 'k], id: u32) {
+    let mut token = match pool.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    pool.update(@token, @|@p| { p.free.@push(id); });
+    pool.notify_all(@rt, &token);
+    pool.unlock(@rt, token);
 }
 
 /// Borrows within `budget` ms, holds it 20 ms, returns it. Gives the id it used, or 0 if it gave up.
 forall 'k.
-fn client(&mut rt: Runner!, pool: Shared[Pool!, 'k], budget: u64) -> u32 {
-    let got = &mut rt.within(budget, |&mut lane| -> Option[u32] { borrow(&mut lane, pool) });
+fn client(@rt: Runner!, pool: Shared[Pool!, 'k], budget: u64) -> u32 {
+    let got = rt.@within(budget, |@lane| -> Option[u32] { borrow(@lane, pool) });
     match got {
         Some(id) => {
-            run(&mut rt, sleep(20u64));
-            give_back(&mut rt, pool, id);
+            run(@rt, sleep(20u64));
+            give_back(@rt, pool, id);
             id
         },
         None => 0u32,
@@ -58,19 +58,19 @@ fn client(&mut rt: Runner!, pool: Shared[Pool!, 'k], budget: u64) -> u32 {
 }
 
 forall 'k.
-fn session(&mut rt: Runner!, pool: Shared[Pool!, 'k]) -> (u32, u64) {
+fn session(@rt: Runner!, pool: Shared[Pool!, 'k]) -> (u32, u64) {
     let mut exists 's. scope = open_scope();
-    let a = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 100u64) });
-    let b = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 100u64) });
-    let c = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 100u64) });
-    let d = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 10u64) });
-    let e = spawn(&mut scope, &mut rt, |&mut lane| -> u32 { client(&mut lane, pool, 100u64) });
-    let ra = &mut scope.collect(&mut rt, a);
-    let rb = &mut scope.collect(&mut rt, b);
-    let rc = &mut scope.collect(&mut rt, c);
-    let rd = &mut scope.collect(&mut rt, d);
-    let re = &mut scope.collect(&mut rt, e);
-    let end = &mut rt.now();
+    let a = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, pool, 100u64) });
+    let b = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, pool, 100u64) });
+    let c = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, pool, 100u64) });
+    let d = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, pool, 10u64) });
+    let e = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, pool, 100u64) });
+    let ra = scope.@collect(@rt, a);
+    let rb = scope.@collect(@rt, b);
+    let rc = scope.@collect(@rt, c);
+    let rd = scope.@collect(@rt, d);
+    let re = scope.@collect(@rt, e);
+    let end = rt.@now();
     scope.close();
     // Ids 1 and 2 are the connections: the four that got one used them, and the fifth gave up.
     let served = (if ra > 0u32 { 1u32 } else { 0u32 }) + (if rb > 0u32 { 1u32 } else { 0u32 }) + (if rc > 0u32 { 1u32 } else { 0u32 })
@@ -79,16 +79,16 @@ fn session(&mut rt: Runner!, pool: Shared[Pool!, 'k]) -> (u32, u64) {
 }
 
 fn main() -> i32 {
-    with_runner(Sim!::new(), |&mut rt| -> i32 {
+    with_runner(Sim!::new(), |@rt| -> i32 {
         let mut free = OwnedVec![u32]::new();
-        &mut free.push(1u32);
-        &mut free.push(2u32);
-        let exists 'k. (state, pool) = State!::open(&mut rt, Pool!.{ free });
-        let (outcome, end) = session(&mut rt, pool);
-        let left = state.into_inner(&mut rt);
+        free.@push(1u32);
+        free.@push(2u32);
+        let exists 'k. (state, pool) = State!::open(@rt, Pool!.{ free });
+        let (outcome, end) = session(@rt, pool);
+        let left = state.into_inner(@rt);
         let { free } = left;
         let mut free = free;
-        let back = &mut free.len();
+        let back = free.@len();
         free.dispose();
         f"4 served, 1 gave up: {outcome} (41 = yes), done at t={end}, connections back in the pool: {back}\n".write(stdout()).dispose().ignore();
         if outcome == 41u32 && end == 40u64 && back == 2usize { 0i32 } else { 1i32 }

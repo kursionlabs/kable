@@ -4,15 +4,15 @@ use sim::Sim!;
 use sync::{Shared, State!};
 
 forall 'k.
-fn after(&mut rt: Runner!, state: State![u32, 'k], shared: Shared[u32, 'k]) -> u32 {
-    let n = state.into_inner(&mut rt);
+fn after(@rt: Runner!, state: State![u32, 'k], shared: Shared[u32, 'k]) -> u32 {
+    let n = state.into_inner(@rt);
     // The state is gone, but its copyable reference still names the lock.
-    shared.with(&mut rt, &mut |&mut v| v)
+    shared.with(@rt, @|@v| v)
 }
 
 fn main() -> i32 {
-    with_runner(Sim!::new(), |&mut rt| -> i32 {
-        let exists 'k. (state, shared) = State!::open(&mut rt, 7u32);
-        (after(&mut rt, state, shared) as i32)
+    with_runner(Sim!::new(), |@rt| -> i32 {
+        let exists 'k. (state, shared) = State!::open(@rt, 7u32);
+        (after(@rt, state, shared) as i32)
     })
 }

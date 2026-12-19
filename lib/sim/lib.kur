@@ -45,38 +45,38 @@ impl Sim! {
     fn new() -> Sim! { Sim!.{ state: state_new() } }
 
     /// Puts a file on the simulated disk (before the run).
-    fn add_file(&mut self, path: Str['static], bytes: Str['static]) {
-        put_file(&mut self.state, path, bytes)
+    fn add_file(@self, path: Str['static], bytes: Str['static]) {
+        put_file(@self.state, path, bytes)
     }
 }
 
 /// Adds a file to the simulated disk, or replaces its bytes.
-fn put_file(&mut s: State!, path: Str['static], bytes: Str['static]) {
+fn put_file(@s: State!, path: Str['static], bytes: Str['static]) {
     let name = alloc_bytes(path.len());
     let mut i = 0usize;
     while i < path.len() { unsafe *(unsafe std::ptr::offset(name, i)) = path.at(&(), i); i = i + 1usize; }
     let data = alloc_bytes(bytes.len());
     let mut j = 0usize;
     while j < bytes.len() { unsafe *(unsafe std::ptr::offset(data, j)) = bytes.at(&(), j); j = j + 1usize; }
-    match files::find_file(&mut s, name, path.len()) {
+    match files::find_file(@s, name, path.len()) {
         Some(index) => {
-            let mut file = &mut s.files.at(index);
+            let mut file = s.files.@at(index);
             free_bytes(file.data);
             file.data = data; file.len = bytes.len(); file.cap = bytes.len();
-            &mut s.files.set(index, file);
+            s.files.@set(index, file);
             free_bytes(name);
         },
         None => {
-            &mut s.files.push(state::FileRec.{ path: name, plen: path.len(), data, len: bytes.len(), cap: bytes.len() });
+            s.files.@push(state::FileRec.{ path: name, plen: path.len(), data, len: bytes.len(), cap: bytes.len() });
         },
     }
 }
 
 /// Whether the file exists and holds exactly the `dlen` bytes at `data`.
-fn file_is_raw(&mut s: State!, name: *u8, plen: usize, data: *u8, dlen: usize) -> bool {
-    match files::find_file(&mut s, name, plen) {
+fn file_is_raw(@s: State!, name: *u8, plen: usize, data: *u8, dlen: usize) -> bool {
+    match files::find_file(@s, name, plen) {
         Some(index) => {
-            let file = &mut s.files.at(index);
+            let file = s.files.@at(index);
             let mut same = file.len == dlen;
             let mut k = 0usize;
             while same && k < dlen { same = byte_at(file.data, k) == byte_at(data, k); k = k + 1usize; }
@@ -86,32 +86,32 @@ fn file_is_raw(&mut s: State!, name: *u8, plen: usize, data: *u8, dlen: usize) -
     }
 }
 
-fn count_sockets(&mut s: State!) -> usize {
-    let n = &mut s.socks.len();
+fn count_sockets(@s: State!) -> usize {
+    let n = s.socks.@len();
     let mut i = 0usize;
     let mut open = 0usize;
     while i < n {
-        if (&mut s.socks.at(i)).kind != 0u8 { open = open + 1usize; }
+        if (s.socks.@at(i)).kind != 0u8 { open = open + 1usize; }
         i = i + 1usize;
     }
     open
 }
 
-fn deliver(&mut s: State!, signal: i32) {
+fn deliver(@s: State!, signal: i32) {
     if s.signal_op != 0usize {
         let op = s.signal_op;
         s.signal_op = 0usize;
-        state::record(&mut s, op, signal);
+        state::record(@s, op, signal);
     } else {
         s.signal_pending = signal;
     }
 }
 
-fn op_signals(&mut s: State!, id: usize) -> i32 {
+fn op_signals(@s: State!, id: usize) -> i32 {
     if s.signal_pending != 0i32 {
         let signal = s.signal_pending;
         s.signal_pending = 0i32;
-        state::record(&mut s, id, signal);
+        state::record(@s, id, signal);
     } else {
         s.signal_op = id;
     }
@@ -120,113 +120,113 @@ fn op_signals(&mut s: State!, id: usize) -> i32 {
 
 /// Ops go through the world's faults and latency before they reach the network or the disk. Timers
 /// and the simulator's own control kinds never do.
-fn submit(&mut s: State!, id: usize, op: Op) -> i32 {
+fn submit(@s: State!, id: usize, op: Op) -> i32 {
     let kind = op.kind;
     let outside = kind != timer_kind() && kind < 100u32 && kind != kind_signals();
     if outside && s.fault_count > 0u32 && s.fault_kind == kind {
         s.fault_count = s.fault_count - 1u32;
         let status = s.fault_status;
-        state::record(&mut s, id, status);
+        state::record(@s, id, status);
         return 0i32;
     }
     // Closing is local work: it takes no virtual time, so latency cannot leave a handle half closed.
     let local = kind == kind_close() || kind == kind_file_close();
     if outside && !local && s.latency > 0u64 {
-        &mut s.held.push(Held.{ id, op });
+        s.held.@push(Held.{ id, op });
         let due = s.clock + s.latency;
-        &mut s.timers.push(Due.{ due, id });
+        s.timers.@push(Due.{ due, id });
         return 0i32;
     }
-    dispatch(&mut s, id, op)
+    dispatch(@s, id, op)
 }
 
-fn dispatch(&mut s: State!, id: usize, op: Op) -> i32 {
+fn dispatch(@s: State!, id: usize, op: Op) -> i32 {
     let handle = op.handle as usize;
     let kind = op.kind;
     if kind == timer_kind() {
-        &mut s.timers.push(Due.{ due: s.clock + op.a, id });
+        s.timers.@push(Due.{ due: s.clock + op.a, id });
         0i32
-    } else if kind == kind_listen() { net::op_listen(&mut s, id, op.a) }
-    else if kind == kind_accept() { net::op_accept(&mut s, id, handle) }
-    else if kind == kind_connect() { net::op_connect(&mut s, id, op.a) }
-    else if kind == kind_read() { net::op_read(&mut s, id, handle, op.buffer, op.len) }
-    else if kind == kind_write() { net::op_write(&mut s, id, handle, op.buffer, op.len) }
-    else if kind == kind_close() { net::op_close(&mut s, id, handle) }
-    else if kind == kind_shutdown() { net::op_shutdown(&mut s, id, handle) }
-    else if kind == kind_signals() { op_signals(&mut s, id) }
-    else if kind == kind_open() { files::op_open(&mut s, id, op.a, op.buffer, op.len) }
-    else if kind == kind_size() { files::op_size(&mut s, id, handle) }
-    else if kind == kind_file_read() { files::op_read(&mut s, id, handle, op.a, op.buffer, op.len) }
-    else if kind == kind_file_write() { files::op_write(&mut s, id, handle, op.a, op.buffer, op.len) }
-    else if kind == kind_file_close() { files::op_close(&mut s, id, handle) }
-    else if kind == kind_raise() { deliver(&mut s, op.a as i32); state::record(&mut s, id, 0i32); 0i32 }
-    else if kind == kind_sockets() { let n = count_sockets(&mut s); state::record(&mut s, id, n as i32); 0i32 }
+    } else if kind == kind_listen() { net::op_listen(@s, id, op.a) }
+    else if kind == kind_accept() { net::op_accept(@s, id, handle) }
+    else if kind == kind_connect() { net::op_connect(@s, id, op.a) }
+    else if kind == kind_read() { net::op_read(@s, id, handle, op.buffer, op.len) }
+    else if kind == kind_write() { net::op_write(@s, id, handle, op.buffer, op.len) }
+    else if kind == kind_close() { net::op_close(@s, id, handle) }
+    else if kind == kind_shutdown() { net::op_shutdown(@s, id, handle) }
+    else if kind == kind_signals() { op_signals(@s, id) }
+    else if kind == kind_open() { files::op_open(@s, id, op.a, op.buffer, op.len) }
+    else if kind == kind_size() { files::op_size(@s, id, handle) }
+    else if kind == kind_file_read() { files::op_read(@s, id, handle, op.a, op.buffer, op.len) }
+    else if kind == kind_file_write() { files::op_write(@s, id, handle, op.a, op.buffer, op.len) }
+    else if kind == kind_file_close() { files::op_close(@s, id, handle) }
+    else if kind == kind_raise() { deliver(@s, op.a as i32); state::record(@s, id, 0i32); 0i32 }
+    else if kind == kind_sockets() { let n = count_sockets(@s); state::record(@s, id, n as i32); 0i32 }
     else if kind == kind_fail_next() {
         s.fault_kind = (op.a & 4294967295u64) as u32;
         s.fault_count = (op.a >> 32u64) as u32;
         s.fault_status = op.handle as u32 as i32;
-        state::record(&mut s, id, 0i32);
+        state::record(@s, id, 0i32);
         0i32
     }
-    else if kind == kind_latency() { s.latency = op.a; state::record(&mut s, id, 0i32); 0i32 }
+    else if kind == kind_latency() { s.latency = op.a; state::record(@s, id, 0i32); 0i32 }
     else if kind == kind_file_is() {
-        let same = file_is_raw(&mut s, op.buffer, op.len, unsafe (op.a as usize as *u8), handle);
-        state::record(&mut s, id, if same { 1i32 } else { 0i32 });
+        let same = file_is_raw(@s, op.buffer, op.len, unsafe (op.a as usize as *u8), handle);
+        state::record(@s, id, if same { 1i32 } else { 0i32 });
         0i32
     }
     else { -22i32 }
 }
 
-fn cancel(&mut s: State!, id: usize) {
+fn cancel(@s: State!, id: usize) {
     let mut i = 0usize;
-    while i < (&mut s.timers.len()) {
-        if (&mut s.timers.at(i)).id == id { &mut s.timers.remove(i); } else { i = i + 1usize; }
+    while i < (s.timers.@len()) {
+        if (s.timers.@at(i)).id == id { s.timers.@remove(i); } else { i = i + 1usize; }
     }
     let mut h = 0usize;
-    while h < (&mut s.held.len()) {
-        if (&mut s.held.at(h)).id == id { &mut s.held.remove(h); } else { h = h + 1usize; }
+    while h < (s.held.@len()) {
+        if (s.held.@at(h)).id == id { s.held.@remove(h); } else { h = h + 1usize; }
     }
     if s.signal_op == id { s.signal_op = 0usize; }
-    net::forget(&mut s, id);
+    net::forget(@s, id);
 }
 
 /// With completions waiting there is nothing to wait for. Otherwise `Block` jumps the clock to the
 /// earliest timer and fires everything due then; `Poll` only reports whether a timer is armed.
-fn turn(&mut s: State!, mode: Turn) -> bool {
-    if (&mut s.done.len()) > 0usize { return true; }
-    let n = &mut s.timers.len();
+fn turn(@s: State!, mode: Turn) -> bool {
+    if (s.done.@len()) > 0usize { return true; }
+    let n = s.timers.@len();
     if n == 0usize { return false; }
     match mode {
         Poll => return true,
         Block => (),
     }
-    let mut due = (&mut s.timers.at(0usize)).due;
+    let mut due = (s.timers.@at(0usize)).due;
     let mut i = 1usize;
     while i < n {
-        let d = (&mut s.timers.at(i)).due;
+        let d = (s.timers.@at(i)).due;
         if d < due { due = d; }
         i = i + 1usize;
     }
     s.clock = due;
     let mut i = 0usize;
-    while i < (&mut s.timers.len()) {
-        let timer = &mut s.timers.at(i);
+    while i < (s.timers.@len()) {
+        let timer = s.timers.@at(i);
         if timer.due <= due {
-            &mut s.timers.remove(i);
+            s.timers.@remove(i);
             // A held op's timer submits it for real; any other timer just completes.
             let mut found = false;
             let mut h = 0usize;
-            while !found && h < (&mut s.held.len()) {
-                let held = &mut s.held.at(h);
+            while !found && h < (s.held.@len()) {
+                let held = s.held.@at(h);
                 if held.id == timer.id {
                     found = true;
                     let op = held.op;
-                    &mut s.held.remove(h);
-                    let code = dispatch(&mut s, timer.id, op);
-                    if code != 0i32 { state::record(&mut s, timer.id, code); }
+                    s.held.@remove(h);
+                    let code = dispatch(@s, timer.id, op);
+                    if code != 0i32 { state::record(@s, timer.id, code); }
                 } else { h = h + 1usize; }
             }
-            if !found { state::record(&mut s, timer.id, 0i32); }
+            if !found { state::record(@s, timer.id, 0i32); }
         } else {
             i = i + 1usize;
         }
@@ -235,27 +235,27 @@ fn turn(&mut s: State!, mode: Turn) -> bool {
 }
 
 instance runtime::Backend[Sim!] {
-    fn submit(&mut b: Sim!, id: usize, op: Op) -> i32 { submit(&mut b.state, id, op) }
-    fn cancel(&mut b: Sim!, id: usize) -> () { cancel(&mut b.state, id) }
-    fn poll(&mut b: Sim!) -> Option[Completion] { next_done(&mut b.state) }
-    fn turn(&mut b: Sim!, mode: Turn) -> bool { turn(&mut b.state, mode) }
-    fn now(&mut b: Sim!) -> u64 { clock(&mut b.state) }
+    fn submit(@b: Sim!, id: usize, op: Op) -> i32 { submit(@b.state, id, op) }
+    fn cancel(@b: Sim!, id: usize) -> () { cancel(@b.state, id) }
+    fn poll(@b: Sim!) -> Option[Completion] { next_done(@b.state) }
+    fn turn(@b: Sim!, mode: Turn) -> bool { turn(@b.state, mode) }
+    fn now(@b: Sim!) -> u64 { clock(@b.state) }
     fn close(b: Sim!) -> () { let { state } = b; close_state(state); }
 }
 
-fn next_done(&mut s: State!) -> Option[Completion] { &mut s.done.remove(0usize) }
+fn next_done(@s: State!) -> Option[Completion] { s.done.@remove(0usize) }
 
-fn clock(&mut s: State!) -> u64 { s.clock }
+fn clock(@s: State!) -> u64 { s.clock }
 
 fn close_state(s: State!) {
     let mut s = s;
-    let n = &mut s.socks.len();
+    let n = s.socks.@len();
     let mut i = 0usize;
-    while i < n { free_bytes((&mut s.socks.at(i)).inbox); i = i + 1usize; }
-    let m = &mut s.files.len();
+    while i < n { free_bytes((s.socks.@at(i)).inbox); i = i + 1usize; }
+    let m = s.files.@len();
     let mut j = 0usize;
     while j < m {
-        let file = &mut s.files.at(j);
+        let file = s.files.@at(j);
         free_bytes(file.path);
         free_bytes(file.data);
         j = j + 1usize;
@@ -270,17 +270,17 @@ fn close_state(s: State!) {
 struct Control! { call: Call! }
 
 instance Plan[Control! -> Outcome[usize]] {
-    fn stage(&mut task: Control!, &mut rt: Runner!) {
+    fn stage(@task: Control!, @rt: Runner!) {
         let mut { call } = task;
-        &mut call.stage(&mut rt);
+        call.@stage(@rt);
         task = Control!.{ call };
     }
-    fn watch(&mut task: Control!, &mut rt: Runner!, who: Waiter) { &mut task.call.watch(&mut rt, who) }
-    fn ready(&mut task: Control!, &mut rt: Runner!) -> bool { &mut task.call.ready(&mut rt) }
-    fn cancel(&mut task: Control!, &mut rt: Runner!) { &mut task.call.cancel(&mut rt) }
-    fn collect(task: Control!, &mut rt: Runner!) -> Outcome[usize] {
+    fn watch(@task: Control!, @rt: Runner!, who: Waiter) { task.call.@watch(@rt, who) }
+    fn ready(@task: Control!, @rt: Runner!) -> bool { task.call.@ready(@rt) }
+    fn cancel(@task: Control!, @rt: Runner!) { task.call.@cancel(@rt) }
+    fn collect(task: Control!, @rt: Runner!) -> Outcome[usize] {
         let { call } = task;
-        match call.collect(&mut rt) {
+        match call.collect(@rt) {
             Done(pair) => { let (count, word) = pair; Outcome::Done.(count) },
             Failed(code) => Outcome::Failed.(code),
             Cancelled => Outcome::Cancelled,

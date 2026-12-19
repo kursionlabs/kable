@@ -35,9 +35,9 @@ for a stale id is dropped.
 **One domain.** All runtime state (tasks, wait queues, scope nodes, timers) lives in
 one capability domain `'k`. Its root is inside the one `Runner!` value, which moves
 by value across fiber switches. `Runner!` holds the brand as an existential field, so
-user types stay brandless and `with_runner(|&mut runner| ..)` keeps its shape.
+user types stay brandless and `with_runner(|@runner| ..)` keeps its shape.
 Handles are Copy `Ref[_, 'k]` / arena indices. A plan driver is code running with
-`&mut Runner!` lent; it never holds nodes of `'k` itself. With one holder, passing
+`@Runner!` lent; it never holds nodes of `'k` itself. With one holder, passing
 the token through a switch has no soundness problem.
 
 ## 3. Layers
@@ -69,7 +69,7 @@ completion with cancellation observed as a value; guard pages and
 `-fstack-clash-protection`; the runner value is handed to the waking stack through a
 hand-off slot, taken before touching the runtime and given back before switching away.
 
-**Thread confinement is checked at every switch, not static.** A `&mut` lend's value
+**Thread confinement is checked at every switch, not static.** A `@` lend's value
 can be moved out and put back before the lend ends, including via another thread, so
 the runner records its home thread and the switch traps elsewhere: one comparison.
 (Whether lent places should be movable across threads is a language question kursal
@@ -88,15 +88,15 @@ definition used by both models.
 
 No per-spawn `Split!` tree is needed, and dynamic fan-out (an accept loop) works:
 
-- `Scope!['s]` and `Job![T, 's]` share the brand; `collect` needs `&mut Scope!['s]`;
+- `Scope!['s]` and `Job![T, 's]` share the brand; `collect` needs `@Scope!['s]`;
   `close` consumes the scope; `Job!` has no `Dispose`.
 - A program that compiles collected every job before its scope closed: a leftover
   `Job![_, 's]` can never be consumed, which is a linearity error. A closure cannot
   capture a `Job![_, 's]`, so a job cannot ride a detached task out of its scope.
 - Open the scope in straight-line code: `let exists 's. (scope, ..) = runner.scope();`
-  (like `Mutex::new`). A closure form `runner.scope(|.., &mut s: Scope!['s]| ..)` is not
+  (like `Mutex::new`). A closure form `runner.scope(|.., @s: Scope!['s]| ..)` is not
   expressible (no higher-rank closure brands; language gap, not planned, not needed).
-  Child bodies never mention `'s`, so `spawn(&mut scope, |&mut runner| ..)` is fine.
+  Child bodies never mention `'s`, so `spawn(@scope, |@runner| ..)` is fine.
 - Early exit is the caller's: a scope's `close` only asserts that every job was collected (a leftover
   `Job!` is already a compile error), so cancel with `Job::cancel` and collect. `spawn_detached`
   is the explicit escape, owned by the runner's own drain.
@@ -175,8 +175,8 @@ scratchpad `kable-two-model` (674 lines, 42 containing `unsafe`).
    `Ref[_, 'k]`: the domain proves access to the op table, the id only names a row. Rule:
    every handle outside the runtime is Copy, unbranded, validated by lookup. Brand
    open/repack (about 6 lines per accessor) lives only in `Runner!`'s methods.
-3. A function pointer type can take a lend (`unsafe fn(*u8, &mut _: Runner!) -> bool`), which
-   is how the loop polls a type-erased plan job. `&mut rt as *Runner!` is rejected by design.
+3. A function pointer type can take a lend (`unsafe fn(*u8, @_: Runner!) -> bool`), which
+   is how the loop polls a type-erased plan job. `@rt as *Runner!` is rejected by design.
 
 Simplified in the spike, to do for real: per-op waiters instead of wake-all; generations
 on op ids; a timer heap; a node graph with parent propagation instead of polling from the

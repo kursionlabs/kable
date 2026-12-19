@@ -24,14 +24,14 @@ impl Slot[T] {
 
     /// Lends the value to `f`. Traps when the slot is already lent out.
     forall Env, Out.
-    fn with(self, f: closure[Env](&mut _: T) -> Out) -> Out {
+    fn with(self, f: closure[Env](@_: T) -> Out) -> Out {
         let cell = unsafe (self.raw as *Option[T]);
         let mut value = match unsafe *cell {
             Some(value) => value,
             None => trap(),
         };
         unsafe *cell = Option::None;
-        let out = f(&mut value);
+        let out = f(@value);
         unsafe *cell = Option::Some.(value);
         out
     }
