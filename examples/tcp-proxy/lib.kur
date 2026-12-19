@@ -44,9 +44,9 @@ fn forward(@rt: Runner!, count: Outcome[usize], data: Buffer!, &to: Socket!, spa
 
 /// Moves bytes both ways until both directions have ended. Gives the byte total.
 fn pump(@rt: Runner!, &client: Socket!, &upstream: Socket!) -> usize {
-    let mut client_open = true;
-    let mut upstream_open = true;
-    let mut moved = 0usize;
+    var client_open = true;
+    var upstream_open = true;
+    var moved = 0usize;
     while client_open || upstream_open {
         if client_open && upstream_open {
             let (from_client, from_upstream, who) = run(@rt, select(
@@ -90,8 +90,8 @@ fn proxy(@rt: Runner!, front: tcp::Listener!, upstream_port: u16) -> usize {
 /// Echoes until the peer's end of stream, then closes.
 fn echo_server(@rt: Runner!, listener: tcp::Listener!) -> u32 {
     let socket = socket_of(run(@rt, accept(&listener)).result());
-    let mut echoed = 0u32;
-    let mut live = true;
+    var echoed = 0u32;
+    var live = true;
     while live {
         let (n, data) = run(@rt, read(&socket, Buffer!::with_capacity(64usize)));
         match n {
@@ -118,8 +118,8 @@ fn client(@rt: Runner!, port: u16) -> u32 {
     let (sent, back) = run(@rt, write(&socket, Buffer!::new().write_static("hello, proxy")));
     back.dispose();
     run(@rt, shutdown(&socket));
-    let mut collected = Buffer!::with_capacity(64usize);
-    let mut live = true;
+    var collected = Buffer!::with_capacity(64usize);
+    var live = true;
     while live {
         let (n, grown) = run(@rt, read(&socket, collected));
         collected = grown;
@@ -140,7 +140,7 @@ fn main() -> i32 {
     with_runner(Sim!::new(), |@rt| -> i32 {
         let (upstream, upstream_port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
         let (front, front_port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
-        let mut exists 's. scope = open_scope();
+        var exists 's. scope = open_scope();
         let echo = spawn(@scope, @rt, |@lane| -> u32 { echo_server(@lane, upstream) });
         let relay = spawn(@scope, @rt, |@lane| -> u32 { proxy(@lane, front, upstream_port) as u32 });
         let user = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, front_port) });

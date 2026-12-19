@@ -13,7 +13,7 @@ fn chain(@rt: Runner!, depth: u32) -> u32 {
         run(@rt, sleep(10u64));
         return 1u32;
     }
-    let mut exists 's. scope = open_scope();
+    var exists 's. scope = open_scope();
     let child = spawn(@scope, @rt, |@lane| -> u32 { chain(@lane, depth - 1u32) });
     let count = scope.@collect(@rt, child) + 1u32;
     scope.close();
@@ -21,7 +21,7 @@ fn chain(@rt: Runner!, depth: u32) -> u32 {
 }
 
 fn main(args: Args) -> i32 {
-    let mut depth = 1000u32;
+    var depth = 1000u32;
     match args.bytes(1) {
         Some(value) => match parse_all(&(), value).ok() {
             Some(n) => { depth = n; },
@@ -30,7 +30,7 @@ fn main(args: Args) -> i32 {
         None => (),
     };
     with_runner(Uvio::new(), |@rt| -> i32 {
-        let mut exists 's. scope = open_scope();
+        var exists 's. scope = open_scope();
         let root = spawn(@scope, @rt, |@lane| -> u32 { chain(@lane, depth) });
         let count = scope.@collect(@rt, root);
         scope.close();

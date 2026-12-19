@@ -39,8 +39,8 @@ fn read_cell(@cells: OwnedVec![u64], index: u32) -> u64 {
 }
 
 fn zeroed() -> OwnedVec![u64] {
-    let mut cells = OwnedVec![u64]::new();
-    let mut index = 0u32;
+    var cells = OwnedVec![u64]::new();
+    var index = 0u32;
     while index < COUNTERS {
         cells.@push(0u64);
         index = index + 1u32;

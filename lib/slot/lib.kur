@@ -26,7 +26,7 @@ impl Slot[T] {
     forall Env, Out.
     fn with(self, f: closure[Env](@_: T) -> Out) -> Out {
         let cell = unsafe (self.raw as *Option[T]);
-        let mut value = match unsafe *cell {
+        var value = match unsafe *cell {
             Some(value) => value,
             None => trap(),
         };

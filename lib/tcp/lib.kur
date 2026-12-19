@@ -66,13 +66,13 @@ fn read(&socket: Socket!, buffer: Buffer!) -> Read! {
 
 instance Plan[Read! -> (Outcome[usize], Buffer!)] {
     fn stage(@task: Read!, @rt: Runner!) {
-        let mut { call, buffer } = task;
+        var { call, buffer } = task;
         // The target is the buffer's spare capacity. It stays put (heap) while the plan is moved, and the
         // plan holds the buffer until `collect`, which is after the call has ended or been cancelled.
         let target = unsafe buffer.@tail_ptr();
         let room = buffer.&remaining_capacity();
         let call = unsafe call.target(target, room);
-        let mut call = call;
+        var call = call;
         call.@stage(@rt);
         task = Read!.{ call, buffer };
     }
@@ -100,12 +100,12 @@ fn write(&socket: Socket!, buffer: Buffer!) -> Write! {
 
 instance Plan[Write! -> (Outcome[usize], Buffer!)] {
     fn stage(@task: Write!, @rt: Runner!) {
-        let mut { call, buffer } = task;
+        var { call, buffer } = task;
         let data = unsafe buffer.&as_ptr();
         let size = buffer.&len();
         // The backend copies the bytes at submit, so the buffer is free again once `stage` returns.
         let call = unsafe call.target(data, size);
-        let mut call = call;
+        var call = call;
         call.@stage(@rt);
         task = Write!.{ call, buffer };
     }

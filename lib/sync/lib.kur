@@ -162,8 +162,8 @@ forall 'k.
 fn unqueue(@rt: Runner!, gate: Gate['k], id: OpId) -> bool {
     let at = cell(@rt, gate);
     let { token, reserved, head, tail } = unsafe *at;
-    let mut before = null();
-    let mut node = head;
+    var before = null();
+    var node = head;
     while !is_null(node) {
         let item = unsafe *(unsafe (node as *Node));
         if item.id.same(id) {
@@ -291,7 +291,7 @@ impl Shared[S, 'k] {
 
     /// Wakes every waiter on the condition. Gives how many.
     fn notify_all(self, @rt: Runner!, &token: Exclusive!['k]) -> u32 {
-        let mut woken = 0u32;
+        var woken = 0u32;
         while self.notify_one(@rt, &token) { woken = woken + 1u32; }
         woken
     }
@@ -333,7 +333,7 @@ impl Shared[S, 'k] {
     fn try_with(self, @rt: Runner!, @change: closure(@_: S) -> Output) -> Outcome[Output] {
         match self.lock(@rt) {
             Done(token) => {
-                let mut token = token;
+                var token = token;
                 let output = self.value.update(@token, @change);
                 self.unlock(@rt, token);
                 Outcome::Done.(output)
@@ -355,7 +355,7 @@ impl Shared[S, 'k] {
             Failed(code) => trap(),
             Cancelled => trap(),
         };
-        let mut token = token;
+        var token = token;
         let output = self.value.update(@token, @change);
         self.unlock(@rt, token);
         output

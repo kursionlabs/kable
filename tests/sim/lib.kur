@@ -20,10 +20,10 @@ fn expect(failed: u32, ok: bool) -> u32 { if ok { failed } else { failed + 1u32 
 
 /// A signal raised before anyone waits is held for the next wait; one raised during a wait ends it.
 fn signals(@rt: Runner!) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     run(@rt, raise(15i32));
     failed = expect(failed, sig(run(@rt, termination())) == 15i32);
-    let mut exists 's. scope = open_scope();
+    var exists 's. scope = open_scope();
     let raiser = spawn(@scope, @rt, |@r| -> i32 { run(@r, sleep(40u64)); run(@r, raise(2i32)); 0i32 });
     let before = rt.@now();
     let which = sig(run(@rt, termination()));
@@ -40,7 +40,7 @@ fn signals(@rt: Runner!) -> u32 {
 
 /// Time is exact: a read that nobody answers is cut by a 250 ms timer at exactly 250.
 fn time(@rt: Runner!) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
     let client = match run(@rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
     let server = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
@@ -58,7 +58,7 @@ fn time(@rt: Runner!) -> u32 {
 /// A closed peer: the reader sees end of stream, a writer gets a broken pipe, and a port is
 /// refused until someone listens.
 fn peers(@rt: Runner!) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
     // The same port twice is in use; a fresh listener picks another.
     match run(@rt, listen(port)).result() {
@@ -105,21 +105,21 @@ fn peers(@rt: Runner!) -> u32 {
 
 /// A big write arrives whole, in the pieces the reader asks for, in order.
 fn bulk(@rt: Runner!) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
     let client = match run(@rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
     let server = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
-    let mut payload = Buffer!::new();
-    let mut i = 0u32;
+    var payload = Buffer!::new();
+    var i = 0u32;
     while i < 3000u32 { payload = payload.write_static("0123456789abcdefghijklmnopqrstuvwxyz"); i = i + 1u32; }
     let total = payload.&len() as i32;
     let (sent, back) = run(@rt, write(&client, payload));
     let sent = num(sent);
     back.dispose();
     run(@rt, shutdown(&client));
-    let mut got = 0i32;
-    let mut ordered = true;
-    let mut reading = true;
+    var got = 0i32;
+    var ordered = true;
+    var reading = true;
     while reading {
         let (n, piece) = run(@rt, read(&server, Buffer!::with_capacity(5000usize)));
         let n = num(n);
@@ -138,7 +138,7 @@ fn bulk(@rt: Runner!) -> u32 {
 
 /// A write past the end of a file leaves zeros in the gap, and a created file cannot be created twice.
 fn gap(@rt: Runner!) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     let (created, p) = run(@rt, open(Buffer!::new().write_static("gap.bin").write_byte(0u8), Mode::Create));
     p.dispose();
     let file = match created.result() { Ok(f) => f, Err(e) => trap() };
@@ -164,13 +164,13 @@ fn gap(@rt: Runner!) -> u32 {
 
 /// Injected faults fail the next ops of a kind, then stop; latency delays ops by virtual time.
 fn faults(@rt: Runner!) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
     // Two connects are refused with the code we chose; the third goes through.
     run(@rt, fail_next(4u32, -111i32, 2u32));
-    let mut refused = 0u32;
-    let mut round = 0u32;
-    let mut reached = 0u32;
+    var refused = 0u32;
+    var round = 0u32;
+    var reached = 0u32;
     while round < 3u32 {
         match run(@rt, connect(port)).result() {
             Ok(s) => { reached = reached + 1u32; run(@rt, close(s)); },
@@ -208,7 +208,7 @@ fn faults(@rt: Runner!) -> u32 {
 }
 
 fn main() -> i32 {
-    let mut sim = Sim!::new();
+    var sim = Sim!::new();
     sim.@add_file("pages/index.html", "<p>hi</p>");
     let failed = with_runner(sim, |@rt| -> u32 {
         signals(@rt) + time(@rt) + peers(@rt) + bulk(@rt) + gap(@rt) + faults(@rt)

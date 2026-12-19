@@ -16,12 +16,12 @@ fn num(o: Outcome[usize]) -> i32 { match o { Done(c) => (c as i32), Failed(code)
 
 /// Whether the buffer begins with the given bytes and ends with `last`. Returns the buffer.
 fn shape(bytes: Buffer!, prefix: Str['static], last: u8) -> (Buffer!, bool) {
-    let mut bytes = bytes;
+    var bytes = bytes;
     let count = bytes.&len();
     let base = unsafe bytes.&as_ptr();
     let want = prefix.len();
-    let mut good = count > want && (unsafe *(unsafe offset(base, count - 1usize))) == last;
-    let mut at = 0usize;
+    var good = count > want && (unsafe *(unsafe offset(base, count - 1usize))) == last;
+    var at = 0usize;
     while at < want && good {
         if (unsafe *(unsafe offset(base, at))) != prefix.at(&(), at) { good = false; }
         at = at + 1usize;
@@ -31,15 +31,15 @@ fn shape(bytes: Buffer!, prefix: Str['static], last: u8) -> (Buffer!, bool) {
 
 /// Whether the buffer contains the text. Returns the buffer.
 fn contains(bytes: Buffer!, needle: Str['static]) -> (Buffer!, bool) {
-    let mut bytes = bytes;
+    var bytes = bytes;
     let count = bytes.&len();
     let base = unsafe bytes.&as_ptr();
     let want = needle.len();
-    let mut found = false;
-    let mut start = 0usize;
+    var found = false;
+    var start = 0usize;
     while !found && start + want <= count {
-        let mut at = 0usize;
-        let mut same = true;
+        var at = 0usize;
+        var same = true;
         while same && at < want {
             if (unsafe *(unsafe offset(base, start + at))) != needle.at(&(), at) { same = false; }
             at = at + 1usize;
@@ -83,7 +83,7 @@ fn hello_or_slow(@rt: Runner!, @request: httpd::Request!) -> Response! {
 /// Two requests on one connection; a connection that stays silent is answered with a 408 exactly when
 /// the read budget runs out; a connection that goes idle after a request is closed at the idle limit.
 fn timing(@rt: Runner!, port: u16) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     let client = dial(@rt, port);
     let first = exchange(@rt, &client, "GET / HTTP/1.1\r\nHost: sim\r\n\r\n");
     let (first, ok1) = shape(first, "HTTP/1.1 200", b'\n');
@@ -114,7 +114,7 @@ fn timing(@rt: Runner!, port: u16) -> u32 {
 /// Static files from the simulated disk: a hit, a ranged hit, a miss, an escape, a directory, and a
 /// percent-encoded name.
 fn files(@rt: Runner!, port: u16) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     // A response arrives as a head and then a body, so each request gets its own connection.
     let first = dial(@rt, port);
     let hit = exchange(@rt, &first, "GET /note.txt HTTP/1.1\r\nHost: sim\r\n\r\n");
@@ -137,7 +137,7 @@ fn files(@rt: Runner!, port: u16) -> u32 {
     piece.dispose();
     run(@rt, close(second));
 
-    let mut misses = 0u32;
+    var misses = 0u32;
     let wanted = "HTTP/1.1 404";
     let third = dial(@rt, port);
     let missing = exchange(@rt, &third, "GET /absent.txt HTTP/1.1\r\nHost: sim\r\n\r\n");
@@ -173,7 +173,7 @@ fn files(@rt: Runner!, port: u16) -> u32 {
 
 /// SIGTERM reaches a handler that is still waiting: its answer is not sent, and the server ends.
 fn shutdown(@rt: Runner!, port: u16) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     let client = dial(@rt, port);
     let (sent, echoed) = run(@rt, write(&client, Buffer!::new().write_static("GET /delay HTTP/1.1\r\nHost: sim\r\n\r\n")));
     let sent = num(sent);
@@ -193,14 +193,14 @@ fn shutdown(@rt: Runner!, port: u16) -> u32 {
 /// One scenario on a simulator of its own: the server on the runner's stack, a client in a fiber that
 /// ends the server with SIGTERM when it is done. Returns how many checks failed.
 fn scenario(which: u32) -> u32 {
-    let mut sim = Sim!::new();
+    var sim = Sim!::new();
     sim.@add_file("note.txt", "served from memory\n");
     sim.@add_file("pages/index.html", "<p>nested</p>\n");
     sim.@add_file("../secret.txt", "outside the root");
     with_runner(sim, |@rt| -> u32 {
         let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
         let config = Config::default().with_read_ms(2500u64).with_idle_ms(3000u64);
-        let mut exists 's. scope = open_scope();
+        var exists 's. scope = open_scope();
         let client = spawn(@scope, @rt, |@lane| -> u32 {
             let failed = if which == 0u32 { timing(@lane, port) }
                 else if which == 1u32 { files(@lane, port) }

@@ -35,7 +35,7 @@ instance Deserialize[Change] {
 
 instance Deserialize[NewTodo!] {
     fn deserialize(doc: Json!) -> Option[NewTodo!] {
-        let mut title = doc.take_field("title")?.into_string()?;
+        var title = doc.take_field("title")?.into_string()?;
         if title.@len() == 0 { title.destroy(); return Option::None; }
         Option::Some.(NewTodo!.{ title })
     }
@@ -77,8 +77,8 @@ fn item_response(todo: Option[Todo!]) -> Response! {
 forall 'k.
 fn list(@runner: Runner!, todos: Shared[Todos!, 'k], @request: Request!) -> Response! {
     let items = todos.with(@runner, @|@todos| {
-        let mut items = Array!::new();
-        let mut index = 0usize;
+        var items = Array!::new();
+        var index = 0usize;
         while index < todos.items.@len() {
             items.@push(lookup(@todos, index + 1).unwrap());
             index = index + 1;
@@ -92,7 +92,7 @@ forall 'k.
 fn create(@runner: Runner!, todos: Shared[Todos!, 'k], @request: Request!) -> Response! {
     match request.@json(@runner, decode_as[NewTodo!]) {
         Ok(todo) => {
-            let mut todo = todo;
+            var todo = todo;
             let id = todos.with(@runner, @|@todos| insert(@todos, &todo));
             todo.title.destroy();
             Response!::buffered(201, "application/json", Object!::new().field("id", id).encode())

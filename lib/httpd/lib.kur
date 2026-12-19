@@ -88,7 +88,7 @@ impl Request! {
     /// 413 over the limit, 408 when the peer stalls, 400 when it hangs up early.
     /// Waits with the runner, so other connections carry on.
     fn body(@self, @runner: Runner!, limit: usize) -> Result[Buffer!, u16] {
-        let mut { inner, socket, parser, body_pending, json, length, received, started, config } = self;
+        var { inner, socket, parser, body_pending, json, length, received, started, config } = self;
         if !body_pending {
             self = Request!.{ inner, socket, parser, body_pending, json, length, received, started, config };
             return Result::Ok.(Buffer!::new());
@@ -119,22 +119,22 @@ impl Request! {
     /// error is the status to send: 413 past `limit` bytes in all, 408 when the peer
     /// stalls, 400 when it hangs up early. Do not mix with `body`.
     fn chunk(@self, @runner: Runner!, limit: u64) -> Result[Option[Buffer!], u16] {
-        let mut { inner, socket, parser, body_pending, json, length, received, started, config } = self;
+        var { inner, socket, parser, body_pending, json, length, received, started, config } = self;
         if !body_pending {
             self = Request!.{ inner, socket, parser, body_pending, json, length, received, started, config };
             return Result::Ok.(Option::None);
         }
-        let mut socket = socket;
-        let mut failure = match length {
+        var socket = socket;
+        var failure = match length {
             Some(declared) => if declared > limit { 413 } else { 0 },
             None => 0,
         };
-        let mut taken = Buffer!::new();
-        let mut has_piece = false;
-        let mut ended = false;
-        let mut looking = failure == 0;
+        var taken = Buffer!::new();
+        var has_piece = false;
+        var ended = false;
+        var looking = failure == 0;
         unsafe kable_httpd_set_body_limit(parser, STREAM_BUFFER);
-        let mut result = unsafe kable_request_resume(parser);
+        var result = unsafe kable_request_resume(parser);
         while looking {
             let size = unsafe alloca[usize]();
             let data = unsafe kable_httpd_take_body(parser, size);
@@ -228,7 +228,7 @@ unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connec
     expect: u8, content_length: u64, body_limit: u64, bytes: *u8, len: usize, target_len: usize) -> u16 {
     let exists 'k. (brand, access) = Tag!::fresh();
     // The parser lends these bytes until the callback returns.
-    let mut bytes = if len == 0 { Str::empty(&access) }
+    var bytes = if len == 0 { Str::empty(&access) }
         else { unsafe Str::from_raw_parts_branded(bytes, len, brand) };
     let head = RequestHead.{
         major, minor, host_count, content_length,
@@ -245,7 +245,7 @@ unsafe fn validate_head(major: u8, minor: u8, host_count: u32, upgrade_or_connec
 fn step(@runner: Runner!, socket: Socket!, parser: *u8, patience_ms: u64) -> (Socket!, u16) {
     let (done, timer, winner) = run(@runner, select(read(&socket, Buffer!::with_capacity(8192usize)), sleep(patience_ms)));
     let (count, bytes) = done;
-    let mut bytes = bytes;
+    var bytes = bytes;
     // A read that failed or was cut short ends the request: a timeout if the clock won, else a hang-up.
     let gone = match winner { Second => 408, First => REQUEST_CLOSED, };
     let result = match count {
@@ -264,8 +264,8 @@ fn step(@runner: Runner!, socket: Socket!, parser: *u8, patience_ms: u64) -> (So
 /// Reads and feeds the parser until it needs the handler (the head is done and a
 /// body follows, when `stop_at_head`), has a whole request, rejects it, or the peer is gone.
 fn advance(@runner: Runner!, socket: Socket!, parser: *u8, first: u16, stop_at_head: bool, started: u64, read_ms: u64) -> (Socket!, u16) {
-    let mut socket = socket;
-    let mut result = first;
+    var socket = socket;
+    var result = first;
     while result == REQUEST_MORE || (result == REQUEST_HEADERS && !stop_at_head) {
         if result == REQUEST_HEADERS {
             result = unsafe kable_request_resume(parser);
@@ -290,7 +290,7 @@ fn send(@runner: Runner!, socket: Socket!, response: Response!, head: bool, http
     let (response, body) = response.into_parts();
     let (socket, kept, written) = match body {
         Buffered(bytes) => {
-            let mut bytes = bytes;
+            var bytes = bytes;
             let length = bytes.&len() as u64;
             let headers = response.encode(ResponseFraming::Fixed.(length), http10, keep);
             let wire = if head { bytes.dispose(); headers } else { headers.put(bytes) };
@@ -361,7 +361,7 @@ fn serve_one(@runner: Runner!, socket: Socket!, parser: *u8, first: u16, started
         unsafe Buffer!::with_capacity(length).write_raw(unsafe *target, length),
         Body!::detached(known, json)
     );
-    let mut request = Request!.{
+    var request = Request!.{
         inner, socket, parser, body_pending: status == REQUEST_HEADERS, json, length: known, received: 0, started, config,
     };
     let answer = handler(@runner, @request);
@@ -391,14 +391,14 @@ fn serve_connection(@runner: Runner!, socket: Socket!, config: Config,
         close_socket(@runner, socket);
         return;
     }
-    let mut socket = socket;
-    let mut served = 0u64;
-    let mut first = REQUEST_MORE;
-    let mut open = true;
+    var socket = socket;
+    var served = 0u64;
+    var first = REQUEST_MORE;
+    var open = true;
     while open {
-        let mut started = runner.@now();
-        let mut result = first;
-        let mut idle_end = false;
+        var started = runner.@now();
+        var result = first;
+        var idle_end = false;
         if served > 0 && first == REQUEST_MORE {
             // Between requests the connection waits on the idle limit, not the request budget.
             let (next, fed) = step(@runner, socket, parser, config.idle_ms);
@@ -443,7 +443,7 @@ fn linger(@runner: Runner!, socket: Socket!, ms: u64) -> Socket! {
     let guard = runner.@shield();
     let limit = runner.@bound(ms);
     run(@runner, shutdown(&socket));
-    let mut open = true;
+    var open = true;
     while open {
         let (count, bytes) = run(@runner, read(&socket, Buffer!::with_capacity(4096usize)));
         bytes.dispose();
@@ -460,7 +460,7 @@ fn linger(@runner: Runner!, socket: Socket!, ms: u64) -> Socket! {
 forall Env where Copy[Env].
 fn accept_loop(@runner: Runner!, listener: Listener!, config: Config, live: *u64,
     handler: closure[Env](@_: Runner!, @_: Request!) -> Response!) {
-    let mut serving = true;
+    var serving = true;
     while serving {
         match run(@runner, accept(&listener)) {
             Done(socket) => if (unsafe *live) >= config.max_connections {
@@ -519,7 +519,7 @@ forall Env where Copy[Env].
 fn serve_until_terminated_with(@runner: Runner!, listener: Listener!, config: Config,
     handler: closure[Env](@_: Runner!, @_: Request!) -> Response!) {
     let live = unsafe new_counter();
-    let mut exists 's. scope = open_scope();
+    var exists 's. scope = open_scope();
     let accepting = spawn(@scope, @runner, |@lane| accept_loop(@lane, listener, config, live, handler));
     // A signal ends the server; so does an accept loop that stops by itself.
     let (signal, stopped, winner) = run(@runner, select(termination(), job_done(&accepting)));

@@ -37,7 +37,7 @@ impl Router![C] {
 
     fn add(self, path: Str['static], method: Method,
         handler: fn(@_: Runner!, C, @_: Request!) -> Response!) -> Router![C] {
-        let mut { routes } = self;
+        var { routes } = self;
         routes.@push(Route.{ path, method, handler });
         Router!.{ routes }
     }
@@ -70,11 +70,11 @@ struct Table { cell: *u8 }
 /// waiting, so no other task can be using it at the same moment.
 forall C where Copy[C].
 fn dispatch(table: Table[C], @runner: Runner!, context: C, @request: Request!) -> Response! {
-    let mut routes = unsafe *(unsafe (table.cell as *OwnedVec![Route[C]]));
+    var routes = unsafe *(unsafe (table.cell as *OwnedVec![Route[C]]));
     let requested = method_bit(request.&method());
-    let mut allowed = 0u8;
-    let mut selected = Option::None;
-    let mut index = 0usize;
+    var allowed = 0u8;
+    var selected = Option::None;
+    var index = 0usize;
     while index < routes.@len() && selected.is_none() {
         let route = routes.@get(index).unwrap();
         if request.@match_route(route.path) {

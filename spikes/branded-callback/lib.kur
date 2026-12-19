@@ -27,8 +27,8 @@ forall 'm, 'a, 'b.
 fn run(mutex: Mutex['m, u32], guarded: Guarded!['m, u32], reader: Tag!['m, 'a], rest: Tag!['m, 'b], join: Split!['m, 'm, 'a, 'b]) -> u32 {
     let raw = HeapAllocator::alloc(sizeof[Ctx!['m, 'a]]()).into_raw();
     unsafe *(unsafe (raw as *Ctx!['m, 'a])) = Ctx!.{ mutex, reader };
-    let first = spawn(|| { let mut i = 0u32; while i < 1000u32 { unsafe bump['m, 'a](raw); i = i + 1u32; } });
-    let second = spawn(|| { let mut i = 0u32; while i < 1000u32 { unsafe bump['m, 'a](raw); i = i + 1u32; } });
+    let first = spawn(|| { var i = 0u32; while i < 1000u32 { unsafe bump['m, 'a](raw); i = i + 1u32; } });
+    let second = spawn(|| { var i = 0u32; while i < 1000u32 { unsafe bump['m, 'a](raw); i = i + 1u32; } });
     match first { Ok(thread) => { thread.join(); }, Err(e) => trap() }
     match second { Ok(thread) => { thread.join(); }, Err(e) => trap() }
     let { mutex, reader } = unsafe *(unsafe (raw as *Ctx!['m, 'a]));

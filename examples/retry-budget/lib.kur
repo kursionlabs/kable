@@ -34,10 +34,10 @@ fn attempt(@rt: Runner!, port: u16) -> Try {
 /// them. Gives the number of the try that connected, or 0 when it gave up or was cut.
 fn retry(@rt: Runner!, port: u16, tries: u32, per_try: u64, overall: u64) -> u32 {
     let start = rt.@now();
-    let mut number = 1u32;
-    let mut pause = 10u64;
-    let mut won = 0u32;
-    let mut live = true;
+    var number = 1u32;
+    var pause = 10u64;
+    var won = 0u32;
+    var live = true;
     while live && number <= tries {
         let result = rt.@within(per_try, |@lane| -> Try { attempt(@lane, port) });
         let t = rt.@now() - start;

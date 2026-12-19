@@ -58,7 +58,7 @@ fn serve_from_cwd(@rt: Runner!, @request: Request!) -> Response! {
         Some(path) => path,
         None => return Response!::rejected(400),
     };
-    let mut path = path;
+    var path = path;
     let content_type = path_type(@path);
     // The backend wants the path to end in a NUL byte.
     let named = path.write_byte(0u8);
@@ -99,18 +99,18 @@ fn hex(byte: u8) -> Option[u8] {
 }
 
 fn file_path(target: Buffer!) -> Option[Buffer!] {
-    let mut exists 'k. (access, bytes, restore) = target.open();
+    var exists 'k. (access, bytes, restore) = target.open();
     let raw = bytes.as_str();
-    let mut path = match raw.find_byte(&access, b'?', 0) {
+    var path = match raw.find_byte(&access, b'?', 0) {
         Some(end) => raw.take(end),
         None => raw,
     };
-    let mut valid = path.len() > 0 && path.at(&access, 0) == b'/';
-    let mut decoded = Buffer!::with_capacity(path.len());
-    let mut last = b'/';
-    let mut i: usize = 1;
+    var valid = path.len() > 0 && path.at(&access, 0) == b'/';
+    var decoded = Buffer!::with_capacity(path.len());
+    var last = b'/';
+    var i: usize = 1;
     while valid && i < path.len() {
-        let mut byte = path.at(&access, i);
+        var byte = path.at(&access, i);
         if byte == b'%' {
             if path.len() - i < 3 {
                 valid = false;
@@ -139,7 +139,7 @@ fn file_path(target: Buffer!) -> Option[Buffer!] {
 }
 
 fn path_type(@path: Buffer!) -> Str['static] {
-    let mut exists 'k. (access, bytes, restore) = path.open();
+    var exists 'k. (access, bytes, restore) = path.open();
     let name = bytes.as_str();
     let suffix = match name.rfind_byte(&access, b'.') {
         Some(dot) => name.skip(dot),

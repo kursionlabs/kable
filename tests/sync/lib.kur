@@ -10,7 +10,7 @@ use sync::{Shared, State!};
 
 forall 'k.
 fn bump(@rt: Runner!, counter: Shared[u32, 'k]) {
-    let mut token = match counter.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    var token = match counter.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
     let seen = counter.update(@token, @|@n| n);
     // Everyone else parks on the lock while this task waits.
     run(@rt, sleep(1u64));
@@ -20,7 +20,7 @@ fn bump(@rt: Runner!, counter: Shared[u32, 'k]) {
 
 forall 'k.
 fn fan_out(@rt: Runner!, counter: Shared[u32, 'k], tasks: u32) {
-    let mut started = 0u32;
+    var started = 0u32;
     while started < tasks {
         spawn_detached(@rt, |@lane| bump(@lane, counter));
         started = started + 1u32;
@@ -34,9 +34,9 @@ struct Tally { hog: u32, saw: u32 }
 /// waits, so only a handoff can put someone else in between.
 forall 'k.
 fn hog(@rt: Runner!, tally: Shared[Tally, 'k], rounds: u32) {
-    let mut round = 0u32;
+    var round = 0u32;
     while round < rounds {
-        let mut token = match tally.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+        var token = match tally.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
         run(@rt, sleep(1u64));
         tally.update(@token, @|@t| { t.hog = t.hog + 1u32; });
         tally.unlock(@rt, token);
@@ -63,13 +63,13 @@ fn contend(@rt: Runner!, tally: Shared[Tally, 'k]) {
 forall 'k.
 fn own_stack(@rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
     spawn_detached(@rt, |@lane| {
-        let mut token = match cell.lock(@lane) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+        var token = match cell.lock(@lane) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
         run(@lane, sleep(10u64));
         cell.update(@token, @|@n| { n = 7u32; });
         cell.unlock(@lane, token);
     });
     run(@rt, sleep(1u64));
-    let mut token = match cell.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    var token = match cell.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
     let seen = cell.update(@token, @|@n| n);
     cell.unlock(@rt, token);
     rt.@run_until_idle();
@@ -81,10 +81,10 @@ fn own_stack(@rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
 /// child that waits for it) unwinds when the parent's wait is bounded.
 forall 'k.
 fn cancelling(@rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
-    let mut failed = 0u32;
-    let mut exists 's. scope = open_scope();
+    var failed = 0u32;
+    var exists 's. scope = open_scope();
     // 1. A queued waiter that is cancelled gets nothing; the lock stays usable.
-    let mut token = match cell.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    var token = match cell.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
     let waiter = spawn(@scope, @rt, |@lane| -> u32 {
         match cell.lock(@lane) { Done(held) => { cell.unlock(@lane, held); 1u32 }, Failed(code) => 2u32, Cancelled => 0u32 }
     });
@@ -129,8 +129,8 @@ fn cancelling(@rt: Runner!, cell: Shared[u32, 'k]) -> u32 {
 /// rechecks the state, and a wait cut by a deadline comes back holding the lock with `Cancelled`.
 forall 'k.
 fn consume(@rt: Runner!, line: Shared[u32, 'k]) -> u32 {
-    let mut token = match line.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    let mut have = line.update(@token, @|@n| n);
+    var token = match line.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    var have = line.update(@token, @|@n| n);
     while have == 0u32 {
         let (back, how) = line.wait(@rt, token);
         token = back;
@@ -144,19 +144,19 @@ fn consume(@rt: Runner!, line: Shared[u32, 'k]) -> u32 {
 
 forall 'k.
 fn condition(@rt: Runner!, line: Shared[u32, 'k]) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     let base = (rt.@now()) as u32;
-    let mut exists 's. scope = open_scope();
+    var exists 's. scope = open_scope();
     // Three consumers wait on an empty line; two items arrive, then a third: all three finish, and the
     // clock shows each woke only when its item came.
     let a = spawn(@scope, @rt, |@lane| -> u32 { consume(@lane, line); (lane.@now()) as u32 });
     let b = spawn(@scope, @rt, |@lane| -> u32 { consume(@lane, line); (lane.@now()) as u32 });
     let c = spawn(@scope, @rt, |@lane| -> u32 { consume(@lane, line); (lane.@now()) as u32 });
     run(@rt, sleep(10u64));
-    let mut times = 0u32;
-    let mut round = 0u32;
+    var times = 0u32;
+    var round = 0u32;
     while round < 3u32 {
-        let mut token = match line.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+        var token = match line.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
         line.update(@token, @|@n| { n = n + 1u32; });
         line.notify_one(@rt, &token);
         line.unlock(@rt, token);
@@ -169,7 +169,7 @@ fn condition(@rt: Runner!, line: Shared[u32, 'k]) -> u32 {
     // Served in the order they waited: 10, 20, 30.
     if ta != base + 10u32 || tb != base + 20u32 || tc != base + 30u32 { failed = failed + 1u32; }
     // A wait cut by a deadline gives the lock back held, as Cancelled, and leaves the line.
-    let mut token = match line.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    var token = match line.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
     let start = rt.@now();
     let (back, how) = rt.@within(15u64, |@inner| -> (Exclusive!['k], Outcome[()]) { line.wait(@inner, token) });
     token = back;
@@ -182,7 +182,7 @@ fn condition(@rt: Runner!, line: Shared[u32, 'k]) -> u32 {
     let w1 = spawn(@scope, @rt, |@lane| -> u32 { consume(@lane, line) });
     let w2 = spawn(@scope, @rt, |@lane| -> u32 { consume(@lane, line) });
     run(@rt, sleep(5u64));
-    let mut token = match line.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    var token = match line.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
     line.update(@token, @|@n| { n = 2u32; });
     let woken = line.notify_all(@rt, &token);
     line.unlock(@rt, token);

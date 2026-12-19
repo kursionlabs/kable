@@ -18,7 +18,7 @@ fn depth(n: u64) -> u64 {
 fn main(args: Args) -> i32 {
     let big = match args.bytes(1) { Some(v) => true, None => false };
     with_runner(Sim!::new(), |@rt| -> i32 {
-        let mut exists 's. scope = open_scope();
+        var exists 's. scope = open_scope();
         let job = if big {
             spawn_sized(@scope, @rt, 64usize * 1024usize * 1024usize, |@r| -> u64 { depth(200000u64) })
         } else {

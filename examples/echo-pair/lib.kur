@@ -20,8 +20,8 @@ use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write,
 
 /// Echoes until end of stream. Gives the byte count.
 fn echo_fiber(@rt: Runner!, socket: Socket!) -> u32 {
-    let mut echoed = 0u32;
-    let mut live = true;
+    var echoed = 0u32;
+    var live = true;
     while live {
         let (n, data) = run(@rt, read(&socket, Buffer!::with_capacity(64usize)));
         match n {
@@ -57,14 +57,14 @@ fn echo_plan(socket: Socket!) -> Echo! {
 fn step(&socket: Socket!, phase: Phase!, echoed: u32, @rt: Runner!) -> (Phase!, u32, bool) {
     match phase {
         Reading(op) => {
-            let mut op = op;
+            var op = op;
             if !(op.@ready(@rt)) { return (Phase!::Reading.(op), echoed, false); }
             let (n, data) = op.collect(@rt);
             match n {
                 Done(count) => {
                     if count == 0usize { data.dispose(); (Phase!::Finished, echoed, true) }
                     else {
-                        let mut next = write(&socket, data);
+                        var next = write(&socket, data);
                         next.@stage(@rt);
                         (Phase!::Writing.(next), echoed + (count as u32), false)
                     }
@@ -74,13 +74,13 @@ fn step(&socket: Socket!, phase: Phase!, echoed: u32, @rt: Runner!) -> (Phase!, 
             }
         },
         Writing(op) => {
-            let mut op = op;
+            var op = op;
             if !(op.@ready(@rt)) { return (Phase!::Writing.(op), echoed, false); }
             let (n, back) = op.collect(@rt);
             back.dispose();
             match n {
                 Done(count) => {
-                    let mut next = read(&socket, Buffer!::with_capacity(64usize));
+                    var next = read(&socket, Buffer!::with_capacity(64usize));
                     next.@stage(@rt);
                     (Phase!::Reading.(next), echoed, false)
                 },
@@ -96,7 +96,7 @@ instance Plan[Echo! -> (Socket!, u32)] {
     fn stage(@task: Echo!, @rt: Runner!) {
         let { socket, phase, echoed } = task;
         match phase { Finished => (), Reading(op) => trap(), Writing(op) => trap() }
-        let mut first = read(&socket, Buffer!::with_capacity(64usize));
+        var first = read(&socket, Buffer!::with_capacity(64usize));
         first.@stage(@rt);
         task = Echo!.{ socket, phase: Phase!::Reading.(first), echoed };
     }
@@ -136,8 +136,8 @@ fn client(@rt: Runner!, port: u16) -> u32 {
     let (sent, back) = run(@rt, write(&socket, Buffer!::new().write_static("hello, echo")));
     back.dispose();
     run(@rt, shutdown(&socket));
-    let mut collected = Buffer!::with_capacity(64usize);
-    let mut live = true;
+    var collected = Buffer!::with_capacity(64usize);
+    var live = true;
     while live {
         let (n, grown) = run(@rt, read(&socket, collected));
         collected = grown;
@@ -156,7 +156,7 @@ fn client(@rt: Runner!, port: u16) -> u32 {
 
 fn main() -> i32 {
     with_runner(Sim!::new(), |@rt| -> i32 {
-        let mut exists 's. scope = open_scope();
+        var exists 's. scope = open_scope();
         // Round one: the echo is a fiber.
         let (l1, p1) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
         let c1 = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, p1) });

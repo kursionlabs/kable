@@ -78,10 +78,10 @@ fn free_bytes(p: *u8) { if !is_null(p) { (unsafe HeapAllocator::adopt_raw(p)).di
 
 /// Appends `count` bytes at `from` to a growable buffer `(data, len, cap)`.
 fn append(data: *u8, len: usize, cap: usize, from: *u8, count: usize) -> (*u8, usize, usize) {
-    let mut data = data;
-    let mut cap = cap;
+    var data = data;
+    var cap = cap;
     if len + count > cap {
-        let mut grown = if cap == 0usize { 256usize } else { cap };
+        var grown = if cap == 0usize { 256usize } else { cap };
         while grown < len + count { grown = grown * 2usize; }
         let bigger = alloc_bytes(grown);
         if len > 0usize { let moved = unsafe memcpy(bigger, data, len); }

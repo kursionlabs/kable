@@ -28,7 +28,7 @@ instance Scan[SegmentCursor, Array![u8]] {
 
 /// Parses an entire captured path segment as an unsigned integer.
 fn parse_usize(&bytes: Array![u8]) -> Option[usize] {
-    let mut cursor = SegmentCursor.{ position: 0, length: bytes.&len() };
+    var cursor = SegmentCursor.{ position: 0, length: bytes.&len() };
     let value = Parse[usize, SegmentCursor, Array![u8]]::parse(&bytes, @cursor).ok()?;
     if cursor.position == cursor.length { Option::Some.(value) } else { Option::None }
 }
@@ -48,10 +48,10 @@ impl Captures! {
     fn empty() -> Captures! { Captures!::Empty }
 
     fn add(self, capture: Capture) -> Captures! {
-        let mut items = match self {
+        var items = match self {
             Empty => return Captures!::One.(capture),
             One(first) => {
-                let mut items = OwnedVec!::new[Capture]();
+                var items = OwnedVec!::new[Capture]();
                 items.@push(first);
                 items
             },
@@ -69,9 +69,9 @@ impl Captures! {
                 if c.name.is(&(), name) { Option::Some.(c.segment) } else { Option::None }
             },
             Many(items) => {
-                let mut items = items;
-                let mut found = Option::None;
-                let mut i = 0usize;
+                var items = items;
+                var found = Option::None;
+                var i = 0usize;
                 while i < items.@len() && found.is_none() {
                     let c = items.@at(i);
                     if c.name.is(&(), name) { found = Option::Some.(c.segment); }
@@ -91,9 +91,9 @@ impl Captures! {
 forall C, 'k where Read[C -> 'k].
 fn match_path(&access: C, target: Str['k], pattern: Str['static]) -> Option[Captures!] {
     let path = target.take(target.find_byte(&access, b'?', 0).unwrap_or(target.len()));
-    let mut captures = Captures!::empty();
-    let mut pattern_start = 0usize;
-    let mut path_start = 0usize;
+    var captures = Captures!::empty();
+    var pattern_start = 0usize;
+    var path_start = 0usize;
     while pattern_start <= pattern.len() && path_start <= path.len() {
         let pattern_end = pattern.find_byte(&(), b'/', pattern_start).unwrap_or(pattern.len());
         let path_end = path.find_byte(&access, b'/', path_start).unwrap_or(path.len());

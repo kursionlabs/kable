@@ -1393,7 +1393,7 @@ use sim::Sim!;
 fn main() -> i32 {{
     with_runner(Sim!::new(), |@rt| -> i32 {{
         let exists 's. scope = open_scope();
-        let mut scope = scope;
+        var scope = scope;
         {body}
         scope.close();
         0

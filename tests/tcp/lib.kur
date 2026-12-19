@@ -56,7 +56,7 @@ fn cancel_paths(@rt: Runner!) -> u32 {
         Failed(e) => (),
         Cancelled => (),
     }
-    let mut exists 's. scope = open_scope();
+    var exists 's. scope = open_scope();
     let client = spawn(@scope, @rt, |@r| -> u32 {
         let socket = match run(@r, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
         run(@r, sleep(40u64));
@@ -84,17 +84,17 @@ fn cancel_paths(@rt: Runner!) -> u32 {
 
 fn many(@rt: Runner!) -> u32 {
     let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
-    let mut exists 's. scope = open_scope();
+    var exists 's. scope = open_scope();
     let client = spawn(@scope, @rt, |@r| -> u32 {
-        let mut ok = 0u32;
-        let mut i = 0u32;
+        var ok = 0u32;
+        var i = 0u32;
         while i < 50u32 {
             ok = ok + echo_client(@r, port);
             i = i + 1u32;
         }
         ok
     });
-    let mut i = 0u32;
+    var i = 0u32;
     while i < 50u32 {
         let socket = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
         let (n, data) = run(@rt, read(&socket, Buffer!::with_capacity(64usize)));
@@ -120,7 +120,7 @@ fn many(@rt: Runner!) -> u32 {
 /// sees the data and then end of stream (0) before it replies.
 fn half_close(@rt: Runner!) -> u32 {
     let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
-    let mut exists 's. scope = open_scope();
+    var exists 's. scope = open_scope();
     let client = spawn(@scope, @rt, |@r| -> u32 {
         let socket = match run(@r, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
         let (sent, m) = run(@r, write(&socket, Buffer!::new().write_static("ping")));
@@ -154,7 +154,7 @@ fn half_close(@rt: Runner!) -> u32 {
 /// Every scenario, on whichever backend the runner sits on.
 fn scenarios(@rt: Runner!) -> u32 {
     let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
-    let mut exists 's. scope = open_scope();
+    var exists 's. scope = open_scope();
     let client = spawn(@scope, @rt, |@r| -> u32 { echo_client(@r, port) });
     serve_one(@rt, listener);
     let result = scope.@collect(@rt, client);

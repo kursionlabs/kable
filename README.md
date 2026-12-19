@@ -91,7 +91,7 @@ the fiber until the plan completes and then returns its value, so a task reads l
 A fiber is started in a scope, which gives back a `Job!` that must be collected:
 
 ```kursal
-let mut exists 's. scope = open_scope();
+var exists 's. scope = open_scope();
 let job = spawn(@scope, @rt, |@lane| -> u32 {
     let (count, bytes) = run(@lane, read(&socket, Buffer!::with_capacity(4096usize)));
     ...
@@ -324,7 +324,7 @@ forall 'k.
 fn create(@runner: Runner!, todos: Shared[Todos!, 'k], @request: Request!) -> Response! {
     match request.@json(@runner, decode_as[NewTodo!]) {
         Ok(todo) => {
-            let mut todo = todo;
+            var todo = todo;
             let id = todos.with(@runner, @|@todos| insert(@todos, &todo));
             todo.title.destroy();
             Response!::buffered(201, "application/json", Object!::new().field("id", id).encode())

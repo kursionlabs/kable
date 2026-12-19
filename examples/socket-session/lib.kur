@@ -12,9 +12,9 @@ use uvio::Uvio;
 
 /// Serves one connection. Every value has one owner at every line.
 fn serve(@rt: Runner!, socket: Socket!) {
-    let mut pending = Buffer!::new();
-    let mut retried = false;
-    let mut open = true;
+    var pending = Buffer!::new();
+    var retried = false;
+    var open = true;
     while open {
         let (done, timer, winner) = run(@rt, select(read(&socket, Buffer!::with_capacity(4096usize)), sleep(1000u64)));
         let (count, bytes) = done;
@@ -22,7 +22,7 @@ fn serve(@rt: Runner!, socket: Socket!) {
         let failed = match count { Done(n) => false, Failed(code) => true, Cancelled => true, };
         if got > 0usize {
             pending = pending.put(bytes);
-            let mut exists 'k. (access, text, restore) = pending.open();
+            var exists 'k. (access, text, restore) = pending.open();
             let span = text.as_str();
             match span.rfind_byte(&access, b'\n') {
                 None => {
@@ -65,7 +65,7 @@ fn serve(@rt: Runner!, socket: Socket!) {
 
 /// Accepts connections and serves each as its own task.
 fn accept_all(@rt: Runner!, listener: Listener!) {
-    let mut serving = true;
+    var serving = true;
     while serving {
         match run(@rt, accept(&listener)).result() {
             Ok(socket) => { spawn_detached(@rt, |@lane| serve(@lane, socket)); },

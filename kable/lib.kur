@@ -45,12 +45,12 @@ fn number(args: Args, at: usize) -> Option[u64] {
 
 /// Reads `[OPTIONS] [PORT]`. Each option takes one value.
 fn parse_args(args: Args) -> Option[Settings] {
-    let mut config = Config::default();
-    let mut host = "127.0.0.1";
-    let mut port = 8080u16;
-    let mut at = 1usize;
-    let mut metrics = false;
-    let mut valid = true;
+    var config = Config::default();
+    var host = "127.0.0.1";
+    var port = 8080u16;
+    var at = 1usize;
+    var metrics = false;
+    var valid = true;
     while valid && at < args.len() {
         let arg = args.bytes(at).unwrap();
         if arg.is(&(), "--host") {
@@ -95,12 +95,12 @@ fn parse_args(args: Args) -> Option[Settings] {
 
 /// Reads `a.b.c.d` as an IPv4 address, packed `a<<24 | b<<16 | c<<8 | d`.
 fn ipv4(text: Str['static]) -> Option[u32] {
-    let mut packed = 0u32;
-    let mut part = 0u32;
-    let mut digits = 0u32;
-    let mut dots = 0u32;
-    let mut valid = text.len() > 0;
-    let mut at = 0usize;
+    var packed = 0u32;
+    var part = 0u32;
+    var digits = 0u32;
+    var dots = 0u32;
+    var valid = text.len() > 0;
+    var at = 0usize;
     while valid && at < text.len() {
         let byte = text.at(&(), at);
         if byte >= b'0' && byte <= b'9' {

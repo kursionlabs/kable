@@ -62,7 +62,7 @@ unsafe fn take(h: *Home!) -> Runner! {
         Some(runner) => runner,
         None => trap(),
     };
-    let mut runner = runner;
+    var runner = runner;
     if (unsafe ((runner.@ext()) as usize)) != (unsafe (h as usize)) { trap(); }
     runner
 }
@@ -114,7 +114,7 @@ forall Env, Out.
 unsafe fn entry(raw: *u8) {
     let { body, home, out } = unsafe *(unsafe (raw as *Payload[Env, Out]));
     (unsafe HeapAllocator::adopt_raw(raw)).dispose();
-    let mut rt = unsafe take(home);
+    var rt = unsafe take(home);
     let value = body(@rt);
     unsafe leave(out, value);
     // The loop sees `ended` and finishes the task; the stack is freed at collect.

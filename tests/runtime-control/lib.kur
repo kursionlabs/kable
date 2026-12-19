@@ -17,8 +17,8 @@ instance Plan[Nap! -> ()] {
 }
 
 fn checks(@rt: Runner!) -> u32 {
-    let mut failed = 0u32;
-    let mut exists 's. scope = open_scope();
+    var failed = 0u32;
+    var exists 's. scope = open_scope();
 
     // 1. A cancelled fiber's parked wait ends at once, reading as cancelled.
     let victim = spawn(@scope, @rt, |@r| -> i32 {
@@ -93,7 +93,7 @@ fn checks(@rt: Runner!) -> u32 {
     // 4d. A bound that runs out while a shielded child is still unwinding ends the wait (no spin);
     // the shielded child itself runs to its end.
     let parent = spawn(@scope, @rt, |@r| -> i32 {
-        let mut exists 't. inner = open_scope();
+        var exists 't. inner = open_scope();
         let child = spawn(@inner, @r, |@c| -> i32 {
             c.@shielded(|@c2| -> i32 { end(run(@c2, sleep(50u64))) })
         });
@@ -108,7 +108,7 @@ fn checks(@rt: Runner!) -> u32 {
 
     // 4e. Task slots are reused, so a server that spawns a task per connection does not grow, and a
     // name for a collected task cannot reach the task that took its slot.
-    let mut n = 0u32;
+    var n = 0u32;
     while n < 300u32 {
         let job = scope.@spawn_plan(@rt, sleep(1u64));
         scope.@collect(@rt, job);
@@ -116,7 +116,7 @@ fn checks(@rt: Runner!) -> u32 {
     }
     if (rt.@task_count()) > 8usize { failed = failed + 1u32; }
     let old = spawn(@scope, @rt, |@r| -> i32 { 0i32 });
-    let mut name = job_done(&old);
+    var name = job_done(&old);
     scope.@collect(@rt, old);
     let next = spawn(@scope, @rt, |@r| -> i32 {
         end(run(@r, sleep(10u64)));
@@ -132,7 +132,7 @@ fn checks(@rt: Runner!) -> u32 {
     let inherit = spawn(@scope, @rt, |@r| -> i32 {
         let start = r.@now();
         let bounded = r.@within(30u64, |@r2| -> i32 {
-            let mut exists 'c. inner = open_scope();
+            var exists 'c. inner = open_scope();
             let child = spawn(@inner, @r2, |@r3| -> i32 { end(run(@r3, sleep(100u64))) });
             // The parent waits shielded, so only the child's own inherited deadline can cut it.
             let sh = r2.@shield();
@@ -144,7 +144,7 @@ fn checks(@rt: Runner!) -> u32 {
         let cut_at = r.@now() - start;
         let free = r.@within(30u64, |@r2| -> i32 {
             r2.@shielded(|@r3| -> i32 {
-                let mut exists 'd. inner = open_scope();
+                var exists 'd. inner = open_scope();
                 let child = spawn(@inner, @r3, |@r4| -> i32 { end(run(@r4, sleep(50u64))) });
                 let got = inner.@collect(@r3, child);
                 inner.close();
@@ -164,7 +164,7 @@ fn checks(@rt: Runner!) -> u32 {
 }
 
 fn detached(@rt: Runner!) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     // Detached tasks nobody collects: `run_until_idle` returns once they all end.
     spawn_detached(@rt, |@r| -> () { end(run(@r, sleep(10u64))); });
     spawn_detached(@rt, |@r| -> () { end(run(@r, sleep(30u64))); });
@@ -174,7 +174,7 @@ fn detached(@rt: Runner!) -> u32 {
     if (rt.@tasks()) != 0u64 { failed = failed + 1u32; }
     // A task that never ends by itself is cancelled by `drain` once the grace period is over.
     spawn_detached(@rt, |@r| -> () {
-        let mut spins = 0u32;
+        var spins = 0u32;
         while !(r.@cancelled()) && spins < 100000u32 { end(run(@r, sleep(10u64))); spins = spins + 1u32; }
     });
     let before = rt.@now();
@@ -190,7 +190,7 @@ fn detached(@rt: Runner!) -> u32 {
     // (A fiber ticks along so the virtual clock moves in small steps instead of jumping to the nap's end.)
     spawn_plan_detached(@rt, Nap!.{ inner: sleep(100000u64) });
     spawn_detached(@rt, |@r| -> () {
-        let mut spins = 0u32;
+        var spins = 0u32;
         while !(r.@cancelled()) && spins < 100000u32 { end(run(@r, sleep(10u64))); spins = spins + 1u32; }
     });
     let before = rt.@now();

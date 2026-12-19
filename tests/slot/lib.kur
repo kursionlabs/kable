@@ -25,7 +25,7 @@ struct Node { value: i32, next: Slot[Node] }
 fn check_copy() -> bool {
     let a = Slot::new(Node.{ value: 1, next: Slot::none() });
     let b = Slot::new(Node.{ value: 2, next: a });
-    let mut node = b.read();
+    var node = b.read();
     node.value = 5;
     b.write(node);
     let ok = b.read().value == 5 && !b.read().next.is_none() && a.read().next.is_none();

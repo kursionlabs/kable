@@ -8,8 +8,8 @@ use std::option::Option;
 fn main() -> i32 {
     // No body operations are scheduled for this synthetic request.
     let body = Body!::detached(Option::None, false);
-    let mut req = Request!::new(Method::Get, Buffer!::new().put("/teams/12/todos/34?tab=open"), body);
-    let mut ok = req.@match_route("/teams/:team/todos/:todo");
+    var req = Request!::new(Method::Get, Buffer!::new().put("/teams/12/todos/34?tab=open"), body);
+    var ok = req.@match_route("/teams/:team/todos/:todo");
     ok = ok && req.@path_param("todo", |&bytes| parse_usize(&bytes)).unwrap_or(0) == 34;
     ok = ok && req.@path_param("team", |&bytes| parse_usize(&bytes)).unwrap_or(0) == 12;
     ok = ok && req.@path_param("missing", |&bytes| parse_usize(&bytes)).is_none();

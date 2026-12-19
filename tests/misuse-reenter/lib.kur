@@ -3,7 +3,7 @@ use runtime::{run, sleep, with_runner, open_scope, Runner!};
 use sim::Sim!;
 fn main() -> i32 {
     with_runner(Sim!::new(), |@rt| -> i32 {
-        let mut exists 's. scope = open_scope();
+        var exists 's. scope = open_scope();
         let a = spawn_fiber(@scope, @rt, |@r| -> i32 {
             run(@r, sleep(5u64));
             0i32

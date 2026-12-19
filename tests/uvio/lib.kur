@@ -21,7 +21,7 @@ fn main() -> i32 {
         let t = rt.@now();
         let (w, a, b) = (side(w), end(a), end(b));
         if w != 1u8 || t < t0 + 4u64 || t > t0 + 9u64 + 200u64 || a != 0i32 || (b != -1i32 && b != 0i32) { return 1000u32; }
-        let mut exists 's. scope = open_scope();
+        var exists 's. scope = open_scope();
         let sum = chain(@scope, @rt, 300u32);
         scope.close();
         sum

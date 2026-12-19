@@ -9,7 +9,7 @@ fn min_size(a: usize, b: usize) -> usize { if a < b { a } else { b } }
 
 /// A stream with a reader waiting gets what it can from its inbox (or end of stream) now.
 fn deliver(@s: State!, serial: usize) {
-    let mut sock = match sock_get(@s, serial) { Some(sock) => sock, None => return, };
+    var sock = match sock_get(@s, serial) { Some(sock) => sock, None => return, };
     if sock.reader == 0usize { return; }
     if sock.inlen == 0usize && !sock.eof { return; }
     let count = min_size(sock.rlen, sock.inlen);
@@ -27,7 +27,7 @@ fn deliver(@s: State!, serial: usize) {
 
 /// Picks an unused port for a listener that asked for none.
 fn free_port(@s: State!) -> u16 {
-    let mut port = s.next_port;
+    var port = s.next_port;
     while listener_on(@s, port) != 0usize { port = port + 1u16; }
     s.next_port = port + 1u16;
     port
@@ -36,8 +36,8 @@ fn free_port(@s: State!) -> u16 {
 /// The serial of the live listener on `port`, or 0.
 fn listener_on(@s: State!, port: u16) -> usize {
     let n = s.socks.@len();
-    let mut i = 0usize;
-    let mut found = 0usize;
+    var i = 0usize;
+    var found = 0usize;
     while i < n {
         let sock = s.socks.@at(i);
         if sock.kind == 1u8 && sock.port == port { found = i + 1usize; }
@@ -50,7 +50,7 @@ fn op_listen(@s: State!, id: usize, port: u64) -> i32 {
     let wanted = port as u16;
     if wanted != 0u16 && listener_on(@s, wanted) != 0usize { return -98i32; }
     let chosen = if wanted == 0u16 { free_port(@s) } else { wanted };
-    let mut sock = empty_sock(1u8);
+    var sock = empty_sock(1u8);
     sock.port = chosen;
     let serial = sock_add(@s, sock);
     state::record_value(@s, id, chosen as i32, serial);
@@ -59,7 +59,7 @@ fn op_listen(@s: State!, id: usize, port: u64) -> i32 {
 
 /// Hands a server-side stream to the listener: to the waiting accept, or to its backlog.
 fn offer(@s: State!, listener: usize, stream: usize) {
-    let mut l = sock_get(@s, listener).unwrap();
+    var l = sock_get(@s, listener).unwrap();
     if l.acceptor != 0usize {
         let waiting = l.acceptor;
         l.acceptor = 0usize;
@@ -71,11 +71,11 @@ fn offer(@s: State!, listener: usize, stream: usize) {
 }
 
 fn op_accept(@s: State!, id: usize, listener: usize) -> i32 {
-    let mut l = match sock_get(@s, listener) { Some(l) => l, None => return -9i32, };
+    var l = match sock_get(@s, listener) { Some(l) => l, None => return -9i32, };
     if l.kind != 1u8 { return -22i32; }
     if l.acceptor != 0usize { return -16i32; }
     let n = s.backlog.@len();
-    let mut i = 0usize;
+    var i = 0usize;
     while i < n {
         let entry = s.backlog.@at(i);
         if entry.listener == listener {
@@ -93,14 +93,14 @@ fn op_accept(@s: State!, id: usize, listener: usize) -> i32 {
 fn op_connect(@s: State!, id: usize, port: u64) -> i32 {
     let listener = listener_on(@s, port as u16);
     if listener == 0usize { return -111i32; }
-    let mut client = empty_sock(2u8);
+    var client = empty_sock(2u8);
     client.port = port as u16;
     let client_serial = sock_add(@s, client);
-    let mut server = empty_sock(2u8);
+    var server = empty_sock(2u8);
     server.port = port as u16;
     server.peer = client_serial;
     let server_serial = sock_add(@s, server);
-    let mut c = sock_get(@s, client_serial).unwrap();
+    var c = sock_get(@s, client_serial).unwrap();
     c.peer = server_serial;
     sock_put(@s, client_serial, c);
     state::record_value(@s, id, 0i32, client_serial);
@@ -109,7 +109,7 @@ fn op_connect(@s: State!, id: usize, port: u64) -> i32 {
 }
 
 fn op_read(@s: State!, id: usize, serial: usize, buffer: *u8, len: usize) -> i32 {
-    let mut sock = match sock_get(@s, serial) { Some(sock) => sock, None => return -9i32, };
+    var sock = match sock_get(@s, serial) { Some(sock) => sock, None => return -9i32, };
     if sock.kind != 2u8 { return -22i32; }
     if sock.reader != 0usize { return -16i32; }
     sock.reader = id;
@@ -125,7 +125,7 @@ fn op_write(@s: State!, id: usize, serial: usize, bytes: *u8, len: usize) -> i32
     let sock = match sock_get(@s, serial) { Some(sock) => sock, None => return -9i32, };
     if sock.kind != 2u8 { return -22i32; }
     if sock.shut { return -32i32; }
-    let mut peer = match sock_get(@s, sock.peer) { Some(peer) => peer, None => return -32i32, };
+    var peer = match sock_get(@s, sock.peer) { Some(peer) => peer, None => return -32i32, };
     let (data, used, cap) = append(peer.inbox, peer.inlen, peer.incap, bytes, len);
     peer.inbox = data;
     peer.inlen = used;
@@ -138,13 +138,13 @@ fn op_write(@s: State!, id: usize, serial: usize, bytes: *u8, len: usize) -> i32
 
 /// Half-close: the peer reads what was written, then end of stream.
 fn op_shutdown(@s: State!, id: usize, serial: usize) -> i32 {
-    let mut sock = match sock_get(@s, serial) { Some(sock) => sock, None => return -9i32, };
+    var sock = match sock_get(@s, serial) { Some(sock) => sock, None => return -9i32, };
     if sock.kind != 2u8 { return -22i32; }
     sock.shut = true;
     sock_put(@s, serial, sock);
     match sock_get(@s, sock.peer) {
         Some(peer) => {
-            let mut peer = peer;
+            var peer = peer;
             peer.eof = true;
             sock_put(@s, sock.peer, peer);
             deliver(@s, sock.peer);
@@ -159,12 +159,12 @@ fn op_shutdown(@s: State!, id: usize, serial: usize) -> i32 {
 fn drop_stream(@s: State!, serial: usize) {
     let sock = match sock_get(@s, serial) { Some(sock) => sock, None => return, };
     free_bytes(sock.inbox);
-    let mut dead = empty_sock(0u8);
+    var dead = empty_sock(0u8);
     dead.peer = sock.peer;
     sock_put(@s, serial, dead);
     match sock_get(@s, sock.peer) {
         Some(peer) => {
-            let mut peer = peer;
+            var peer = peer;
             peer.eof = true;
             sock_put(@s, sock.peer, peer);
             deliver(@s, sock.peer);
@@ -177,7 +177,7 @@ fn op_close(@s: State!, id: usize, serial: usize) -> i32 {
     let sock = match sock_get(@s, serial) { Some(sock) => sock, None => return -9i32, };
     if sock.kind == 1u8 {
         // Connections nobody accepted are dropped: their peers see the stream end.
-        let mut i = 0usize;
+        var i = 0usize;
         while i < (s.backlog.@len()) {
             let entry = s.backlog.@at(i);
             if entry.listener == serial {
@@ -198,10 +198,10 @@ fn op_close(@s: State!, id: usize, serial: usize) -> i32 {
 /// Forgets a waiting read or accept (the op was cancelled).
 fn forget(@s: State!, id: usize) {
     let n = s.socks.@len();
-    let mut i = 0usize;
+    var i = 0usize;
     while i < n {
-        let mut sock = s.socks.@at(i);
-        let mut changed = false;
+        var sock = s.socks.@at(i);
+        var changed = false;
         if sock.reader == id { sock.reader = 0usize; changed = true; }
         if sock.acceptor == id { sock.acceptor = 0usize; changed = true; }
         if changed { sock_put(@s, i + 1usize, sock); }

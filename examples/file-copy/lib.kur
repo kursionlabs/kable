@@ -17,7 +17,7 @@ fn path(text: Str['static]) -> Buffer! { Buffer!::new().write_static(text).write
 
 /// Copies `length` bytes; true when all of them were written.
 fn transfer(@rt: Runner!, &input: File!, &output: File!, length: u64, budget: Option[u64]) -> bool {
-    let mut offset = 0u64;
+    var offset = 0u64;
     while offset < length {
         let want = min(length - offset, 65536u64) as usize;
         let (read, chunk) = run(@rt, read_at(&input, offset, Buffer!::with_capacity(want)));

@@ -44,12 +44,12 @@ fn open(path: Buffer!, mode: Mode) -> Open! { Open!.{ call: Call!::new(kind_open
 
 instance Plan[Open! -> (Outcome[File!], Buffer!)] {
     fn stage(@task: Open!, @rt: Runner!) {
-        let mut { call, path } = task;
+        var { call, path } = task;
         let data = unsafe path.&as_ptr();
         let size = path.&len();
         // The backend copies the path at submit.
         let call = unsafe call.target(data, size);
-        let mut call = call;
+        var call = call;
         call.@stage(@rt);
         task = Open!.{ call, path };
     }
@@ -83,13 +83,13 @@ fn read_at(&file: File!, offset: u64, buffer: Buffer!) -> ReadAt! {
 
 instance Plan[ReadAt! -> (Outcome[usize], Buffer!)] {
     fn stage(@task: ReadAt!, @rt: Runner!) {
-        let mut { call, buffer } = task;
+        var { call, buffer } = task;
         // The buffer stays put (heap) while the plan is moved, and the plan holds it until `collect`,
         // which is after the call has ended or been cancelled.
         let target = unsafe buffer.@tail_ptr();
         let room = buffer.&remaining_capacity();
         let call = unsafe call.target(target, room);
-        let mut call = call;
+        var call = call;
         call.@stage(@rt);
         task = ReadAt!.{ call, buffer };
     }
@@ -117,11 +117,11 @@ fn write_at(&file: File!, offset: u64, buffer: Buffer!) -> WriteAt! {
 
 instance Plan[WriteAt! -> (Outcome[usize], Buffer!)] {
     fn stage(@task: WriteAt!, @rt: Runner!) {
-        let mut { call, buffer } = task;
+        var { call, buffer } = task;
         let data = unsafe buffer.&as_ptr();
         let size = buffer.&len();
         let call = unsafe call.target(data, size);
-        let mut call = call;
+        var call = call;
         call.@stage(@rt);
         task = WriteAt!.{ call, buffer };
     }

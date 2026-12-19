@@ -15,7 +15,7 @@ fn num(o: Outcome[usize]) -> i32 { match o { Done(c) => (c as i32), Failed(code)
 fn path(text: Str['static]) -> Buffer! { Buffer!::new().write_static(text).write_byte(0u8) }
 
 fn checks(@rt: Runner!) -> u32 {
-    let mut failed = 0u32;
+    var failed = 0u32;
     // A missing file is an error the caller sees.
     let (missing, p) = run(@rt, open(path("no-such-file.txt"), Mode::ReadBeneath));
     p.dispose();
@@ -66,7 +66,7 @@ fn checks(@rt: Runner!) -> u32 {
 fn main() -> i32 {
     let real = with_runner(Uvio::new(), |@rt| -> u32 { checks(@rt) });
     // The same checks on the simulated disk, which holds a README of its own.
-    let mut sim = Sim!::new();
+    var sim = Sim!::new();
     sim.@add_file("README.md", "# Kable: tasks, plans and fibers over a runtime that knows no model. This file is long enough to read 64 bytes.\n");
     let simulated = with_runner(sim, |@rt| -> u32 {
         let failed = checks(@rt);

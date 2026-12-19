@@ -27,18 +27,18 @@ fn echo(@runner: Runner!, nothing: (), @request: Request!) -> Response! {
 
 /// Sums the bytes of a body as they arrive, without ever holding the whole body.
 fn upload(@runner: Runner!, nothing: (), @request: Request!) -> Response! {
-    let mut total = 0u64;
-    let mut sum = 0u64;
-    let mut failure = 0u16;
-    let mut reading = true;
+    var total = 0u64;
+    var sum = 0u64;
+    var failure = 0u16;
+    var reading = true;
     while reading {
         match request.@chunk(@runner, 16777216) {
             Ok(next) => match next {
                 Some(piece) => {
-                    let mut piece = piece;
+                    var piece = piece;
                     let count = piece.&len();
                     let base = unsafe piece.&as_ptr();
-                    let mut at = 0usize;
+                    var at = 0usize;
                     while at < count {
                         sum = sum + (unsafe *(unsafe offset(base, at))) as u64;
                         at = at + 1;

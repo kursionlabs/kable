@@ -20,9 +20,9 @@ struct Pool! { free: OwnedVec![u32] }
 /// Borrows a connection (its id), waiting while none is free. `None` if the wait was cut first.
 forall 'k.
 fn borrow(@rt: Runner!, pool: Shared[Pool!, 'k]) -> Option[u32] {
-    let mut token = match pool.lock(@rt) { Done(held) => held, Failed(code) => { return Option::None; }, Cancelled => { return Option::None; } };
-    let mut empty = pool.update(@token, @|@p| (p.free.@len()) == 0usize);
-    let mut cut = false;
+    var token = match pool.lock(@rt) { Done(held) => held, Failed(code) => { return Option::None; }, Cancelled => { return Option::None; } };
+    var empty = pool.update(@token, @|@p| (p.free.@len()) == 0usize);
+    var cut = false;
     while empty && !cut {
         let (back, how) = pool.wait(@rt, token);
         token = back;
@@ -37,7 +37,7 @@ fn borrow(@rt: Runner!, pool: Shared[Pool!, 'k]) -> Option[u32] {
 /// Returns a connection and wakes the waiters.
 forall 'k.
 fn give_back(@rt: Runner!, pool: Shared[Pool!, 'k], id: u32) {
-    let mut token = match pool.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
+    var token = match pool.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
     pool.update(@token, @|@p| { p.free.@push(id); });
     pool.notify_all(@rt, &token);
     pool.unlock(@rt, token);
@@ -59,7 +59,7 @@ fn client(@rt: Runner!, pool: Shared[Pool!, 'k], budget: u64) -> u32 {
 
 forall 'k.
 fn session(@rt: Runner!, pool: Shared[Pool!, 'k]) -> (u32, u64) {
-    let mut exists 's. scope = open_scope();
+    var exists 's. scope = open_scope();
     let a = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, pool, 100u64) });
     let b = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, pool, 100u64) });
     let c = spawn(@scope, @rt, |@lane| -> u32 { client(@lane, pool, 100u64) });
@@ -80,14 +80,14 @@ fn session(@rt: Runner!, pool: Shared[Pool!, 'k]) -> (u32, u64) {
 
 fn main() -> i32 {
     with_runner(Sim!::new(), |@rt| -> i32 {
-        let mut free = OwnedVec![u32]::new();
+        var free = OwnedVec![u32]::new();
         free.@push(1u32);
         free.@push(2u32);
         let exists 'k. (state, pool) = State!::open(@rt, Pool!.{ free });
         let (outcome, end) = session(@rt, pool);
         let left = state.into_inner(@rt);
         let { free } = left;
-        let mut free = free;
+        var free = free;
         let back = free.@len();
         free.dispose();
         f"4 served, 1 gave up: {outcome} (41 = yes), done at t={end}, connections back in the pool: {back}\n".write(stdout()).dispose().ignore();
