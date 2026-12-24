@@ -23,7 +23,7 @@ fn serve(@rt: Runner!, socket: Socket!) {
         let failed = match count { Done(n) => false, Failed(code) => true, Cancelled => true, };
         if got > 0usize {
             pending = pending.put(bytes);
-            var exists 'k. (access, text, restore) = pending.open();
+            var exists 'k. (access, text, restore) = pending.bind();
             let span = text.as_str();
             match span.rfind_byte(&access, b'\n') {
                 None => {

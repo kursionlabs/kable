@@ -36,7 +36,7 @@ fn parse_usize(&bytes: Array![u8]) -> Option[usize] {
 impl Segment {
     forall T, Env where Copy[Env].
     fn read(self, @target: Buffer!, parse: closure[Env](&_: Array![u8]) -> Option[T]) -> Option[T] {
-        let exists 'k. (access, bytes, restore) = target.open();
+        let exists 'k. (access, bytes, restore) = target.bind();
         let segment = bytes.as_str().slice(self.start, self.start + self.length);
         let value = segment.view(&access, parse);
         target = restore.discharge(access);

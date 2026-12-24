@@ -195,7 +195,7 @@ impl Request! {
 
     /// A copy of the request target, path and query.
     fn target(@self) -> Buffer! {
-        let exists 'k. (access, bytes, restore) = self.inner.target.open();
+        let exists 'k. (access, bytes, restore) = self.inner.target.bind();
         let span = bytes.as_str();
         let copy = Buffer!::with_capacity(span.len()).writef_with(&access, f"{span}");
         self.inner.target = restore.discharge(access);

@@ -99,7 +99,7 @@ fn hex(byte: u8) -> Option[u8] {
 }
 
 fn file_path(target: Buffer!) -> Option[Buffer!] {
-    var exists 'k. (access, bytes, restore) = target.open();
+    var exists 'k. (access, bytes, restore) = target.bind();
     let raw = bytes.as_str();
     var path = match raw.find_byte(&access, b'?', 0) {
         Some(end) => raw.take(end),
@@ -139,7 +139,7 @@ fn file_path(target: Buffer!) -> Option[Buffer!] {
 }
 
 fn path_type(@path: Buffer!) -> Str['static] {
-    var exists 'k. (access, bytes, restore) = path.open();
+    var exists 'k. (access, bytes, restore) = path.bind();
     let name = bytes.as_str();
     let suffix = match name.rfind_byte(&access, b'.') {
         Some(dot) => name.skip(dot),

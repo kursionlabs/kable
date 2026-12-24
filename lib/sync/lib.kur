@@ -20,7 +20,7 @@ use std::process::trap;
 use std::ptr::{is_null, null};
 use std::cap::Exclusive!;
 use std::mem::Ref;
-use std::owned::{Allocation!, Owned!};
+use std::owned::{BoundBox!, Box!};
 
 /// One waiter in line: the op `unlock` completes for it, and the next in line.
 struct Node { id: OpId, next: *u8 }
@@ -38,7 +38,7 @@ struct Gate { r: CellRef }
 
 /// The owner of shared state. It can end only once every task is done with it.
 forall S, 'k.
-struct State! { allocation: Allocation![S, 'k], gate: Gate['k], cond: Gate['k] }
+struct State! { allocation: BoundBox![S, 'static, 'k], gate: Gate['k], cond: Gate['k] }
 
 /// A copyable reference to shared state.
 forall S, 'k.
@@ -57,7 +57,7 @@ impl State! {
     /// state ends.
     forall S where Sized[S].
     fn open(@rt: Runner!, value: S) -> exists 'k. (State![S, 'k], Shared[S, 'k]) {
-        let exists 'k. (allocation, token, value) = Owned!::new(value).open();
+        let exists 'k. (token, value, allocation) = Box!::new(value).bind();
         let raw = HeapAllocator::alloc(sizeof[Cell!['k]]()).into_raw();
         let cell = unsafe (raw as *Cell!['k]);
         unsafe *cell = Cell!.{ token: Option::Some.(token), reserved: false, head: null(), tail: null() };

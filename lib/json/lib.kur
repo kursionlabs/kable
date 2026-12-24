@@ -154,7 +154,7 @@ impl Json! {
         };
         while !obj.members.&is_empty() {
             let { key, value } = obj.members.@pop().unwrap();
-            var exists 'k. (tag, bytes, restore) = key.into_bytes().open();
+            var exists 'k. (tag, bytes, restore) = key.into_bytes().bind();
             let found = bytes.as_str().is(&tag, name);
             restore.discharge(tag).dispose();
             if found { obj.members.dispose(); return Option::Some.(value); }
@@ -168,7 +168,7 @@ impl Json! {
 fn hex_digit(n: u8) -> u8 { if n < 10 { b'0' + n } else { b'a' + (n - 10) } }
 
 fn quoted(out: Buffer!, text: Text!) -> Buffer! {
-    var exists 'k. (tag, bytes, restore) = text.into_bytes().open();
+    var exists 'k. (tag, bytes, restore) = text.into_bytes().bind();
     var out = out.write_byte(b'"');
     var i = 0usize;
     while i < bytes.len() {
@@ -220,7 +220,7 @@ exposed struct JsonError { at: usize, expected: Str['static] }
 fn space(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
 
 fn decode(input: Buffer!) -> Result[Json!, JsonError] {
-    var exists 'k. (tag, bytes, restore) = input.open();
+    var exists 'k. (tag, bytes, restore) = input.bind();
     let parsed = document(&tag, Cursor::new(bytes.as_str()));
     restore.discharge(tag).dispose();
     parsed
