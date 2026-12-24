@@ -21,7 +21,7 @@ struct Router! { routes: OwnedVec![Route[C]] }
 
 forall C.
 impl Router![C] {
-    fn new() -> Router![C] { Router!.{ routes: OwnedVec!::new[Route[C]]() } }
+    fn new() -> Router![C] { Router!.{ routes: OwnedVec![Route[C]]::new() } }
 
     fn get(self, path: Str['static], handler: fn(@_: Runner!, C, @_: Request!) -> Response!) -> Router![C] {
         self.add(path, Method::Get, handler)

@@ -51,7 +51,7 @@ impl Captures! {
         var items = match self {
             Empty => return Captures!::One.(capture),
             One(first) => {
-                var items = OwnedVec!::new[Capture]();
+                var items = OwnedVec![Capture]::new();
                 items.@push(first);
                 items
             },

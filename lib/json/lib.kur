@@ -83,7 +83,7 @@ impl Text! {
 }
 
 impl Array! {
-    fn new() -> Array! { Array!.{ items: OwnedVec!::new[Json!]() } }
+    fn new() -> Array! { Array!.{ items: OwnedVec![Json!]::new() } }
     fn into_items(self) -> OwnedVec![Json!] { self.items }
     forall T where Serialize[T].
     fn push(@self, value: T) { self.items.@push(value.serialize()); }
@@ -91,7 +91,7 @@ impl Array! {
 }
 
 impl Object! {
-    fn new() -> Object! { Object!.{ members: OwnedVec!::new[Member!]() } }
+    fn new() -> Object! { Object!.{ members: OwnedVec![Member!]::new() } }
     fn into_members(self) -> OwnedVec![Member!] { self.members }
     forall T where Serialize[T].
     fn field(self, name: Str['static], value: T) -> Object! {
