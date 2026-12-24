@@ -1,7 +1,7 @@
 //! Named path segments borrow their bytes from the request target.
 use std::array::Array!;
 use std::buffer::Buffer!;
-use std::collections::vec::OwnedVec!;
+use std::collections::vec::Vec!;
 use std::option::Option;
 use std::parse::{Parse, Scan};
 use std::cap::Read;
@@ -9,7 +9,7 @@ use std::str::Str;
 
 struct Segment { start: usize, length: usize }
 struct Capture { name: Str['static], segment: Segment }
-enum Captures! { Empty, One(Capture), Many(OwnedVec![Capture]) }
+enum Captures! { Empty, One(Capture), Many(Vec![Capture]) }
 
 // Scan a path segment in its shared byte lend.
 struct SegmentCursor { position: usize, length: usize }
@@ -51,7 +51,7 @@ impl Captures! {
         var items = match self {
             Empty => return Captures!::One.(capture),
             One(first) => {
-                var items = OwnedVec![Capture]::new();
+                var items = Vec![Capture]::new();
                 items.@push(first);
                 items
             },
@@ -72,8 +72,8 @@ impl Captures! {
                 var items = items;
                 var found = Option::None;
                 var i = 0usize;
-                while i < items.@len() && found.is_none() {
-                    let c = items.@at(i);
+                while i < items.&len() && found.is_none() {
+                    let c = items.&at(i);
                     if c.name.is(&(), name) { found = Option::Some.(c.segment); }
                     i = i + 1;
                 }

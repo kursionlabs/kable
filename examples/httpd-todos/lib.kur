@@ -6,14 +6,14 @@ use sync::{Shared, State!};
 use httpd::{Request!, Response!};
 use httpd::router::{Router!, serve_routes};
 use tcp::listen;
-use std::collections::vec::OwnedVec!;
+use std::collections::vec::Vec!;
 use json::{Array!, Json!, Object!, Text!, Serialize, Deserialize, decode_as};
 use std::fmt::Write;
 use std::io::{stderr, stdout};
 use std::option::{Option, Result};
 use std::io::{eprintf, printf};
 
-struct Todos! { items: OwnedVec![Todo!] }
+struct Todos! { items: Vec![Todo!] }
 
 struct NewTodo! { title: Text! }
 struct Todo! { id: usize, title: Text!, done: bool }
@@ -51,7 +51,7 @@ instance Serialize[Todo!] {
 
 
 fn insert(@todos: Todos!, &todo: NewTodo!) -> usize {
-    let id = todos.items.@len() + 1;
+    let id = todos.items.&len() + 1;
     todos.items.@push(Todo!.{ id, title: todo.title.&clone(), done: false });
     id
 }
@@ -80,7 +80,7 @@ fn list(@runner: Runner!, todos: Shared[Todos!, 'k], @request: Request!) -> Resp
     let items = todos.with(@runner, @|@todos| {
         var items = Array!::new();
         var index = 0usize;
-        while index < todos.items.@len() {
+        while index < todos.items.&len() {
             items.@push(lookup(@todos, index + 1).unwrap());
             index = index + 1;
         }
@@ -128,7 +128,7 @@ fn main() -> i32 {
             Err(code) => { eprintf(f"todos: bind failed ({code})\n"); return 1; },
         };
         printf(f"Listening on http://127.0.0.1:{port}\n");
-        let exists 'k. (state, todos) = State!::open(@runner, Todos!.{ items: OwnedVec![Todo!]::new() });
+        let exists 'k. (state, todos) = State!::open(@runner, Todos!.{ items: Vec![Todo!]::new() });
         let router = Router!::new()
             .get("/todos", list)
             .post("/todos", create)

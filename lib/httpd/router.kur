@@ -6,7 +6,7 @@ use runtime::Runner!;
 use tcp::Listener!;
 use http::{Method, Response!};
 use package::{Config, Request!, serve_until_terminated_with};
-use std::collections::vec::OwnedVec!;
+use std::collections::vec::Vec!;
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
@@ -17,11 +17,11 @@ forall C.
 struct Route { path: Str['static], method: Method, handler: fn(@_: Runner!, C, @_: Request!) -> Response! }
 
 forall C.
-struct Router! { routes: OwnedVec![Route[C]] }
+struct Router! { routes: Vec![Route[C]] }
 
 forall C.
 impl Router![C] {
-    fn new() -> Router![C] { Router!.{ routes: OwnedVec![Route[C]]::new() } }
+    fn new() -> Router![C] { Router!.{ routes: Vec![Route[C]]::new() } }
 
     fn get(self, path: Str['static], handler: fn(@_: Runner!, C, @_: Request!) -> Response!) -> Router![C] {
         self.add(path, Method::Get, handler)
@@ -70,13 +70,13 @@ struct Table { cell: *u8 }
 /// waiting, so no other task can be using it at the same moment.
 forall C where Copy[C].
 fn dispatch(table: Table[C], @runner: Runner!, context: C, @request: Request!) -> Response! {
-    var routes = unsafe *(unsafe (table.cell as *OwnedVec![Route[C]]));
+    var routes = unsafe *(unsafe (table.cell as *Vec![Route[C]]));
     let requested = method_bit(request.&method());
     var allowed = 0u8;
     var selected = Option::None;
     var index = 0usize;
-    while index < routes.@len() && selected.is_none() {
-        let route = routes.@get(index).unwrap();
+    while index < routes.&len() && selected.is_none() {
+        let route = routes.&get(index).unwrap();
         if request.@match_route(route.path) {
             let bit = method_bit(route.method);
             allowed = allowed | bit;
@@ -84,7 +84,7 @@ fn dispatch(table: Table[C], @runner: Runner!, context: C, @request: Request!) -
         }
         index = index + 1;
     }
-    unsafe *(unsafe (table.cell as *OwnedVec![Route[C]])) = routes;
+    unsafe *(unsafe (table.cell as *Vec![Route[C]])) = routes;
     match selected {
         Some(handler) => handler(@runner, context, @request),
         None => unavailable(allowed),
@@ -95,12 +95,12 @@ fn dispatch(table: Table[C], @runner: Runner!, context: C, @request: Request!) -
 forall C where Copy[C].
 fn serve_routes_with(@runner: Runner!, listener: Listener!, config: Config, context: C, router: Router![C]) {
     let { routes } = router;
-    let cell = HeapAllocator::alloc(sizeof[OwnedVec![Route[C]]]()).into_raw();
-    unsafe *(unsafe (cell as *OwnedVec![Route[C]])) = routes;
+    let cell = HeapAllocator::alloc(sizeof[Vec![Route[C]]]()).into_raw();
+    unsafe *(unsafe (cell as *Vec![Route[C]])) = routes;
     let table = Table.{ cell };
     serve_until_terminated_with(@runner, listener, config,
         |@lane, @request| dispatch(table, @lane, context, @request));
-    let routes = unsafe *(unsafe (cell as *OwnedVec![Route[C]]));
+    let routes = unsafe *(unsafe (cell as *Vec![Route[C]]));
     routes.dispose();
     (unsafe HeapAllocator::adopt_raw(cell)).dispose();
 }

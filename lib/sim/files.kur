@@ -42,11 +42,11 @@ fn escapes(path: *u8, len: usize) -> bool {
 }
 
 fn find_file(@s: State!, path: *u8, len: usize) -> Option[usize] {
-    let n = s.files.@len();
+    let n = s.files.&len();
     var i = 0usize;
     var found = Option::None;
     while i < n {
-        let file = s.files.@at(i);
+        let file = s.files.&at(i);
         if file.plen == len && same_path(file.path, file.plen, path, len) { found = Option::Some.(i); }
         i = i + 1usize;
     }
@@ -55,11 +55,11 @@ fn find_file(@s: State!, path: *u8, len: usize) -> Option[usize] {
 
 /// Whether some file lives under `path/`: the path names a directory.
 fn is_directory(@s: State!, path: *u8, len: usize) -> bool {
-    let n = s.files.@len();
+    let n = s.files.&len();
     var i = 0usize;
     var found = false;
     while i < n {
-        let file = s.files.@at(i);
+        let file = s.files.&at(i);
         if file.plen > len && byte_at(file.path, len) == b'/' && same_path(file.path, len, path, len) { found = true; }
         i = i + 1usize;
     }
@@ -71,7 +71,7 @@ fn create_file(@s: State!, path: *u8, len: usize) -> usize {
     let copy = alloc_bytes(len);
     if len > 0usize { let moved = unsafe memcpy(copy, path, len); }
     s.files.@push(FileRec.{ path: copy, plen: len, data: null(), len: 0usize, cap: 0usize });
-    (s.files.@len()) - 1usize
+    (s.files.&len()) - 1usize
 }
 
 /// `path` is `len` bytes ending in a NUL; `mode` is 0 read, 1 read beneath, 2 create, 3 create beneath.
@@ -94,26 +94,26 @@ fn op_open(@s: State!, id: usize, mode: u64, path: *u8, len: usize) -> i32 {
         }
     };
     s.fds.@push(Fd.{ file, open: true });
-    record(@s, id, (s.fds.@len()) as i32);
+    record(@s, id, (s.fds.&len()) as i32);
     0i32
 }
 
 fn fd_file(@s: State!, handle: usize) -> Option[usize] {
-    if handle == 0usize || handle > (s.fds.@len()) { return Option::None; }
-    let fd = s.fds.@at(handle - 1usize);
+    if handle == 0usize || handle > (s.fds.&len()) { return Option::None; }
+    let fd = s.fds.&at(handle - 1usize);
     if fd.open { Option::Some.(fd.file) } else { Option::None }
 }
 
 fn op_size(@s: State!, id: usize, handle: usize) -> i32 {
     let index = match fd_file(@s, handle) { Some(index) => index, None => return -9i32, };
-    let file = s.files.@at(index);
+    let file = s.files.&at(index);
     state::record_value(@s, id, 0i32, file.len);
     0i32
 }
 
 fn op_read(@s: State!, id: usize, handle: usize, offset_at: u64, buffer: *u8, len: usize) -> i32 {
     let index = match fd_file(@s, handle) { Some(index) => index, None => return -9i32, };
-    let file = s.files.@at(index);
+    let file = s.files.&at(index);
     let at = offset_at as usize;
     let count = if at >= file.len { 0usize } else if file.len - at < len { file.len - at } else { len };
     if count > 0usize { let moved = unsafe memcpy(buffer, unsafe offset(file.data, at), count); }
@@ -125,7 +125,7 @@ fn op_read(@s: State!, id: usize, handle: usize, offset_at: u64, buffer: *u8, le
 /// end leaves zeros in the gap.
 fn op_write(@s: State!, id: usize, handle: usize, offset_at: u64, bytes: *u8, len: usize) -> i32 {
     let index = match fd_file(@s, handle) { Some(index) => index, None => return -9i32, };
-    var file = s.files.@at(index);
+    var file = s.files.&at(index);
     let at = offset_at as usize;
     if at > file.len {
         let zeros = alloc_bytes(at - file.len);

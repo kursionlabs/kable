@@ -35,11 +35,11 @@ fn free_port(@s: State!) -> u16 {
 
 /// The serial of the live listener on `port`, or 0.
 fn listener_on(@s: State!, port: u16) -> usize {
-    let n = s.socks.@len();
+    let n = s.socks.&len();
     var i = 0usize;
     var found = 0usize;
     while i < n {
-        let sock = s.socks.@at(i);
+        let sock = s.socks.&at(i);
         if sock.kind == 1u8 && sock.port == port { found = i + 1usize; }
         i = i + 1usize;
     }
@@ -74,10 +74,10 @@ fn op_accept(@s: State!, id: usize, listener: usize) -> i32 {
     var l = match sock_get(@s, listener) { Some(l) => l, None => return -9i32, };
     if l.kind != 1u8 { return -22i32; }
     if l.acceptor != 0usize { return -16i32; }
-    let n = s.backlog.@len();
+    let n = s.backlog.&len();
     var i = 0usize;
     while i < n {
-        let entry = s.backlog.@at(i);
+        let entry = s.backlog.&at(i);
         if entry.listener == listener {
             s.backlog.@remove(i);
             state::record_value(@s, id, 0i32, entry.stream);
@@ -178,8 +178,8 @@ fn op_close(@s: State!, id: usize, serial: usize) -> i32 {
     if sock.kind == 1u8 {
         // Connections nobody accepted are dropped: their peers see the stream end.
         var i = 0usize;
-        while i < (s.backlog.@len()) {
-            let entry = s.backlog.@at(i);
+        while i < (s.backlog.&len()) {
+            let entry = s.backlog.&at(i);
             if entry.listener == serial {
                 s.backlog.@remove(i);
                 drop_stream(@s, entry.stream);
@@ -197,10 +197,10 @@ fn op_close(@s: State!, id: usize, serial: usize) -> i32 {
 
 /// Forgets a waiting read or accept (the op was cancelled).
 fn forget(@s: State!, id: usize) {
-    let n = s.socks.@len();
+    let n = s.socks.&len();
     var i = 0usize;
     while i < n {
-        var sock = s.socks.@at(i);
+        var sock = s.socks.&at(i);
         var changed = false;
         if sock.reader == id { sock.reader = 0usize; changed = true; }
         if sock.acceptor == id { sock.acceptor = 0usize; changed = true; }

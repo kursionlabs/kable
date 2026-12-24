@@ -8,7 +8,7 @@
 use fiber::spawn;
 use runtime::{open_scope, run, sleep, with_runner, Outcome, Runner!};
 use sim::Sim!;
-use std::collections::vec::OwnedVec!;
+use std::collections::vec::Vec!;
 use std::fmt::Write;
 use std::io::stdout;
 use std::option::Option;
@@ -16,19 +16,19 @@ use std::process::trap;
 use sync::{Shared, State!};
 use std::io::printf;
 
-struct Pool! { free: OwnedVec![u32] }
+struct Pool! { free: Vec![u32] }
 
 /// Borrows a connection (its id), waiting while none is free. `None` if the wait was cut first.
 forall 'k.
 fn borrow(@rt: Runner!, pool: Shared[Pool!, 'k]) -> Option[u32] {
     var token = match pool.lock(@rt) { Done(held) => held, Failed(code) => { return Option::None; }, Cancelled => { return Option::None; } };
-    var empty = pool.update(@token, @|@p| (p.free.@len()) == 0usize);
+    var empty = pool.update(@token, @|@p| (p.free.&len()) == 0usize);
     var cut = false;
     while empty && !cut {
         let (back, how) = pool.wait(@rt, token);
         token = back;
         match how { Done(unit) => (), Failed(code) => { cut = true; }, Cancelled => { cut = true; } }
-        empty = pool.update(@token, @|@p| (p.free.@len()) == 0usize);
+        empty = pool.update(@token, @|@p| (p.free.&len()) == 0usize);
     }
     let got = if empty { Option::None } else { pool.update(@token, @|@p| p.free.@remove(0usize)) };
     pool.unlock(@rt, token);
@@ -81,7 +81,7 @@ fn session(@rt: Runner!, pool: Shared[Pool!, 'k]) -> (u32, u64) {
 
 fn main() -> i32 {
     with_runner(Sim!::new(), |@rt| -> i32 {
-        var free = OwnedVec![u32]::new();
+        var free = Vec![u32]::new();
         free.@push(1u32);
         free.@push(2u32);
         let exists 'k. (state, pool) = State!::open(@rt, Pool!.{ free });
@@ -89,7 +89,7 @@ fn main() -> i32 {
         let left = state.into_inner(@rt);
         let { free } = left;
         var free = free;
-        let back = free.@len();
+        let back = free.&len();
         free.dispose();
         printf(f"4 served, 1 gave up: {outcome} (41 = yes), done at t={end}, connections back in the pool: {back}\n");
         if outcome == 41u32 && end == 40u64 && back == 2usize { 0i32 } else { 1i32 }

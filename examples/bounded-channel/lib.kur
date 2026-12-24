@@ -9,7 +9,7 @@
 use fiber::spawn;
 use runtime::{open_scope, run, sleep, with_runner, Runner!};
 use sim::Sim!;
-use std::collections::vec::OwnedVec!;
+use std::collections::vec::Vec!;
 use std::fmt::Write;
 use std::io::stdout;
 use std::option::Option;
@@ -17,18 +17,18 @@ use std::process::trap;
 use sync::{Shared, State!};
 use std::io::printf;
 
-struct Chan! { items: OwnedVec![u32], capacity: usize, closed: bool }
+struct Chan! { items: Vec![u32], capacity: usize, closed: bool }
 
 /// Sends `value`, waiting while the channel is full. False if the channel was closed.
 forall 'k.
 fn send(@rt: Runner!, chan: Shared[Chan!, 'k], value: u32) -> bool {
     var token = match chan.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    var full = chan.update(@token, @|@c| (c.items.@len()) >= c.capacity && !c.closed);
+    var full = chan.update(@token, @|@c| (c.items.&len()) >= c.capacity && !c.closed);
     while full {
         let (back, how) = chan.wait(@rt, token);
         token = back;
         match how { Done(unit) => (), Failed(code) => trap(), Cancelled => trap() }
-        full = chan.update(@token, @|@c| (c.items.@len()) >= c.capacity && !c.closed);
+        full = chan.update(@token, @|@c| (c.items.&len()) >= c.capacity && !c.closed);
     }
     let open = chan.update(@token, @|@c| !c.closed);
     if open {
@@ -43,12 +43,12 @@ fn send(@rt: Runner!, chan: Shared[Chan!, 'k], value: u32) -> bool {
 forall 'k.
 fn recv(@rt: Runner!, chan: Shared[Chan!, 'k]) -> Option[u32] {
     var token = match chan.lock(@rt) { Done(held) => held, Failed(code) => trap(), Cancelled => trap() };
-    var idle = chan.update(@token, @|@c| (c.items.@len()) == 0usize && !c.closed);
+    var idle = chan.update(@token, @|@c| (c.items.&len()) == 0usize && !c.closed);
     while idle {
         let (back, how) = chan.wait(@rt, token);
         token = back;
         match how { Done(unit) => (), Failed(code) => trap(), Cancelled => trap() }
-        idle = chan.update(@token, @|@c| (c.items.@len()) == 0usize && !c.closed);
+        idle = chan.update(@token, @|@c| (c.items.&len()) == 0usize && !c.closed);
     }
     let item = chan.update(@token, @|@c| c.items.@remove(0usize));
     if item.is_some() { chan.notify_all(@rt, &token); }
@@ -114,12 +114,12 @@ fn session(@rt: Runner!, chan: Shared[Chan!, 'k]) -> (u32, u32, u64) {
 
 fn main() -> i32 {
     with_runner(Sim!::new(), |@rt| -> i32 {
-        let exists 'k. (state, chan) = State!::open(@rt, Chan!.{ items: OwnedVec![u32]::new(), capacity: 2usize, closed: false });
+        let exists 'k. (state, chan) = State!::open(@rt, Chan!.{ items: Vec![u32]::new(), capacity: 2usize, closed: false });
         let (sent_at, sum, end) = session(@rt, chan);
         let left = state.into_inner(@rt);
         let { items, capacity, closed } = left;
         var items = items;
-        let remaining = items.@len();
+        let remaining = items.&len();
         items.dispose();
         printf(f"sum={sum} (in order), producer's last send at t={sent_at}, consumer done at t={end}, left over {remaining}\n");
         if sum == 36u32 && remaining == 0usize && closed { 0i32 } else { 1i32 }

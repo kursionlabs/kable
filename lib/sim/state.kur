@@ -3,7 +3,7 @@
 //! plus one, and are never reused, so a stale handle finds a dead record and fails.
 use runtime::{Completion, Op};
 use std::option::Option;
-use std::collections::vec::OwnedVec!;
+use std::collections::vec::Vec!;
 use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::ptr::{is_null, null, offset};
@@ -38,16 +38,16 @@ exposed struct Fd { file: usize, open: bool }
 
 exposed struct State! {
     clock: u64,
-    done: OwnedVec![Completion],
-    timers: OwnedVec![Due],
-    socks: OwnedVec![Sock],
-    backlog: OwnedVec![Backlog],
-    files: OwnedVec![FileRec],
-    fds: OwnedVec![Fd],
+    done: Vec![Completion],
+    timers: Vec![Due],
+    socks: Vec![Sock],
+    backlog: Vec![Backlog],
+    files: Vec![FileRec],
+    fds: Vec![Fd],
     signal_op: usize,
     signal_pending: i32,
     next_port: u16,
-    held: OwnedVec![Held],
+    held: Vec![Held],
     latency: u64,
     fault_kind: u32,
     fault_status: i32,
@@ -56,11 +56,11 @@ exposed struct State! {
 
 fn state_new() -> State! {
     State!.{
-        clock: 0u64, done: OwnedVec![Completion]::new(), timers: OwnedVec![Due]::new(),
-        socks: OwnedVec![Sock]::new(), backlog: OwnedVec![Backlog]::new(),
-        files: OwnedVec![FileRec]::new(), fds: OwnedVec![Fd]::new(),
+        clock: 0u64, done: Vec![Completion]::new(), timers: Vec![Due]::new(),
+        socks: Vec![Sock]::new(), backlog: Vec![Backlog]::new(),
+        files: Vec![FileRec]::new(), fds: Vec![Fd]::new(),
         signal_op: 0usize, signal_pending: 0i32, next_port: 40000u16,
-        held: OwnedVec![Held]::new(), latency: 0u64, fault_kind: 0u32, fault_status: 0i32, fault_count: 0u32,
+        held: Vec![Held]::new(), latency: 0u64, fault_kind: 0u32, fault_status: 0i32, fault_count: 0u32,
     }
 }
 
@@ -103,13 +103,13 @@ fn empty_sock(kind: u8) -> Sock {
 /// A new socket; returns its serial.
 fn sock_add(@s: State!, sock: Sock) -> usize {
     s.socks.@push(sock);
-    s.socks.@len()
+    s.socks.&len()
 }
 
 /// The live socket for a handle, or none. A stale or never-issued handle is not found.
 fn sock_get(@s: State!, serial: usize) -> Option[Sock] {
-    if serial == 0usize || serial > (s.socks.@len()) { return Option::None; }
-    let sock = s.socks.@at(serial - 1usize);
+    if serial == 0usize || serial > (s.socks.&len()) { return Option::None; }
+    let sock = s.socks.&at(serial - 1usize);
     if sock.kind == 0u8 { Option::None } else { Option::Some.(sock) }
 }
 

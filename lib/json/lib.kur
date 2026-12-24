@@ -1,7 +1,7 @@
 //! Owned JSON values. Strings hold decoded UTF-8 and numbers retain their exact spelling.
 use std::buffer::Buffer!;
 use std::cap::Exclusive!;
-use std::collections::vec::OwnedVec!;
+use std::collections::vec::Vec!;
 use std::cursor::Cursor;
 use std::fmt::Write;
 use std::hash::key_eq;
@@ -14,9 +14,9 @@ use std::utf8;
 exposed enum Json! { Null, True, False, Number(Number!), String(Text!), Array(Array!), Object(Object!) }
 struct Number! { spelling: Buffer! }
 struct Text! { bytes: Buffer! }
-struct Array! { items: OwnedVec![Json!] }
+struct Array! { items: Vec![Json!] }
 exposed struct Member! { key: Text!, value: Json! }
-struct Object! { members: OwnedVec![Member!] }
+struct Object! { members: Vec![Member!] }
 
 /// Converts an owned application value into a JSON value.
 forall T.
@@ -83,16 +83,16 @@ impl Text! {
 }
 
 impl Array! {
-    fn new() -> Array! { Array!.{ items: OwnedVec![Json!]::new() } }
-    fn into_items(self) -> OwnedVec![Json!] { self.items }
+    fn new() -> Array! { Array!.{ items: Vec![Json!]::new() } }
+    fn into_items(self) -> Vec![Json!] { self.items }
     forall T where Serialize[T].
     fn push(@self, value: T) { self.items.@push(value.serialize()); }
     fn value(self) -> Json! { Json!::Array.(self) }
 }
 
 impl Object! {
-    fn new() -> Object! { Object!.{ members: OwnedVec![Member!]::new() } }
-    fn into_members(self) -> OwnedVec![Member!] { self.members }
+    fn new() -> Object! { Object!.{ members: Vec![Member!]::new() } }
+    fn into_members(self) -> Vec![Member!] { self.members }
     forall T where Serialize[T].
     fn field(self, name: Str['static], value: T) -> Object! {
         var obj = self;
@@ -152,7 +152,7 @@ impl Json! {
             String(s) => { s.destroy(); return Option::None; },
             Array(a) => { a.value().destroy(); return Option::None; },
         };
-        while !obj.members.@is_empty() {
+        while !obj.members.&is_empty() {
             let { key, value } = obj.members.@pop().unwrap();
             var exists 'k. (tag, bytes, restore) = key.into_bytes().open();
             let found = bytes.as_str().is(&tag, name);
@@ -193,9 +193,9 @@ fn write_value(out: Buffer!, value: Json!) -> Buffer! {
             var { items } = a;
             items.@reverse();
             var out = out.put("[");
-            while !items.@is_empty() {
+            while !items.&is_empty() {
                 out = write_value(out, items.@pop().unwrap());
-                if !items.@is_empty() { out = out.put(","); }
+                if !items.&is_empty() { out = out.put(","); }
             }
             items.dispose();
             out.put("]")
@@ -204,10 +204,10 @@ fn write_value(out: Buffer!, value: Json!) -> Buffer! {
             var { members } = o;
             members.@reverse();
             var out = out.put("{");
-            while !members.@is_empty() {
+            while !members.&is_empty() {
                 let { key, value } = members.@pop().unwrap();
                 out = write_value(quoted(out, key).put(":"), value);
-                if !members.@is_empty() { out = out.put(","); }
+                if !members.&is_empty() { out = out.put(","); }
             }
             members.dispose();
             out.put("}")
@@ -384,7 +384,7 @@ fn array(&tag: Exclusive!['t], @cur: Cursor['t], depth: usize) -> Result[Json!, 
 
 fn find_key(@obj: Object!, @key: Text!) -> Option[usize] {
     var i = 0usize;
-    while i < obj.members.@len() {
+    while i < obj.members.&len() {
         let found = obj.members.@update(i, @|@member| {
             key_eq(&(), &member.key.bytes, &key.bytes)
         }).unwrap();

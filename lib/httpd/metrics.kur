@@ -1,7 +1,7 @@
 //! Counters for a running server, read while it runs and shown as text.
 use std::fmt::Write;
 use std::buffer::Buffer!;
-use std::collections::vec::OwnedVec!;
+use std::collections::vec::Vec!;
 use slot::Slot;
 use std::str::Str;
 
@@ -24,22 +24,22 @@ const COUNTERS: u32 = 16;
 /// A handle to a server's counters. It is copied into every connection, and
 /// `none()` is a handle that counts nothing. Close an opened one after the
 /// server has stopped. One server updates its counters from one thread.
-exposed struct Metrics { cells: Slot[OwnedVec![u64]] }
+exposed struct Metrics { cells: Slot[Vec![u64]] }
 
-fn bump(@cells: OwnedVec![u64], index: u32, delta: u64, up: bool) {
+fn bump(@cells: Vec![u64], index: u32, delta: u64, up: bool) {
     let at = index as usize;
     if index >= COUNTERS { return; }
-    let current = cells.@at(at);
+    let current = cells.&at(at);
     let next = if up { current + delta } else if current >= delta { current - delta } else { 0u64 };
     cells.@set(at, next);
 }
 
-fn read_cell(@cells: OwnedVec![u64], index: u32) -> u64 {
-    if index >= COUNTERS { 0u64 } else { cells.@at(index as usize) }
+fn read_cell(@cells: Vec![u64], index: u32) -> u64 {
+    if index >= COUNTERS { 0u64 } else { cells.&at(index as usize) }
 }
 
-fn zeroed() -> OwnedVec![u64] {
-    var cells = OwnedVec![u64]::new();
+fn zeroed() -> Vec![u64] {
+    var cells = Vec![u64]::new();
     var index = 0u32;
     while index < COUNTERS {
         cells.@push(0u64);

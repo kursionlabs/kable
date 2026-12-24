@@ -60,7 +60,7 @@ fn put_file(@s: State!, path: Str['static], bytes: Str['static]) {
     while j < bytes.len() { unsafe *(unsafe std::ptr::offset(data, j)) = bytes.at(&(), j); j = j + 1usize; }
     match files::find_file(@s, name, path.len()) {
         Some(index) => {
-            var file = s.files.@at(index);
+            var file = s.files.&at(index);
             free_bytes(file.data);
             file.data = data; file.len = bytes.len(); file.cap = bytes.len();
             s.files.@set(index, file);
@@ -76,7 +76,7 @@ fn put_file(@s: State!, path: Str['static], bytes: Str['static]) {
 fn file_is_raw(@s: State!, name: *u8, plen: usize, data: *u8, dlen: usize) -> bool {
     match files::find_file(@s, name, plen) {
         Some(index) => {
-            let file = s.files.@at(index);
+            let file = s.files.&at(index);
             var same = file.len == dlen;
             var k = 0usize;
             while same && k < dlen { same = byte_at(file.data, k) == byte_at(data, k); k = k + 1usize; }
@@ -87,11 +87,11 @@ fn file_is_raw(@s: State!, name: *u8, plen: usize, data: *u8, dlen: usize) -> bo
 }
 
 fn count_sockets(@s: State!) -> usize {
-    let n = s.socks.@len();
+    let n = s.socks.&len();
     var i = 0usize;
     var open = 0usize;
     while i < n {
-        if (s.socks.@at(i)).kind != 0u8 { open = open + 1usize; }
+        if (s.socks.&at(i)).kind != 0u8 { open = open + 1usize; }
         i = i + 1usize;
     }
     open
@@ -179,12 +179,12 @@ fn dispatch(@s: State!, id: usize, op: Op) -> i32 {
 
 fn cancel(@s: State!, id: usize) {
     var i = 0usize;
-    while i < (s.timers.@len()) {
-        if (s.timers.@at(i)).id == id { s.timers.@remove(i); } else { i = i + 1usize; }
+    while i < (s.timers.&len()) {
+        if (s.timers.&at(i)).id == id { s.timers.@remove(i); } else { i = i + 1usize; }
     }
     var h = 0usize;
-    while h < (s.held.@len()) {
-        if (s.held.@at(h)).id == id { s.held.@remove(h); } else { h = h + 1usize; }
+    while h < (s.held.&len()) {
+        if (s.held.&at(h)).id == id { s.held.@remove(h); } else { h = h + 1usize; }
     }
     if s.signal_op == id { s.signal_op = 0usize; }
     net::forget(@s, id);
@@ -193,31 +193,31 @@ fn cancel(@s: State!, id: usize) {
 /// With completions waiting there is nothing to wait for. Otherwise `Block` jumps the clock to the
 /// earliest timer and fires everything due then; `Poll` only reports whether a timer is armed.
 fn turn(@s: State!, mode: Turn) -> bool {
-    if (s.done.@len()) > 0usize { return true; }
-    let n = s.timers.@len();
+    if (s.done.&len()) > 0usize { return true; }
+    let n = s.timers.&len();
     if n == 0usize { return false; }
     match mode {
         Poll => return true,
         Block => (),
     }
-    var due = (s.timers.@at(0usize)).due;
+    var due = (s.timers.&at(0usize)).due;
     var i = 1usize;
     while i < n {
-        let d = (s.timers.@at(i)).due;
+        let d = (s.timers.&at(i)).due;
         if d < due { due = d; }
         i = i + 1usize;
     }
     s.clock = due;
     var i = 0usize;
-    while i < (s.timers.@len()) {
-        let timer = s.timers.@at(i);
+    while i < (s.timers.&len()) {
+        let timer = s.timers.&at(i);
         if timer.due <= due {
             s.timers.@remove(i);
             // A held op's timer submits it for real; any other timer just completes.
             var found = false;
             var h = 0usize;
-            while !found && h < (s.held.@len()) {
-                let held = s.held.@at(h);
+            while !found && h < (s.held.&len()) {
+                let held = s.held.&at(h);
                 if held.id == timer.id {
                     found = true;
                     let op = held.op;
@@ -249,13 +249,13 @@ fn clock(@s: State!) -> u64 { s.clock }
 
 fn close_state(s: State!) {
     var s = s;
-    let n = s.socks.@len();
+    let n = s.socks.&len();
     var i = 0usize;
-    while i < n { free_bytes((s.socks.@at(i)).inbox); i = i + 1usize; }
-    let m = s.files.@len();
+    while i < n { free_bytes((s.socks.&at(i)).inbox); i = i + 1usize; }
+    let m = s.files.&len();
     var j = 0usize;
     while j < m {
-        let file = s.files.@at(j);
+        let file = s.files.&at(j);
         free_bytes(file.path);
         free_bytes(file.data);
         j = j + 1usize;
