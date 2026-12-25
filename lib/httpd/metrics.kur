@@ -48,7 +48,7 @@ fn zeroed() -> Vec![u64] {
     cells
 }
 
-exposed(package) impl Metrics {
+exposed impl Metrics {
     fn none() -> Metrics { Metrics.{ cells: Slot::none() } }
 
     fn open() -> Metrics { Metrics.{ cells: Slot::new(zeroed()) } }
