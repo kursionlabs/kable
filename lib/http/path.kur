@@ -33,7 +33,7 @@ fn parse_usize(&bytes: Array![u8]) -> Option[usize] {
     if cursor.position == cursor.length { Option::Some.(value) } else { Option::None }
 }
 
-impl Segment {
+exposed(package) impl Segment {
     forall T, Env where Copy[Env].
     fn read(self, @target: Buffer!, parse: closure[Env](&_: Array![u8]) -> Option[T]) -> Option[T] {
         let exists 'k. (access, bytes, restore) = target.bind();
@@ -44,7 +44,7 @@ impl Segment {
     }
 }
 
-impl Captures! {
+exposed(package) impl Captures! {
     fn empty() -> Captures! { Captures!::Empty }
 
     fn add(self, capture: Capture) -> Captures! {

@@ -15,7 +15,7 @@ forall T.
 struct Slot { raw: *u8 }
 
 forall T where Sized[T].
-impl Slot[T] {
+exposed impl Slot[T] {
     fn new(value: T) -> Slot[T] {
         let raw = HeapAllocator::alloc(sizeof[Option[T]]()).into_raw();
         unsafe *(unsafe (raw as *Option[T])) = Option::Some.(value);
@@ -64,7 +64,7 @@ impl Slot[T] {
 }
 
 forall T where Copy[T].
-impl Slot[T] {
+exposed impl Slot[T] {
     /// A copy of the value. Nothing is lent out, so it works while `with` runs elsewhere.
     fn read(self) -> T {
         let cell = unsafe (self.raw as *Option[T]);

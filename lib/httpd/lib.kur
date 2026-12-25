@@ -71,7 +71,7 @@ struct Request! {
     config: Config,
 }
 
-impl Request! {
+exposed impl Request! {
     fn method(&self) -> Method { self.inner.method }
 
     /// Checks the request path before the query string.

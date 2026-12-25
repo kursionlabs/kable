@@ -17,7 +17,7 @@ extern "C" fn kable_uvio_close(loop: *u8) -> ();
 /// fails with it, so a plan sees the failure as an outcome.
 exposed struct Uvio { loop: *u8, error: i32 }
 
-impl Uvio {
+exposed impl Uvio {
     fn new() -> Uvio {
         let code = unsafe alloca[i32]();
         let loop = unsafe kable_uvio_open(code);

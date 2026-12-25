@@ -41,7 +41,7 @@ fn kind_latency() -> u32 { 104u32 }
 /// end of this file (`raise`, `open_sockets`, `file_is`), which go through the runner like any op.
 struct Sim! { state: State! }
 
-impl Sim! {
+exposed impl Sim! {
     fn new() -> Sim! { Sim!.{ state: state_new() } }
 
     /// Puts a file on the simulated disk (before the run).

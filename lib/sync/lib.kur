@@ -50,7 +50,7 @@ fn cell(@rt: Runner!, gate: Gate['k]) -> *Cell!['k] {
     unsafe ((rt.@cell(gate.r)) as *Cell!['k])
 }
 
-impl State! {
+exposed impl State! {
     /// Moves `value` onto the heap under a fresh brand and returns its owner and a reference. The
     /// brand is sealed, so only a function generic over `'k` can pass the reference on, which is
     /// what ties it to this state. The reference works only on this runner, and only until the
@@ -71,7 +71,7 @@ impl State! {
 }
 
 forall S, 'k where Sized[S].
-impl State![S, 'k] {
+exposed impl State![S, 'k] {
     /// Returns the state, and ends it: every copy of its `Shared` is refused from now on. Traps if
     /// a task still holds the lock or waits for it, which the caller avoids by ending every task
     /// first (`runner.drain`).
@@ -254,7 +254,7 @@ instance Plan[Parked!['k] -> Outcome[()]] {
 }
 
 forall S, 'k where Sized[S].
-impl Shared[S, 'k] {
+exposed impl Shared[S, 'k] {
     /// Waits on the state's condition: gives up the lock, parks until another task calls `notify_one`
     /// or `notify_all`, then takes the lock again and returns the token. Check the condition in a
     /// loop, since another task may have changed the state before this one got the lock back.

@@ -20,7 +20,7 @@ forall C.
 struct Router! { routes: Vec![Route[C]] }
 
 forall C.
-impl Router![C] {
+exposed impl Router![C] {
     fn new() -> Router![C] { Router!.{ routes: Vec![Route[C]]::new() } }
 
     fn get(self, path: Str['static], handler: fn(@_: Runner!, C, @_: Request!) -> Response!) -> Router![C] {

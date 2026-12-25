@@ -59,7 +59,7 @@ fn valid_host(&access: C, host: Str['k]) -> bool {
 /// What a request declared about its body. The bytes stay with the connection.
 struct Body! { length: Option[u64], json: bool }
 
-impl Body! {
+exposed impl Body! {
     fn detached(length: Option[u64], json: bool) -> Body! { Body!.{ length, json } }
 
     fn is_json(&self) -> bool { self.json }
@@ -77,7 +77,7 @@ exposed struct Request! {
     captures: Captures!,
 }
 
-impl Request! {
+exposed impl Request! {
     fn new(method: Method, target: Buffer!, body: Body!) -> Request! {
         Request!.{ method, target, body, captures: Captures!::empty() }
     }
@@ -139,7 +139,7 @@ struct ResponseHead {
     range: Option[(u64, u64)],
 }
 
-impl ResponseHead {
+exposed impl ResponseHead {
     fn new(status: u16, content_type: Str['static]) -> ResponseHead {
         ResponseHead.{ status, content_type, allow: "", range: Option::None }
     }
@@ -179,7 +179,7 @@ struct StreamBody! {
     release: unsafe fn(*u8, @_: Runner!) -> (),
 }
 
-impl StreamBody! {
+exposed impl StreamBody! {
     /// The next chunk. Caller: `context` is the live state `pull` expects, not yet released.
     unsafe fn next(@self, @rt: Runner!) -> Pulled! {
         let context = self.context;
@@ -201,7 +201,7 @@ exposed enum ResponseBody! { Buffered(Buffer!), Streamed(StreamBody!) }
 
 struct Response! { head: ResponseHead, body: ResponseBody! }
 
-impl Response! {
+exposed impl Response! {
     /// Both callbacks consume the same owned context. The release callback
     /// handles a response discarded before it starts.
     unsafe fn from_stream(head: ResponseHead, context: *u8, length: Option[u64],
@@ -237,7 +237,7 @@ fn reason(status: u16) -> Str['static] {
     }
 }
 
-impl Response! {
+exposed impl Response! {
     fn status(&self) -> u16 { self.head.status }
 
     fn destroy(self, @rt: Runner!) {

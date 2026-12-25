@@ -53,7 +53,7 @@ instance Deserialize[bool] {
 instance Deserialize[Text!] { fn deserialize(value: Json!) -> Option[Text!] { value.into_string() } }
 
 forall T where Serialize[T].
-impl T {
+exposed impl T {
     fn encode(self) -> Buffer! { self.serialize().encode() }
 }
 
@@ -64,12 +64,12 @@ fn decode_as(bytes: Buffer!) -> Option[T] {
     Deserialize[T]::deserialize(value)
 }
 
-impl Number! {
+exposed impl Number! {
     /// Exact decimal spelling, including any fraction and exponent.
     fn into_bytes(self) -> Buffer! { self.spelling }
 }
 
-impl Text! {
+exposed impl Text! {
     fn from_bytes(bytes: Buffer!) -> Option[Text!] {
         let valid = bytes.&view(|&view| utf8::validate(&view));
         if valid { Option::Some.(Text!.{ bytes }) } else { bytes.dispose(); Option::None }
@@ -82,7 +82,7 @@ impl Text! {
     fn value(self) -> Json! { Json!::String.(self) }
 }
 
-impl Array! {
+exposed impl Array! {
     fn new() -> Array! { Array!.{ items: Vec![Json!]::new() } }
     fn into_items(self) -> Vec![Json!] { self.items }
     forall T where Serialize[T].
@@ -90,7 +90,7 @@ impl Array! {
     fn value(self) -> Json! { Json!::Array.(self) }
 }
 
-impl Object! {
+exposed impl Object! {
     fn new() -> Object! { Object!.{ members: Vec![Member!]::new() } }
     fn into_members(self) -> Vec![Member!] { self.members }
     forall T where Serialize[T].
@@ -121,7 +121,7 @@ instance Dispose[Json! -> ()] {
     fn dispose(value: Json!) { value.destroy(); }
 }
 
-impl Json! {
+exposed impl Json! {
     fn encode(self) -> Buffer! { write_value(Buffer!::new(), self) }
     fn uint(n: usize) -> Json! { Json!::Number.(Number!.{ spelling: Buffer!::new().put(n) }) }
     fn destroy(self) {

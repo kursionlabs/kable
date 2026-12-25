@@ -59,7 +59,7 @@ forall T.
 exposed enum Outcome { Done(T), Failed(i32), Cancelled }
 
 forall T.
-impl Outcome[T] {
+exposed impl Outcome[T] {
     /// What a negative `status` means: cancelled, or a failure with its code. Not for a status of 0 or more.
     fn from_failure(status: i32) -> Outcome[T] {
         if status == cancelled_status() { Outcome::Cancelled } else { Outcome::Failed.(status) }
@@ -75,7 +75,7 @@ impl Outcome[T] {
     }
 }
 
-impl Outcome[()] {
+exposed impl Outcome[()] {
     /// Whether the operation was cut short by this task's own controls.
     fn is_cancelled(&self) -> bool {
         match self { Done => false, Failed => false, Cancelled => true, }
@@ -240,7 +240,7 @@ struct Waiter { task: usize }
 /// harmless to observe (a stale one reads as done), so it is Copy and plans keep it freely.
 struct OpId { raw: usize }
 
-impl OpId {
+exposed impl OpId {
     /// Whether both name the same op.
     fn same(self, other: OpId) -> bool { self.raw == other.raw }
 }
@@ -250,7 +250,7 @@ impl OpId {
 /// no `Dispose`: a plan that holds one must release it in `collect`.
 struct Flight! { raw: usize }
 
-impl Flight! {
+exposed impl Flight! {
     /// No op at all: what a plan holds before it is staged. Releasing it does nothing.
     fn empty() -> Flight! { Flight!.{ raw: 0usize } }
 
@@ -435,7 +435,7 @@ impl Core!['k] {
 // ================================================================ runner ==
 // Each method opens the brand, works on `@Core!['k]`, and repacks.
 
-impl Runner! {
+exposed impl Runner! {
     /// Starts a timer that completes after `ms` milliseconds.
     fn submit_timer(@self, ms: u64) -> Flight! { unsafe self.@submit(timer_op(ms)) }
 
@@ -936,7 +936,7 @@ fn run(@rt: Runner!, plan: P) -> Out {
     plan.collect(@rt)
 }
 
-impl Runner! {
+exposed impl Runner! {
     /// Runs one plan, waiting for it. See `run`.
     forall P, Out where Plan[P -> Out].
     fn run(@self, plan: P) -> Out { run(@self, plan) }
@@ -1201,7 +1201,7 @@ instance Plan[Mapped![P, Mid, Out] -> Out] {
 /// a size), or why it did not finish.
 struct Call! { op: Op, flight: Flight! }
 
-impl Call! {
+exposed impl Call! {
     /// A call of `kind` on `handle`. `a` is the op's first argument.
     fn new(kind: u32, a: u64, handle: usize) -> Call! {
         Call!.{ op: Op.{ kind, a, b: 0u64, handle: handle as u64, buffer: std::ptr::null(), len: 0usize }, flight: Flight!::empty() }
@@ -1399,7 +1399,7 @@ forall P, Out, 's where Plan[P -> Out].
 fn spawn_plan(@scope: Scope!['s], @rt: Runner!, plan: P) -> Job![Out, 's] { scope.@spawn_plan(@rt, plan) }
 
 forall Out, 's.
-impl Job![Out, 's] {
+exposed impl Job![Out, 's] {
     /// Asks the task to stop. Its parked plan is cancelled, and each plan it starts later is
     /// cancelled at once, so it unwinds through its own handling of cancelled results. It still
     /// has to be collected.
@@ -1407,7 +1407,7 @@ impl Job![Out, 's] {
 }
 
 forall 's.
-impl Scope!['s] {
+exposed impl Scope!['s] {
     /// Adds the task a model built for `ticket` and returns its job. Contract: `ticket` came from
     /// `reserve` on this runner and is used once, and `boxed` is what `step`, `park` and `drop`
     /// expect (as `add_task`); `drop` frees `boxed` once the task has finished.

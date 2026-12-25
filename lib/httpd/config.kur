@@ -29,7 +29,7 @@ exposed struct Config {
     metrics: Metrics,
 }
 
-impl Config {
+exposed impl Config {
     fn default() -> Config {
         Config.{
             read_ms: 10000, idle_ms: 5000, write_ms: 5000, stream_ms: 5000, linger_ms: 1000,
