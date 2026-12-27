@@ -8,9 +8,11 @@ entry="main"
 
 [dependencies.runtime]
 path="../../lib/runtime"
+trusted=true
 
 [dependencies.uvio]
 path="../../lib/uvio"
+trusted=true
 
 [dependencies.signal]
 path="../../lib/signal"

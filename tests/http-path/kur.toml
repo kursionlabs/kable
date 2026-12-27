@@ -8,3 +8,4 @@ entry="main"
 
 [dependencies.http]
 path="../../lib/http"
+trusted=true

@@ -8,9 +8,11 @@ link_flags=["-lllhttp"]
 
 [dependencies.slot]
 path="../slot"
+trusted=true
 
 [dependencies.http]
 path="../http"
+trusted=true
 
 [dependencies.runtime]
 path="../runtime"
@@ -20,6 +22,7 @@ path="../tcp"
 
 [dependencies.fsio]
 path="../fsio"
+trusted=true
 
 [dependencies.signal]
 path="../signal"

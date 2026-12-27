@@ -8,6 +8,8 @@ entry="main"
 
 [dependencies.runtime]
 path="../../lib/runtime"
+trusted=true
 
 [dependencies.sim]
 path="../../lib/sim"
+trusted=true

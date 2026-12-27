@@ -8,15 +8,20 @@ entry="main"
 
 [dependencies.runtime]
 path="../../lib/runtime"
+trusted=true
 
 [dependencies.fiber]
 path="../../lib/fiber"
+trusted=true
 
 [dependencies.uvio]
 path="../../lib/uvio"
+trusted=true
 
 [dependencies.tcp]
 path="../../lib/tcp"
+trusted=true
 
 [dependencies.sim]
 path="../../lib/sim"
+trusted=true

@@ -8,9 +8,12 @@ entry="main"
 
 [dependencies.runtime]
 path="../../lib/runtime"
+trusted=true
 
 [dependencies.sim]
 path="../../lib/sim"
+trusted=true
 
 [dependencies.tcp]
 path="../../lib/tcp"
+trusted=true

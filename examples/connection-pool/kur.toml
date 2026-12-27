@@ -8,13 +8,17 @@ entry="main"
 
 [dependencies.runtime]
 path="../../lib/runtime"
+trusted=true
 
 [dependencies.sim]
 path="../../lib/sim"
+trusted=true
 
 
 [dependencies.fiber]
 path="../../lib/fiber"
+trusted=true
 
 [dependencies.sync]
 path="../../lib/sync"
+trusted=true

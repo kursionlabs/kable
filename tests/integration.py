@@ -1196,12 +1196,15 @@ entry="main"
 
 [dependencies.runtime]
 path="{ROOT / 'lib/runtime'}"
+trusted=true
 
 [dependencies.uvio]
 path="{ROOT / 'lib/uvio'}"
+trusted=true
 
 [dependencies.sync]
 path="{ROOT / 'lib/sync'}"
+trusted=true
 """)
     (package / "lib.kur").write_text("""
 use runtime::{with_runner, Runner!};
@@ -1379,9 +1382,11 @@ entry="main"
 
 [dependencies.runtime]
 path="{ROOT / 'lib/runtime'}"
+trusted=true
 
 [dependencies.sim]
 path="{ROOT / 'lib/sim'}"
+trusted=true
 """)
         (package / "lib.kur").write_text(f"""
 use std::option::Option;

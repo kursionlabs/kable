@@ -6,3 +6,4 @@ source_root="."
 
 [dependencies.runtime]
 path="../runtime"
+trusted=true

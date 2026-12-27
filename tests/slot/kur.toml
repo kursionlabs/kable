@@ -8,3 +8,4 @@ entry="main"
 
 [dependencies.slot]
 path="../../lib/slot"
+trusted=true
