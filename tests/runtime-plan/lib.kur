@@ -109,8 +109,27 @@ fn main() -> i32 {
         let before = rt.@now();
         let (a, b, w) = run(@rt, select(linger(100u64), sleep(5u64)));
         let tidy_b = side(w) == 2u8 && end(a) == -1i32 && end(b) == 0i32 && (rt.@now()) - before == 12u64;
+        // Cancelling a plan task twice, the second time while it tidies, ends it once, at the end of the tidying.
+        let before = rt.@now();
+        let tidy_job = scope.@spawn_plan(@rt, linger(100u64));
+        run(@rt, sleep(5u64));
+        tidy_job.&cancel(@rt);
+        run(@rt, sleep(3u64));
+        tidy_job.&cancel(@rt);
+        let tidied = end(scope.@collect(@rt, tidy_job));
+        let cleanup_ok = tidied == -1i32 && (rt.@now()) - before == 12u64;
+        // A bound that has run out cuts every later wait at once, plain or spawned, without advancing time.
+        let limit = rt.@bound(5u64);
+        let first = end(run(@rt, sleep(10u64)));
+        let at = rt.@now();
+        let again = end(run(@rt, sleep(10u64)));
+        let spawned_late = scope.@spawn_plan(@rt, sleep(10u64));
+        let late_end = end(scope.@collect(@rt, spawned_late));
+        let expired_ok = first == -1i32 && again == -1i32 && late_end == -1i32 && (rt.@now()) == at;
+        rt.@unbound(limit);
         let sum = chain(@scope, @rt, 300u32);
         scope.close();
+        if !(cleanup_ok && expired_ok) { return 6000u32; }
         if !spawned_ok { 4000u32 } else { if tie_ok && tidy_a && tidy_b { sum } else { 5000u32 } }
     });
     if total == 300u32 { 0 } else { 1 }

@@ -212,6 +212,14 @@ fn detached(@rt: Runner!) -> u32 {
     if (rt.@tasks()) != 2u64 { failed = failed + 1u32; }
     rt.@run_until_idle();
     if (rt.@tasks()) != 0u64 { failed = failed + 1u32; }
+    // A detached plan started inside a bound inherits it: with nothing else on the clock it is cut at
+    // the bound, not at the end of its sleep, and `run_until_idle` returns then.
+    let before = rt.@now();
+    let limit = rt.@bound(10u64);
+    spawn_plan_detached(@rt, Nap!.{ inner: sleep(100u64) });
+    rt.@unbound(limit);
+    rt.@run_until_idle();
+    if (rt.@tasks()) != 0u64 || (rt.@now()) != before + 10u64 { failed = failed + 1u32; }
     // The grace period wakes the loop by itself, with nothing else on the clock: a lone plan task
     // asleep for far longer is cancelled exactly when the grace ends.
     spawn_plan_detached(@rt, Nap!.{ inner: sleep(100000u64) });

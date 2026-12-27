@@ -170,7 +170,37 @@ fn refused(@rt: Runner!) -> u32 {
     }
 }
 
+/// A write to a peer that never reads fills the socket buffers and then waits. The timer cancels it,
+/// the select returns once the write has unwound (and gives the buffer back), and the socket still closes.
+/// Only libuv has kernel buffers to fill, so this runs there alone.
+fn write_timeout(@rt: Runner!) -> u32 {
+    let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+    var exists 's. scope = open_scope();
+    let client = spawn(@scope, @rt, |@r| -> u32 {
+        let socket = match run(@r, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+        run(@r, sleep(300u64));
+        run(@r, close(socket));
+        1u32
+    });
+    let socket = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
+    var big = Buffer!::with_capacity(33554432usize);
+    var i = 0usize;
+    while i < 65536usize { big = big.write_static("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); i = i + 1usize; }
+    let (sent, timer, who) = run(@rt, select(write(&socket, big), sleep(50u64)));
+    let timed_out = side(who) == 2u8;
+    let (outcome, back) = sent;
+    back.dispose();
+    let cancelled = match outcome { Done(count) => false, Failed(code) => false, Cancelled => true };
+    run(@rt, close(socket));
+    run(@rt, close_listener(listener));
+    let c = scope.@collect(@rt, client);
+    scope.close();
+    if timed_out && cancelled && c == 1u32 { 1u32 } else { 0u32 }
+}
+
 fn main() -> i32 {
+    let stalled = with_runner(Uvio::new(), |@rt| -> u32 { write_timeout(@rt) });
+    if stalled != 1u32 { return 2; }
     let real = with_runner(Uvio::new(), |@rt| -> u32 { scenarios(@rt) + refused(@rt) });
     let simulated = with_runner(Sim!::new(), |@rt| -> u32 { scenarios(@rt) + refused(@rt) });
     if real == 5u32 && simulated == 5u32 { 0 } else { 1 }
