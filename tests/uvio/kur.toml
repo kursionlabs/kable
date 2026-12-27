@@ -1,5 +1,5 @@
 [package]
-name="uvio-test"
+name="uvio_test"
 source_root="."
 kind="executable"
 entry="main"

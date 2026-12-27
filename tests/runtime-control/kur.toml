@@ -1,5 +1,5 @@
 [package]
-name="runtime-control-test"
+name="runtime_control_test"
 source_root="."
 kind="executable"
 entry="main"

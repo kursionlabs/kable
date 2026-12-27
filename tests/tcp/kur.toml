@@ -1,5 +1,5 @@
 [package]
-name="tcp-test"
+name="tcp_test"
 source_root="."
 kind="executable"
 entry="main"

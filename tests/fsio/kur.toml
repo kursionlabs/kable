@@ -1,5 +1,5 @@
 [package]
-name="fsio-test"
+name="fsio_test"
 source_root="."
 kind="executable"
 entry="main"

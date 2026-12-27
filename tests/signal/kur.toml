@@ -1,5 +1,5 @@
 [package]
-name="signal-test"
+name="signal_test"
 source_root="."
 kind="executable"
 entry="main"

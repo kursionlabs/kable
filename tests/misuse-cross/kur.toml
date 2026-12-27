@@ -1,5 +1,5 @@
 [package]
-name="misuse-cross-test"
+name="misuse_cross_test"
 source_root="."
 kind="executable"
 entry="main"

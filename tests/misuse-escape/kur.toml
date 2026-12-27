@@ -1,5 +1,5 @@
 [package]
-name="misuse-escape-test"
+name="misuse_escape_test"
 source_root="."
 kind="executable"
 entry="main"

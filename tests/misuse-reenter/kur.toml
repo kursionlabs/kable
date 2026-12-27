@@ -1,5 +1,5 @@
 [package]
-name="misuse-reenter-test"
+name="misuse_reenter_test"
 source_root="."
 kind="executable"
 entry="main"
