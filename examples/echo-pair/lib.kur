@@ -7,7 +7,7 @@
 //! `step` that advances it, and the four forwarding methods: about four times the code for the same
 //! behaviour, which is the price of having no stack.
 use fiber::spawn;
-use runtime::{open_scope, run, spawn_plan, with_runner, Outcome, Plan, Runner!, Waiter};
+use runtime::{open_scope, run, select, sleep, spawn_plan, with_runner, Outcome, Plan, Runner!, Scope!, Waiter, Winner};
 use sim::{open_sockets, Sim!};
 use std::buffer::Buffer!;
 use std::fmt::Write;
@@ -47,15 +47,15 @@ fn echo_fiber(@rt: Runner!, socket: Socket!) -> u32 {
 /// What the echo is doing: reading, or writing what it read back, or finished.
 enum Phase! { Reading(Read!), Writing(Write!), Finished }
 
-struct Echo! { socket: Socket!, phase: Phase!, echoed: u32 }
+struct Echo! { socket: Socket!, phase: Phase!, echoed: u32, stopping: bool }
 
 fn echo_plan(socket: Socket!) -> Echo! {
-    Echo!.{ socket, phase: Phase!::Finished, echoed: 0u32 }
+    Echo!.{ socket, phase: Phase!::Finished, echoed: 0u32, stopping: false }
 }
 
 /// Advances one step if the current operation has finished. Gives the new phase, the count, and whether
 /// the echo is over.
-fn step(&socket: Socket!, phase: Phase!, echoed: u32, @rt: Runner!) -> (Phase!, u32, bool) {
+fn step(&socket: Socket!, phase: Phase!, echoed: u32, stopping: bool, @rt: Runner!) -> (Phase!, u32, bool) {
     match phase {
         Reading(op) => {
             var op = op;
@@ -63,7 +63,8 @@ fn step(&socket: Socket!, phase: Phase!, echoed: u32, @rt: Runner!) -> (Phase!, 
             let (n, data) = op.collect(@rt);
             match n {
                 Done(count) => {
-                    if count == 0usize { data.dispose(); (Phase!::Finished, echoed, true) }
+                    // A stopped echo reclaims what it read and ends: it starts no new exchange.
+                    if count == 0usize || stopping { data.dispose(); (Phase!::Finished, echoed, true) }
                     else {
                         var next = write(&socket, data);
                         next.@stage(@rt);
@@ -81,6 +82,7 @@ fn step(&socket: Socket!, phase: Phase!, echoed: u32, @rt: Runner!) -> (Phase!, 
             back.dispose();
             match n {
                 Done(count) => {
+                    if stopping { return (Phase!::Finished, echoed, true); }
                     var next = read(&socket, Buffer!::with_capacity(64usize));
                     next.@stage(@rt);
                     (Phase!::Reading.(next), echoed, false)
@@ -95,11 +97,11 @@ fn step(&socket: Socket!, phase: Phase!, echoed: u32, @rt: Runner!) -> (Phase!, 
 
 instance Plan[Echo! -> (Socket!, u32)] {
     fn stage(@task: Echo!, @rt: Runner!) {
-        let { socket, phase, echoed } = task;
+        let { socket, phase, echoed, stopping } = task;
         match phase { Finished => (), Reading(op) => trap(), Writing(op) => trap() }
         var first = read(&socket, Buffer!::with_capacity(64usize));
         first.@stage(@rt);
-        task = Echo!.{ socket, phase: Phase!::Reading.(first), echoed };
+        task = Echo!.{ socket, phase: Phase!::Reading.(first), echoed, stopping };
     }
     fn watch(@task: Echo!, @rt: Runner!, who: Waiter) {
         match @task.phase {
@@ -111,20 +113,24 @@ instance Plan[Echo! -> (Socket!, u32)] {
     // Ready advances the machine by one step: a finished operation starts the next one, and only the end
     // is ready. The driver calls `watch` again after each `false`, so the new operation is waited on.
     fn ready(@task: Echo!, @rt: Runner!) -> bool {
-        let { socket, phase, echoed } = task;
-        let (next, total, over) = step(&socket, phase, echoed, @rt);
-        task = Echo!.{ socket, phase: next, echoed: total };
+        let { socket, phase, echoed, stopping } = task;
+        let (next, total, over) = step(&socket, phase, echoed, stopping, @rt);
+        task = Echo!.{ socket, phase: next, echoed: total, stopping };
         over
     }
+    // Cancelling asks the current operation to stop and remembers it, so an operation that had already
+    // finished does not lead to another exchange.
     fn cancel(@task: Echo!, @rt: Runner!) {
         match @task.phase {
             Reading(op) => { op.@cancel(@rt); },
             Writing(op) => { op.@cancel(@rt); },
             Finished => (),
         }
+        let { socket, phase, echoed, stopping } = task;
+        task = Echo!.{ socket, phase, echoed, stopping: true };
     }
     fn collect(task: Echo!, @rt: Runner!) -> (Socket!, u32) {
-        let { socket, phase, echoed } = task;
+        let { socket, phase, echoed, stopping } = task;
         match phase { Finished => (), Reading(op) => trap(), Writing(op) => trap() }
         (socket, echoed)
     }
@@ -155,6 +161,42 @@ fn client(@rt: Runner!, port: u16) -> u32 {
     if ok { got as u32 } else { 0u32 }
 }
 
+/// A client that connects, says nothing for a while and goes away.
+fn idle_client(@rt: Runner!, port: u16) -> u32 {
+    let socket = match run(@rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    run(@rt, sleep(100u64));
+    run(@rt, close(socket));
+    0u32
+}
+
+/// Races the plan echo against a 5 ms timer on a connected, idle socket. The timer wins, the echo
+/// stops with nothing echoed, and the socket comes back to be closed. The echo can be either side.
+forall 's.
+fn race_round(@scope: Scope!['s], @rt: Runner!, echo_first: bool) -> bool {
+    let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+    let client = spawn(@scope, @rt, |@lane| -> u32 { idle_client(@lane, port) });
+    let server = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
+    let start = rt.@now();
+    var good = true;
+    if echo_first {
+        let ((back, echoed), timer, winner) = run(@rt, select(echo_plan(server), sleep(5u64)));
+        let won = match winner { Second => true, First => false };
+        good = won && echoed == 0u32;
+        match timer { Done(u) => (), Failed(code) => { good = false; }, Cancelled => { good = false; } }
+        run(@rt, close(back));
+    } else {
+        let (timer, (back, echoed), winner) = run(@rt, select(sleep(5u64), echo_plan(server)));
+        let won = match winner { First => true, Second => false };
+        good = won && echoed == 0u32;
+        match timer { Done(u) => (), Failed(code) => { good = false; }, Cancelled => { good = false; } }
+        run(@rt, close(back));
+    }
+    if (rt.@now()) - start != 5u64 { good = false; }
+    scope.@collect(@rt, client);
+    run(@rt, close_listener(listener));
+    good
+}
+
 fn main() -> i32 {
     with_runner(Sim!::new(), |@rt| -> i32 {
         var exists 's. scope = open_scope();
@@ -175,9 +217,11 @@ fn main() -> i32 {
         run(@rt, close(done));
         let plan_got = scope.@collect(@rt, c2);
         run(@rt, close_listener(l2));
+        // Round three: the echo loses a race to a timer, in either argument order.
+        let raced = race_round(@scope, @rt, true) && race_round(@scope, @rt, false);
         scope.close();
         let open = match run(@rt, open_sockets()) { Done(n) => n, Failed(code) => 99usize, Cancelled => 99usize };
-        printf(f"fiber echo: {fiber_echoed} bytes, client got {fiber_got}; plan echo: {plan_echoed} bytes, client got {plan_got}; sockets left open: {open}\n");
-        if fiber_echoed == 11u32 && fiber_got == 11u32 && plan_echoed == 11u32 && plan_got == 11u32 && open == 0usize { 0i32 } else { 1i32 }
+        printf(f"fiber echo: {fiber_echoed} bytes, client got {fiber_got}; plan echo: {plan_echoed} bytes, client got {plan_got}; sockets left open: {open}; echo loses race: {raced}\n");
+        if fiber_echoed == 11u32 && fiber_got == 11u32 && plan_echoed == 11u32 && plan_got == 11u32 && open == 0usize && raced { 0i32 } else { 1i32 }
     })
 }

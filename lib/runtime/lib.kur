@@ -1162,47 +1162,64 @@ fn child_take(c: Child![P], @rt: Runner!) -> Out {
 /// The first of two plans to finish; the other is cancelled. Gives both
 /// outputs and which won. Holds its children by value, nothing more.
 forall A, B.
-struct Select! { first: A, second: B }
+struct Select! { first: Child![A], second: Child![B], winner: Option[Winner] }
 
 forall A, B.
-fn select(first: A, second: B) -> Select![A, B] { Select!.{ first, second } }
+fn select(first: A, second: B) -> Select![A, B] { Select!.{ first: child(first), second: child(second), winner: Option::None } }
 
 forall A, B, X, Y where Plan[A -> X], Plan[B -> Y].
 instance Plan[Select![A, B] -> (X, Y, Winner)] {
     fn stage(@task: Select![A, B], @rt: Runner!) {
-        var { first, second } = task;
-        first.@stage(@rt);
-        second.@stage(@rt);
-        task = Select!.{ first, second };
+        var { first, second, winner } = task;
+        child_stage(@first, @rt);
+        child_stage(@second, @rt);
+        task = Select!.{ first, second, winner };
     }
     fn watch(@task: Select![A, B], @rt: Runner!, who: Waiter) {
-        var { first, second } = task;
-        first.@watch(@rt, who);
-        second.@watch(@rt, who);
-        task = Select!.{ first, second };
+        var { first, second, winner } = task;
+        child_watch(@first, @rt, who);
+        child_watch(@second, @rt, who);
+        task = Select!.{ first, second, winner };
     }
+    // The first child observed ready wins, the left one on a tie. The other is asked to stop once, and
+    // the race is ready only when it has unwound too, so `collect` neither polls nor cancels.
     fn ready(@task: Select![A, B], @rt: Runner!) -> bool {
-        var { first, second } = task;
-        let ready = first.@ready(@rt) || second.@ready(@rt);
-        task = Select!.{ first, second };
-        ready
+        var { first, second, winner } = task;
+        match winner {
+            None => {
+                if child_poll(@first, @rt) {
+                    winner = Option::Some.(Winner::First);
+                    child_stop(@second, @rt);
+                } else {
+                    if child_poll(@second, @rt) {
+                        winner = Option::Some.(Winner::Second);
+                        child_stop(@first, @rt);
+                    }
+                }
+            },
+            Some(w) => (),
+        }
+        let over = match winner {
+            None => false,
+            Some(w) => {
+                let a = child_poll(@first, @rt);
+                let b = child_poll(@second, @rt);
+                a && b
+            },
+        };
+        task = Select!.{ first, second, winner };
+        over
     }
     fn cancel(@task: Select![A, B], @rt: Runner!) {
-        var { first, second } = task;
-        first.@cancel(@rt);
-        second.@cancel(@rt);
-        task = Select!.{ first, second };
+        var { first, second, winner } = task;
+        child_stop(@first, @rt);
+        child_stop(@second, @rt);
+        task = Select!.{ first, second, winner };
     }
     fn collect(task: Select![A, B], @rt: Runner!) -> (X, Y, Winner) {
-        let { first, second } = task;
-        var first = first;
-        var second = second;
-        let winner = if first.@ready(@rt) { Winner::First } else { Winner::Second };
-        match winner {
-            First => { second.@cancel(@rt); },
-            Second => { first.@cancel(@rt); },
-        }
-        (first.collect(@rt), second.collect(@rt), winner)
+        let { first, second, winner } = task;
+        let w = match winner { Some(w) => w, None => trap() };
+        (child_take(first, @rt), child_take(second, @rt), w)
     }
 }
 
