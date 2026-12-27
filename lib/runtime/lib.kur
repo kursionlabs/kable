@@ -385,7 +385,7 @@ impl Core!['k] {
         }
     }
 
-    /// Cancels an op: done at once with status -1, and the backend told. Nobody is woken: the
+    /// Cancels an op: done at once as cancelled (status -125), and the backend told. Nobody is woken: the
     /// canceller is the one running.
     fn cancel(@self, id: usize) {
         match self.@valid(id) {
@@ -871,10 +871,20 @@ exposed impl Runner! {
 
 // ================================================================= plans ==
 
-/// The contract both models drive. `stage` submits ops, `watch` names the task to
-/// wake when an op it waits on completes, `ready` says whether `collect` can finish
-/// without waiting, `cancel` ends it early, and `collect` consumes it, releasing its
-/// ops. Plans keep op ids, which are plain `usize`.
+/// The contract both models drive. Cancellation requests a stop and readiness permits collection: a
+/// cancelled plan may still have work to do before it can return what it owns, so after `cancel` the
+/// driver polls again instead of collecting. The same holds for each child of a combinator.
+///
+/// - `stage`: called once on a fresh plan. Starts its work and takes responsibility for its resources.
+/// - `ready`: called on an active or stopping plan. May advance a state machine. True only when
+///   `collect` can finish without waiting. Once it has said true the driver's only call is `collect`.
+/// - `watch`: called after a false `ready`, by a task that is about to suspend, with the task to wake
+///   when pending work progresses. Registering the same task again must work. A wake-up is a reason to
+///   check progress (call `ready`), never evidence of completion.
+/// - `cancel`: a request to stop, made once for each unfinished plan. Begin stopping, keep results
+///   and resources that are complete; cleanup may need more polls or events.
+/// - `collect`: called once, after `ready` was true. Returns the output and relinquishes the plan's
+///   ops without parking or stepping the loop.
 forall Task -> Output.
 trait Plan {
     fn stage(@task: Task, @rt: Runner!);
@@ -888,7 +898,7 @@ trait Plan {
 /// runner's own stack, waiting is a loop step. A wait is cut short, by cancelling the plan, when the
 /// task was asked to stop (and is not shielded) or its deadline passed (a shield clears the outer
 /// deadline, but one set inside it applies): the plan's leaves then
-/// read as cancelled (status -1) and `collect` returns them. A plan that starts after that point is
+/// read as cancelled (status -125) and `collect` returns them. A plan that starts after that point is
 /// cancelled at once.
 forall P, Out where Plan[P -> Out].
 fn run(@rt: Runner!, plan: P) -> Out {

@@ -72,12 +72,18 @@ drive it through the same five methods:
 forall Task -> Output.
 trait Plan {
     fn stage(@task: Task, @rt: Runner!);               // submit its ops
-    fn watch(@task: Task, @rt: Runner!, who: usize);   // name the task to wake when they complete
+    fn watch(@task: Task, @rt: Runner!, who: Waiter);   // name the task to wake when they complete
     fn ready(@task: Task, @rt: Runner!) -> bool;       // can collect finish without waiting?
     fn cancel(@task: Task, @rt: Runner!);              // end it early
     fn collect(task: Task, @rt: Runner!) -> Output;        // consume it, releasing its ops
 }
 ```
+
+Cancelling a plan asks it to stop and does not collect it: a stopping plan may need more events before
+it can return its buffers and sockets, so the driver polls again and collects only once `ready` is true.
+`select(a, b)` follows the same rule for the loser of the race, so it returns once the loser has unwound,
+which can be a little after the winner finished. See
+[lib/runtime/CONTRACTS.md](lib/runtime/CONTRACTS.md) for the full lifecycle.
 
 `tcp::read(&socket, buffer)` is a plan, `runtime::sleep(ms)` is a plan, and `select(a, b)` is a plan
 made of two. Plans hold plain op ids, never handles of the runtime, so they are easy to write by hand:

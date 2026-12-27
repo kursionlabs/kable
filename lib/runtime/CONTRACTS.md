@@ -67,6 +67,37 @@ that is stopped asks that task to stop too) are safe: cancelling frees nothing. 
 (`fiber::spawn_detached`) has no job; the runtime frees its stack and result when it finishes, and
 `run_until_idle` / `drain` wait for it.
 
+## The plan lifecycle
+
+Cancellation requests a stop; readiness permits collection. A cancelled plan may still need polls or
+events before it can return its resources, and that holds for every child of a combinator, including
+the loser of a race.
+
+| Method | Driver obligation | Implementor obligation |
+|---|---|---|
+| `stage` | once, on a fresh plan | start work and take responsibility for its resources |
+| `ready` | on an active or stopping plan | may advance a state machine; true only when `collect` can finish without waiting |
+| `watch` | after a false `ready`, for a task that will suspend | arrange a wake for progress; registering the same waiter again works |
+| `cancel` | once for each unfinished plan | begin stopping; keep completed results and resources; cleanup may need more polls |
+| `collect` | once, after `ready` was true | return the output and relinquish owned ops, without parking or stepping the loop |
+
+After `cancel` the driver polls again before sleeping. After `ready` returns true that is latched and
+the only call left is `collect`. `Backend::cancel` stays synchronous on the op's buffers; the plan's
+own protocol may still need to reclaim a buffer or close a resource afterwards.
+
+One private `Driver!` advances a plan for `run` (on the runner's stack or in a fiber) and for spawned
+plan tasks, so they cancel on a stop request and on a deadline the same way, honour shields the same
+way, and each hold at most one deadline timer, retired on every exit. They differ only in how they
+wait: the runner steps the loop, a fiber parks, a spawned plan returns to the scheduler.
+
+`both` polls each child independently and watches and cancels only unfinished ones. `select` records
+its winner as soon as a child is ready (the left one on a tie), asks the other to stop once, and is
+ready only when both can be collected, so its result can arrive later than the winning event: a
+deadline starts cancellation, it does not promise cleanup is already done. `Winner` is the order in
+which the children were seen ready and says nothing about success. `drain(grace)` arms a timer for the
+grace period, so it ends then even when every task is asleep for much longer; shielded cleanup still
+runs to its end.
+
 ## Fibers (the `fiber` package)
 
 A fiber runs on its own stack of 256 KiB by default (`spawn_sized` for more), with a 64 KiB guard
