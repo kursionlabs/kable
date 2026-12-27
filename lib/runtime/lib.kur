@@ -892,48 +892,17 @@ trait Plan {
 /// cancelled at once.
 forall P, Out where Plan[P -> Out].
 fn run(@rt: Runner!, plan: P) -> Out {
-    var plan = plan;
-    var timer = Flight!::empty();
-    var cut = false;
-    plan.@stage(@rt);
-    while !plan.@ready(@rt) {
-        let ctl = rt.@ctl();
-        let now = rt.@now();
-        let armed = !(timer.&is_empty());
-        let fired = armed && (rt.@op_done((timer.&id())));
-        let late = match ctl.deadline { Some(d) => now >= d, None => false };
-        let expired = fired || late;
-        if !cut && ((ctl.shield == 0u32 && ctl.cancelled) || expired) {
-            plan.@cancel(@rt);
-            cut = true;
-        } else {
-            if !cut {
-                match ctl.deadline {
-                    Some(d) => {
-                        // One timer for the deadline, armed on the first wait that needs it.
-                        if !armed {
-                            let old = timer;
-                            rt.@release(old);
-                            timer = rt.@submit_timer(d - now);
-                        }
-                    },
-                    None => (),
-                }
-            }
-            match rt.@current() {
-                Some(task) => {
-                    let who = Waiter.{ task };
-                    plan.@watch(@rt, who);
-                    if !cut && !(timer.&is_empty()) { rt.@watch((timer.&id()), who); }
-                    park_task(@rt, task);
-                },
-                None => loop_step(@rt),
-            }
+    var d = driver(plan);
+    while !drive_advance(@d, @rt) {
+        match rt.@current() {
+            Some(task) => {
+                drive_watch(@d, @rt, Waiter.{ task });
+                park_task(@rt, task);
+            },
+            None => loop_step(@rt),
         }
     }
-    rt.@cancel(&timer);
-    rt.@release(timer);
-    plan.collect(@rt)
+    drive_finish(d, @rt)
 }
 
 exposed impl Runner! {
@@ -1157,6 +1126,93 @@ fn child_take(c: Child![P], @rt: Runner!) -> Out {
         Active => trap(),
         Stopping => trap(),
     }
+}
+
+/// What drives one plan to its end, whoever waits for it: the child and, while a deadline applies, one
+/// timer that wakes a waiting task when it passes. `run` keeps it on the stack and a spawned plan keeps
+/// it in its `PlanBox`; both advance it with `drive_advance` and differ only in how they wait.
+forall P.
+struct Driver! { child: Child![P], timer: Flight! }
+
+forall P.
+fn driver(plan: P) -> Driver![P] { Driver!.{ child: child(plan), timer: Flight!::empty() } }
+
+/// Ends the deadline timer, if one is armed. Safe to repeat.
+fn retire_timer(@rt: Runner!, timer: Flight!) -> Flight! {
+    rt.@cancel(&timer);
+    rt.@release(timer);
+    Flight!::empty()
+}
+
+forall P.
+fn child_fresh(&c: Child![P]) -> bool { match c.phase { Fresh => true, Active => false, Stopping => false, Ready => false } }
+
+forall P.
+fn child_active(&c: Child![P]) -> bool { match c.phase { Active => true, Fresh => false, Stopping => false, Ready => false } }
+
+/// Moves the plan as far as it can go without waiting. True once it is ready to collect. A plan that
+/// is asked to stop (and is not shielded) or whose deadline has passed is cancelled once, and then
+/// polled again, since it may be able to finish at once. A shield clears the outer deadline, but one
+/// set inside it applies.
+forall P, Out where Plan[P -> Out].
+fn drive_advance(@d: Driver![P], @rt: Runner!) -> bool {
+    var { child, timer } = d;
+    if child_fresh(&child) { child_stage(@child, @rt); }
+    var result = false;
+    var again = true;
+    while again {
+        again = false;
+        if child_poll(@child, @rt) {
+            timer = retire_timer(@rt, timer);
+            result = true;
+        } else {
+            if child_active(&child) {
+                let ctl = rt.@ctl();
+                let now = rt.@now();
+                let armed = !(timer.&is_empty());
+                let fired = armed && (rt.@op_done((timer.&id())));
+                let late = match ctl.deadline { Some(d) => now >= d, None => false };
+                if (ctl.shield == 0u32 && ctl.cancelled) || fired || late {
+                    child_stop(@child, @rt);
+                    timer = retire_timer(@rt, timer);
+                    again = true;
+                } else {
+                    match ctl.deadline {
+                        Some(limit) => {
+                            // One timer for the deadline, armed on the first wait that needs it.
+                            if !armed {
+                                let old = timer;
+                                rt.@release(old);
+                                timer = rt.@submit_timer(limit - now);
+                                if rt.@op_done((timer.&id())) { again = true; }
+                            }
+                        },
+                        None => (),
+                    }
+                }
+            }
+        }
+    }
+    d = Driver!.{ child, timer };
+    result
+}
+
+/// Registers `who` on what the plan, and any deadline, is still waiting for.
+forall P, Out where Plan[P -> Out].
+fn drive_watch(@d: Driver![P], @rt: Runner!, who: Waiter) {
+    var { child, timer } = d;
+    child_watch(@child, @rt, who);
+    if !(timer.&is_empty()) { rt.@watch((timer.&id()), who); }
+    d = Driver!.{ child, timer };
+}
+
+/// Ends the drive of a ready plan and collects it.
+forall P, Out where Plan[P -> Out].
+fn drive_finish(d: Driver![P], @rt: Runner!) -> Out {
+    let { child, timer } = d;
+    rt.@cancel(&timer);
+    rt.@release(timer);
+    child_take(child, @rt)
 }
 
 /// The first of two plans to finish; the other is cancelled. Gives both
@@ -1424,31 +1480,25 @@ forall Out.
 unsafe fn leave(out: *JobResult[Out], value: Out) { unsafe *out = JobResult.{ value: Option::Some.(value) }; }
 
 forall P, Out.
-struct PlanBox { plan: P, staged: bool, cut: bool, out: *JobResult[Out], index: usize }
+struct PlanBox! { drive: Driver![P], out: *JobResult[Out], index: usize }
 
 /// Polls a spawned plan; true once it has finished (its value is left for `collect`).
-/// Caller: `raw` is the `PlanBox[P, Out]` `spawn_plan` made.
+/// Caller: `raw` is the `PlanBox![P, Out]` `spawn_plan` made.
 forall P, Out where Plan[P -> Out].
 unsafe fn plan_step(raw: *u8, @rt: Runner!) -> bool {
-    let cell = unsafe (raw as *PlanBox[P, Out]);
-    let { plan, staged, cut, out, index } = unsafe *cell;
-    var plan = plan;
-    var cut = cut;
-    if !staged { plan.@stage(@rt); }
-    // A spawned plan that is asked to stop (and is not shielded) is cancelled once.
-    let ctl = rt.@ctl();
-    if !cut && ctl.cancelled && ctl.shield == 0u32 {
-        plan.@cancel(@rt);
-        cut = true;
-    }
-    if plan.@ready(@rt) {
-        let value = plan.collect(@rt);
+    let cell = unsafe (raw as *PlanBox![P, Out]);
+    let { drive, out, index } = unsafe *cell;
+    var drive = drive;
+    // The same advance as `run`: cancellation and the deadline cut the plan, and a deadline timer
+    // wakes this task when it passes.
+    if drive_advance(@drive, @rt) {
+        let value = drive_finish(drive, @rt);
         unsafe leave(out, value);
         (unsafe HeapAllocator::adopt_raw(raw)).dispose();
         true
     } else {
-        plan.@watch(@rt, Waiter.{ task: index });
-        unsafe *cell = PlanBox.{ plan, staged: true, cut, out, index };
+        drive_watch(@drive, @rt, Waiter.{ task: index });
+        unsafe *cell = PlanBox!.{ drive, out, index };
         false
     }
 }
@@ -1471,9 +1521,9 @@ fn open_scope() -> exists 's. Scope!['s] {
 forall P where Plan[P -> ()].
 fn spawn_plan_detached(@rt: Runner!, plan: P) {
     let ticket = reserve[()](@rt);
-    let raw = HeapAllocator::alloc(sizeof[PlanBox[P, ()]]()).into_raw();
-    unsafe *(unsafe (raw as *PlanBox[P, ()])) = PlanBox.{ plan, staged: false, cut: false, out: ticket_out(&ticket), index: ticket_index(&ticket) };
-    // `install_detached`'s obligation: `raw` is the `PlanBox` that `plan_step` expects; nothing to drop.
+    let raw = HeapAllocator::alloc(sizeof[PlanBox![P, ()]]()).into_raw();
+    unsafe *(unsafe (raw as *PlanBox![P, ()])) = PlanBox!.{ drive: driver(plan), out: ticket_out(&ticket), index: ticket_index(&ticket) };
+    // `install_detached`'s obligation: `raw` is the `PlanBox!` that `plan_step` expects; nothing to drop.
     unsafe install_detached(@rt, ticket, raw, plan_step[P, ()], no_park, no_drop);
 }
 
@@ -1523,9 +1573,9 @@ exposed impl Scope!['s] {
     forall P, Out where Plan[P -> Out].
     fn spawn_plan(@self, @rt: Runner!, plan: P) -> Job![Out, 's] {
         let ticket = reserve[Out](@rt);
-        let raw = HeapAllocator::alloc(sizeof[PlanBox[P, Out]]()).into_raw();
-        unsafe *(unsafe (raw as *PlanBox[P, Out])) = PlanBox.{ plan, staged: false, cut: false, out: ticket_out(&ticket), index: ticket_index(&ticket) };
-        // `install`'s obligation: `raw` is the `PlanBox` that `plan_step` expects; nothing to drop.
+        let raw = HeapAllocator::alloc(sizeof[PlanBox![P, Out]]()).into_raw();
+        unsafe *(unsafe (raw as *PlanBox![P, Out])) = PlanBox!.{ drive: driver(plan), out: ticket_out(&ticket), index: ticket_index(&ticket) };
+        // `install`'s obligation: `raw` is the `PlanBox!` that `plan_step` expects; nothing to drop.
         unsafe self.@install(@rt, ticket, raw, plan_step[P, Out], no_park, no_drop)
     }
 

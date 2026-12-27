@@ -156,6 +156,31 @@ fn checks(@rt: Runner!) -> u32 {
     let inherited = scope.@collect(@rt, inherit);
     if inherited != 1i32 { failed = failed + 1u32; }
 
+    // 4f. A fiber and a plan spawned inside the same 10 ms bound both inherit it, and are cut at 10 when
+    // collected after the bound is restored.
+    let before = rt.@now();
+    let limit = rt.@bound(10u64);
+    let fiber_job = spawn(@scope, @rt, |@r3| -> i32 { end(run(@r3, sleep(100u64))) });
+    let plan_job = scope.@spawn_plan(@rt, sleep(100u64));
+    rt.@unbound(limit);
+    let fiber_end = scope.@collect(@rt, fiber_job);
+    let plan_end = end(scope.@collect(@rt, plan_job));
+    if fiber_end != -1i32 || plan_end != -1i32 || (rt.@now()) - before != 10u64 { failed = failed + 1u32; }
+    // A plan task started inside a shield keeps running past the outer bound, and one bounded inside
+    // the shield is cut there.
+    let before = rt.@now();
+    let limit = rt.@bound(5u64);
+    let shield = rt.@shield();
+    let kept = scope.@spawn_plan(@rt, sleep(30u64));
+    let inner = rt.@bound(8u64);
+    let cut = scope.@spawn_plan(@rt, sleep(30u64));
+    rt.@unbound(inner);
+    rt.@unshield(shield);
+    rt.@unbound(limit);
+    let kept_end = end(scope.@collect(@rt, kept));
+    let cut_end = end(scope.@collect(@rt, cut));
+    if kept_end != 0i32 || cut_end != -1i32 || (rt.@now()) - before != 30u64 { failed = failed + 1u32; }
+
     // 5. Waiting for a task that is cancelled while collecting asks it to stop too: here the
     // collector is a plan job waiting on a fiber job, and cancelling the collector's task
     // cancels the fiber (see 6 for the plan side).
