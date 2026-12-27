@@ -1081,6 +1081,84 @@ instance Plan[JobDone! -> Outcome[()]] {
 
 // ------------------------------------------------------- a combinator -----
 
+/// Where a child plan is in its life. A driver or combinator that manages progression keeps one
+/// beside each child: `Fresh` (not staged), `Active`, `Stopping` (asked to stop, still unwinding) and
+/// `Ready` (`ready` said true, so the next and only call is `collect`).
+enum Phase { Fresh, Active, Stopping, Ready }
+
+/// A plan and its phase. `Ready` still owns the plan: collecting consumes the wrapper.
+forall P.
+struct Child! { plan: P, phase: Phase }
+
+forall P.
+fn child(plan: P) -> Child![P] { Child!.{ plan, phase: Phase::Fresh } }
+
+/// Starts the child's work, once.
+forall P, Out where Plan[P -> Out].
+fn child_stage(@c: Child![P], @rt: Runner!) {
+    var { plan, phase } = c;
+    match phase {
+        Fresh => { plan.@stage(@rt); phase = Phase::Active; },
+        Active => trap(),
+        Stopping => trap(),
+        Ready => trap(),
+    }
+    c = Child!.{ plan, phase };
+}
+
+/// Polls an unfinished child. Once it reports ready that is latched and it is not polled again.
+forall P, Out where Plan[P -> Out].
+fn child_poll(@c: Child![P], @rt: Runner!) -> bool {
+    var { plan, phase } = c;
+    let done = match phase {
+        Fresh => trap(),
+        Ready => true,
+        Active => plan.@ready(@rt),
+        Stopping => plan.@ready(@rt),
+    };
+    if done { phase = Phase::Ready; }
+    c = Child!.{ plan, phase };
+    done
+}
+
+/// Asks an unfinished child to stop, once. A ready or already stopping child is left alone.
+forall P, Out where Plan[P -> Out].
+fn child_stop(@c: Child![P], @rt: Runner!) {
+    var { plan, phase } = c;
+    match phase {
+        Fresh => trap(),
+        Active => { plan.@cancel(@rt); phase = Phase::Stopping; },
+        Stopping => (),
+        Ready => (),
+    }
+    c = Child!.{ plan, phase };
+}
+
+/// Registers `who` on the child's pending work. A ready child has none.
+forall P, Out where Plan[P -> Out].
+fn child_watch(@c: Child![P], @rt: Runner!, who: Waiter) {
+    var { plan, phase } = c;
+    match phase {
+        Fresh => trap(),
+        Active => plan.@watch(@rt, who),
+        Stopping => plan.@watch(@rt, who),
+        Ready => (),
+    }
+    c = Child!.{ plan, phase };
+}
+
+/// Consumes a ready child.
+forall P, Out where Plan[P -> Out].
+fn child_take(c: Child![P], @rt: Runner!) -> Out {
+    let { plan, phase } = c;
+    match phase {
+        Ready => plan.collect(@rt),
+        Fresh => trap(),
+        Active => trap(),
+        Stopping => trap(),
+    }
+}
+
 /// The first of two plans to finish; the other is cancelled. Gives both
 /// outputs and which won. Holds its children by value, nothing more.
 forall A, B.
@@ -1132,41 +1210,41 @@ instance Plan[Select![A, B] -> (X, Y, Winner)] {
 /// Both plans, together: finishes when both have. Cancelling it cancels both, and each then reads as
 /// `Cancelled` (or its own result, if it finished first). Gives both outputs. Nest it for more.
 forall A, B.
-struct Both! { first: A, second: B }
+struct Both! { first: Child![A], second: Child![B] }
 
 forall A, B.
-fn both(first: A, second: B) -> Both![A, B] { Both!.{ first, second } }
+fn both(first: A, second: B) -> Both![A, B] { Both!.{ first: child(first), second: child(second) } }
 
 forall A, B, X, Y where Plan[A -> X], Plan[B -> Y].
 instance Plan[Both![A, B] -> (X, Y)] {
     fn stage(@task: Both![A, B], @rt: Runner!) {
         var { first, second } = task;
-        first.@stage(@rt);
-        second.@stage(@rt);
+        child_stage(@first, @rt);
+        child_stage(@second, @rt);
         task = Both!.{ first, second };
     }
     fn watch(@task: Both![A, B], @rt: Runner!, who: Waiter) {
         var { first, second } = task;
-        first.@watch(@rt, who);
-        second.@watch(@rt, who);
+        child_watch(@first, @rt, who);
+        child_watch(@second, @rt, who);
         task = Both!.{ first, second };
     }
     fn ready(@task: Both![A, B], @rt: Runner!) -> bool {
         var { first, second } = task;
-        let a = first.@ready(@rt);
-        let b = second.@ready(@rt);
+        let a = child_poll(@first, @rt);
+        let b = child_poll(@second, @rt);
         task = Both!.{ first, second };
         a && b
     }
     fn cancel(@task: Both![A, B], @rt: Runner!) {
         var { first, second } = task;
-        first.@cancel(@rt);
-        second.@cancel(@rt);
+        child_stop(@first, @rt);
+        child_stop(@second, @rt);
         task = Both!.{ first, second };
     }
     fn collect(task: Both![A, B], @rt: Runner!) -> (X, Y) {
         let { first, second } = task;
-        (first.collect(@rt), second.collect(@rt))
+        (child_take(first, @rt), child_take(second, @rt))
     }
 }
 

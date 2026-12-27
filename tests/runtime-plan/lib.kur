@@ -27,9 +27,14 @@ fn main() -> i32 {
         let (x, y) = rt.@within(6u64, |@inner| -> (Outcome[()], Outcome[()]) { run(@inner, both(sleep(5u64), sleep(9u64))) });
         if end(x) != 0i32 || end(y) != -1i32 { return 3000u32; }
         var exists 's. scope = open_scope();
+        // The same `both`, spawned as a plan task: unequal timers both finish, at the later one.
+        let start = rt.@now();
+        let job = scope.@spawn_plan(@rt, both(sleep(5u64), sleep(10u64)));
+        let (x, y) = scope.@collect(@rt, job);
+        let spawned_ok = end(x) == 0i32 && end(y) == 0i32 && (rt.@now()) - start == 10u64;
         let sum = chain(@scope, @rt, 300u32);
         scope.close();
-        sum
+        if spawned_ok { sum } else { 4000u32 }
     });
     if total == 300u32 { 0 } else { 1 }
 }
