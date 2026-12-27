@@ -204,7 +204,7 @@ fn detached(@rt: Runner!) -> u32 {
     });
     let before = rt.@now();
     rt.@drain(55u64);
-    if (rt.@tasks()) != 0u64 || (rt.@now()) < before + 55u64 || (rt.@now()) > before + 200u64 { failed = failed + 1u32; }
+    if (rt.@tasks()) != 0u64 || (rt.@now()) != before + 55u64 { failed = failed + 1u32; }
     // Detached plan tasks (no stack) behave the same: `run_until_idle` returns when they end, and `drain`
     // cancels one that would run on.
     spawn_plan_detached(@rt, Nap!.{ inner: sleep(10u64) });
@@ -212,15 +212,32 @@ fn detached(@rt: Runner!) -> u32 {
     if (rt.@tasks()) != 2u64 { failed = failed + 1u32; }
     rt.@run_until_idle();
     if (rt.@tasks()) != 0u64 { failed = failed + 1u32; }
-    // (A fiber ticks along so the virtual clock moves in small steps instead of jumping to the nap's end.)
+    // The grace period wakes the loop by itself, with nothing else on the clock: a lone plan task
+    // asleep for far longer is cancelled exactly when the grace ends.
     spawn_plan_detached(@rt, Nap!.{ inner: sleep(100000u64) });
-    spawn_detached(@rt, |@r| -> () {
-        var spins = 0u32;
-        while !(r.@cancelled()) && spins < 100000u32 { end(run(@r, sleep(10u64))); spins = spins + 1u32; }
-    });
     let before = rt.@now();
     rt.@drain(40u64);
-    if (rt.@tasks()) != 0u64 || (rt.@now()) > before + 200u64 { failed = failed + 1u32; }
+    if (rt.@tasks()) != 0u64 || (rt.@now()) != before + 40u64 { failed = failed + 1u32; }
+    // The same for a lone fiber.
+    spawn_detached(@rt, |@r| -> () { end(run(@r, sleep(100u64))); });
+    let before = rt.@now();
+    rt.@drain(10u64);
+    if (rt.@tasks()) != 0u64 || (rt.@now()) != before + 10u64 { failed = failed + 1u32; }
+    // Tasks that end before the grace period is over end the drain early.
+    spawn_detached(@rt, |@r| -> () { end(run(@r, sleep(20u64))); });
+    let before = rt.@now();
+    rt.@drain(50u64);
+    if (rt.@tasks()) != 0u64 || (rt.@now()) != before + 20u64 { failed = failed + 1u32; }
+    // No grace cancels at once.
+    spawn_detached(@rt, |@r| -> () { end(run(@r, sleep(100u64))); });
+    let before = rt.@now();
+    rt.@drain(0u64);
+    if (rt.@tasks()) != 0u64 || (rt.@now()) != before { failed = failed + 1u32; }
+    // Shielded cleanup is not cut off by the grace period: the drain ends when it does.
+    spawn_detached(@rt, |@r| -> () { r.@shielded(|@r2| -> () { end(run(@r2, sleep(30u64))); }); });
+    let before = rt.@now();
+    rt.@drain(10u64);
+    if (rt.@tasks()) != 0u64 || (rt.@now()) != before + 30u64 { failed = failed + 1u32; }
     failed
 }
 

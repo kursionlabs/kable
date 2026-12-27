@@ -996,8 +996,17 @@ exposed impl Runner! {
     /// Drives every spawned task to its end. Tasks still running once the grace period (milliseconds)
     /// is over are cancelled and given time to unwind.
     fn drain(@self, grace: u64) {
-        let end = self.@now() + grace;
-        while (self.@tasks()) > 0u64 && (self.@now()) < end { loop_step(@self); }
+        // The grace period is one timer of its own, so a backend that blocks wakes for it even when
+        // the only tasks left are asleep for much longer.
+        var limit = Flight!::empty();
+        if grace > 0u64 && (self.@tasks()) > 0u64 {
+            let old = limit;
+            self.@release(old);
+            limit = self.@submit_timer(grace);
+        }
+        while (self.@tasks()) > 0u64 && !(limit.&is_empty()) && !(self.@op_done((limit.&id()))) { loop_step(@self); }
+        self.@cancel(&limit);
+        self.@release(limit);
         self.@cancel_all();
         self.@run_until_idle();
     }
