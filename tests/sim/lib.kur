@@ -2,14 +2,92 @@
 //! virtual time, deterministic errors on a closed peer, a refused port, and zero-filled file gaps.
 use fiber::spawn;
 use fsio::{close as close_file, open, read_at, size, write_at, Mode};
-use runtime::{run, select, sleep, with_runner, open_scope, Runner!, Outcome, Winner};
+use runtime::{run, select, sleep, with_runner, open_scope, Plan, Runner!, Sleep!, Outcome, Waiter, Winner};
 use signal::termination;
 use sim::{fail_next, latency, open_sockets, raise, Sim!};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Result;
 use std::process::trap;
-use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write};
+use tcp::{accept, close, close_listener, connect, listen, read, shutdown, write, Socket!, Write!};
+
+/// A plan whose cleanup, once it is cancelled, is one more operation: a write to a peer that has gone,
+/// which fails as it is submitted. Its result is the socket and the code that write failed with.
+enum Redial! { Waiting(Sleep!), Writing(Write!), Over(i32) }
+struct Cleanup! { phase: Redial!, socket: Socket! }
+
+fn cleanup(socket: Socket!) -> Cleanup! { Cleanup!.{ phase: Redial!::Waiting.(sleep(100u64)), socket } }
+
+instance Plan[Cleanup! -> (Socket!, i32)] {
+    fn stage(@task: Cleanup!, @rt: Runner!) {
+        let { phase, socket } = task;
+        match phase {
+            Waiting(w) => { var w = w; w.@stage(@rt); task = Cleanup!.{ phase: Redial!::Waiting.(w), socket }; },
+            Writing(d) => trap(),
+            Over(code) => trap(),
+        }
+    }
+    fn watch(@task: Cleanup!, @rt: Runner!, who: Waiter) {
+        match @task.phase {
+            Waiting(w) => { w.@watch(@rt, who); },
+            Writing(d) => { d.@watch(@rt, who); },
+            Over(code) => (),
+        }
+    }
+    fn ready(@task: Cleanup!, @rt: Runner!) -> bool {
+        let { phase, socket } = task;
+        match phase {
+            Waiting(w) => {
+                var w = w;
+                if !(w.@ready(@rt)) { task = Cleanup!.{ phase: Redial!::Waiting.(w), socket }; return false; }
+                w.collect(@rt);
+                var d = write(&socket, Buffer!::new().write_static("x"));
+                d.@stage(@rt);
+                task = Cleanup!.{ phase: Redial!::Writing.(d), socket };
+                false
+            },
+            Writing(d) => {
+                var d = d;
+                if !(d.@ready(@rt)) { task = Cleanup!.{ phase: Redial!::Writing.(d), socket }; return false; }
+                let (sent, back) = d.collect(@rt);
+                back.dispose();
+                task = Cleanup!.{ phase: Redial!::Over.(num(sent)), socket };
+                true
+            },
+            Over(code) => { task = Cleanup!.{ phase: Redial!::Over.(code), socket }; true },
+        }
+    }
+    fn cancel(@task: Cleanup!, @rt: Runner!) {
+        match @task.phase {
+            Waiting(w) => { w.@cancel(@rt); },
+            Writing(d) => (),
+            Over(code) => (),
+        }
+    }
+    fn collect(task: Cleanup!, @rt: Runner!) -> (Socket!, i32) {
+        let { phase, socket } = task;
+        match phase { Over(code) => (socket, code), Waiting(w) => trap(), Writing(d) => trap() }
+    }
+}
+
+/// An operation that fails as it is submitted finishes without any backend event. A plan that starts
+/// one while it advances must not leave the runner's own stack waiting for an event that never comes,
+/// including when it does so to clean up after being cancelled.
+fn sync_failures(@rt: Runner!) -> u32 {
+    var failed = 0u32;
+    let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+    let client = match run(@rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    let server = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
+    run(@rt, close(server));
+    let before = rt.@now();
+    let ((back, code), timer, who) = run(@rt, select(cleanup(client), sleep(5u64)));
+    // The write failed as it was submitted, and the race ended at the timer, not at the end of the
+    // cancelled long wait.
+    failed = expect(failed, side(who) == 2u8 && code != 0i32 && (rt.@now()) - before == 5u64);
+    run(@rt, close(back));
+    run(@rt, close_listener(listener));
+    failed
+}
 
 fn side(w: Winner) -> u8 { match w { First => 1u8, Second => 2u8, } }
 fn sig(o: Outcome[i32]) -> i32 { match o { Done(c) => c, Failed(code) => code, Cancelled => -1i32, } }
@@ -211,7 +289,7 @@ fn main() -> i32 {
     var sim = Sim!::new();
     sim.@add_file("pages/index.html", "<p>hi</p>");
     let failed = with_runner(sim, |@rt| -> u32 {
-        signals(@rt) + time(@rt) + peers(@rt) + bulk(@rt) + gap(@rt) + faults(@rt)
+        signals(@rt) + time(@rt) + peers(@rt) + bulk(@rt) + gap(@rt) + faults(@rt) + sync_failures(@rt)
     });
     if failed == 0u32 { 0 } else { 1 }
 }

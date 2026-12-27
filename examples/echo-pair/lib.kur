@@ -29,9 +29,10 @@ fn echo_fiber(@rt: Runner!, socket: Socket!) -> u32 {
             Done(count) => {
                 if count == 0usize { data.dispose(); live = false; }
                 else {
-                    echoed = echoed + (count as u32);
                     let (sent, back) = run(@rt, write(&socket, data));
                     back.dispose();
+                    // Counted once the peer has taken them, not when they were read.
+                    match sent { Done(taken) => { echoed = echoed + (taken as u32); }, Failed(code) => { live = false; }, Cancelled => { live = false; } }
                 }
             },
             Failed(code) => { data.dispose(); live = false; },
@@ -68,7 +69,7 @@ fn step(&socket: Socket!, phase: Phase!, echoed: u32, stopping: bool, @rt: Runne
                     else {
                         var next = write(&socket, data);
                         next.@stage(@rt);
-                        (Phase!::Writing.(next), echoed + (count as u32), false)
+                        (Phase!::Writing.(next), echoed, false)
                     }
                 },
                 Failed(code) => { data.dispose(); (Phase!::Finished, echoed, true) },
@@ -82,6 +83,8 @@ fn step(&socket: Socket!, phase: Phase!, echoed: u32, stopping: bool, @rt: Runne
             back.dispose();
             match n {
                 Done(count) => {
+                    // Counted once the peer has taken them, not when they were read.
+                    let echoed = echoed + (count as u32);
                     if stopping { return (Phase!::Finished, echoed, true); }
                     var next = read(&socket, Buffer!::with_capacity(64usize));
                     next.@stage(@rt);
@@ -197,6 +200,50 @@ fn race_round(@scope: Scope!['s], @rt: Runner!, echo_first: bool) -> bool {
     good
 }
 
+/// A client that sends two bytes and closes at once, so the server's echo write meets a closed peer.
+fn hit_and_run(@rt: Runner!, port: u16) -> u32 {
+    let socket = match run(@rt, connect(port)).result() { Ok(s) => s, Err(e) => trap() };
+    let (sent, back) = run(@rt, write(&socket, Buffer!::new().write_static("hi")));
+    back.dispose();
+    run(@rt, close(socket));
+    0u32
+}
+
+/// The echo meets a peer that has gone: the write it starts fails at once. Nothing was echoed, and
+/// the plan finishes on the runner's own stack, as a fiber and as a spawned plan.
+forall 's.
+fn closed_peer(@scope: Scope!['s], @rt: Runner!) -> bool {
+    var good = true;
+    var round = 0u32;
+    while round < 3u32 {
+        let (listener, port) = match run(@rt, listen(0u16)).result() { Ok(p) => p, Err(e) => trap() };
+        let client = spawn(@scope, @rt, |@lane| -> u32 { hit_and_run(@lane, port) });
+        let server = match run(@rt, accept(&listener)).result() { Ok(s) => s, Err(e) => trap() };
+        // Let the client write and close before the echo reads.
+        run(@rt, sleep(5u64));
+        let echoed = if round == 0u32 {
+            let (back, n) = run(@rt, echo_plan(server));
+            run(@rt, close(back));
+            n
+        } else {
+            if round == 1u32 {
+                let job = spawn_plan(@scope, @rt, echo_plan(server));
+                let (back, n) = scope.@collect(@rt, job);
+                run(@rt, close(back));
+                n
+            } else {
+                let job = spawn(@scope, @rt, |@lane| -> u32 { echo_fiber(@lane, server) });
+                scope.@collect(@rt, job)
+            }
+        };
+        if echoed != 0u32 { good = false; }
+        scope.@collect(@rt, client);
+        run(@rt, close_listener(listener));
+        round = round + 1u32;
+    }
+    good
+}
+
 fn main() -> i32 {
     with_runner(Sim!::new(), |@rt| -> i32 {
         var exists 's. scope = open_scope();
@@ -219,9 +266,11 @@ fn main() -> i32 {
         run(@rt, close_listener(l2));
         // Round three: the echo loses a race to a timer, in either argument order.
         let raced = race_round(@scope, @rt, true) && race_round(@scope, @rt, false);
+        // Round four: the peer is gone when the echo writes, in each of the three drivers.
+        let gone = closed_peer(@scope, @rt);
         scope.close();
         let open = match run(@rt, open_sockets()) { Done(n) => n, Failed(code) => 99usize, Cancelled => 99usize };
-        printf(f"fiber echo: {fiber_echoed} bytes, client got {fiber_got}; plan echo: {plan_echoed} bytes, client got {plan_got}; sockets left open: {open}; echo loses race: {raced}\n");
-        if fiber_echoed == 11u32 && fiber_got == 11u32 && plan_echoed == 11u32 && plan_got == 11u32 && open == 0usize && raced { 0i32 } else { 1i32 }
+        printf(f"fiber echo: {fiber_echoed} bytes, client got {fiber_got}; plan echo: {plan_echoed} bytes, client got {plan_got}; sockets left open: {open}; echo loses race: {raced}; closed peer echoes nothing: {gone}\n");
+        if fiber_echoed == 11u32 && fiber_got == 11u32 && plan_echoed == 11u32 && plan_got == 11u32 && open == 0usize && raced && gone { 0i32 } else { 1i32 }
     })
 }

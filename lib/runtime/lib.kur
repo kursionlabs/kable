@@ -221,6 +221,10 @@ struct Core! {
     serial: u64,
     cells: ArenaVec[CellSlot, 'k],
     cell_free: ArenaVec[usize, 'k],
+    /// How many ops have become done, by completion, cancel or a failure at submit. A plan that
+    /// finishes an op while it advances changes it, which tells the runner's own stack that waiting for
+    /// a backend event would wait for nothing.
+    finished: u64,
 }
 
 extern "C" fn kable_runner_serial() -> u64;
@@ -325,6 +329,7 @@ impl Core!['k] {
                 let s = self.ops.at(&self.dom, index);
                 if s.done { return false; }
                 self.ops.set(@self.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status, value, waiter: 0usize });
+                self.finished = self.finished + 1u64;
                 self.@take_waiters(s.waiter, true);
                 true
             },
@@ -394,6 +399,7 @@ impl Core!['k] {
                 let s = self.ops.at(&self.dom, index);
                 if s.done { return; }
                 self.ops.set(@self.dom, index, OpSlot.{ gen: s.gen, live: true, done: true, status: cancelled_status(), value: 0usize, waiter: 0usize });
+                self.finished = self.finished + 1u64;
                 self.@take_waiters(s.waiter, true);
                 let cancel = self.vt.cancel;
                 unsafe cancel(self.backend, id);
@@ -693,6 +699,17 @@ exposed impl Runner! {
         any
     }
 
+    /// How many ops have become done so far. If it changed while a plan advanced, the plan finished
+    /// something itself (an op that failed as it was submitted, or a cancel), so waiting for a backend
+    /// event could wait for nothing: advance again first.
+    fn finished(@self) -> u64 {
+        var { core } = self;
+        let exists 'k. c = core;
+        let n = c.finished;
+        self = Runner!.{ core: pack 'k. c };
+        n
+    }
+
     /// Lets the backend produce events. False when nothing is armed.
     fn turn(@self, block: bool) -> bool {
         var { core } = self;
@@ -903,14 +920,20 @@ trait Plan {
 forall P, Out where Plan[P -> Out].
 fn run(@rt: Runner!, plan: P) -> Out {
     var d = driver(plan);
+    var seen = rt.@finished();
     while !drive_advance(@d, @rt) {
         match rt.@current() {
             Some(task) => {
                 drive_watch(@d, @rt, Waiter.{ task });
                 park_task(@rt, task);
             },
-            None => loop_step(@rt),
+            None => {
+                // Advancing may have finished an op on its own (one that failed as it was submitted):
+                // no backend event is coming for it, so advance again before stepping the loop.
+                if (rt.@finished()) == seen { loop_step(@rt); }
+            },
         }
+        seen = rt.@finished();
     }
     drive_finish(d, @rt)
 }
@@ -1049,20 +1072,37 @@ instance Plan[Sleep! -> Outcome[()]] {
 }
 
 /// Waits for a job's end, which is an op like any other. It only observes: the `Job!` owns the op.
-struct JobDone! { id: OpId, task: usize, serial: u64 }
+/// The status is recorded when `ready` first sees the job done, so what was reported ready stays
+/// the result even if the owner collects the job (which releases the op) before this is collected.
+struct JobDone! { id: OpId, task: usize, serial: u64, status: i32, seen: bool }
+
+fn job_done_of(id: OpId, task: usize, serial: u64) -> JobDone! { JobDone!.{ id, task, serial, status: 0i32, seen: false } }
 
 forall Out, 's.
-fn job_done(&job: Job![Out, 's]) -> JobDone! { JobDone!.{ id: (job.op.&id()), task: job.task, serial: job.serial } }
+fn job_done(&job: Job![Out, 's]) -> JobDone! { job_done_of((job.op.&id()), job.task, job.serial) }
 
 instance Plan[JobDone! -> Outcome[()]] {
     fn stage(@task: JobDone!, @rt: Runner!) { rt.@belongs(task.serial); }
     fn watch(@task: JobDone!, @rt: Runner!, who: Waiter) { rt.@watch(task.id, who) }
-    fn ready(@task: JobDone!, @rt: Runner!) -> bool { rt.@op_done(task.id) }
+    fn ready(@task: JobDone!, @rt: Runner!) -> bool {
+        let { id, task: index, serial, status, seen } = task;
+        if seen {
+            task = JobDone!.{ id, task: index, serial, status, seen };
+            return true;
+        }
+        if rt.@op_done(id) {
+            task = JobDone!.{ id, task: index, serial, status: rt.@op_status(id), seen: true };
+            true
+        } else {
+            task = JobDone!.{ id, task: index, serial, status, seen };
+            false
+        }
+    }
     // Waiting for a task that is asked to stop asks the task it waits for to stop too.
     fn cancel(@task: JobDone!, @rt: Runner!) { rt.@belongs(task.serial); rt.@cancel_task(task.task) }
     fn collect(task: JobDone!, @rt: Runner!) -> Outcome[()] {
-        let { id, task, serial } = task;
-        let status = rt.@op_status(id);
+        let { id, task: index, serial, status, seen } = task;
+        if !seen { trap(); }
         if status < 0i32 { Outcome::from_failure(status) } else { Outcome::Done.(()) }
     }
 }
@@ -1604,7 +1644,7 @@ exposed impl Scope!['s] {
     fn collect(@self, @rt: Runner!, job: Job![Out, 's]) -> Out {
         let { marker, op, task, serial, out } = job;
         rt.@belongs(serial);
-        let status = run(@rt, JobDone!.{ id: (op.&id()), task, serial });
+        let status = run(@rt, job_done_of((op.&id()), task, serial));
         let slot = match rt.@task_slot(task) { Some(i) => i, None => trap() };
         let t = match rt.@task(slot) { Some(t) => t, None => trap() };
         // A task whose job op is done but which has not finished never has its stack freed.
@@ -1670,7 +1710,7 @@ fn with_runner(backend: B, body: closure[Env](@_: Runner!) -> Out) -> Out {
     let cells = ArenaVec::new(@dom);
     let cell_free = ArenaVec::new(@dom);
     let core = Core!.{ dom, ops, free, links, link_free, ready, ready_head: 0usize, tasks, task_gens, task_free, live: 0u64, main_ctl: ctl_new(), backend: raw, vt: vtable[B](),
-        current: Option::None, ext: std::ptr::null(), ext_drop: no_drop, serial: unsafe kable_runner_serial(), cells, cell_free };
+        current: Option::None, ext: std::ptr::null(), ext_drop: no_drop, serial: unsafe kable_runner_serial(), cells, cell_free, finished: 0u64 };
     var rt = Runner!.{ core: pack 'k. core };
     let out = body(@rt);
     let { core } = rt;

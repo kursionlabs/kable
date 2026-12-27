@@ -81,6 +81,11 @@ the loser of a race.
 | `cancel` | once for each unfinished plan | begin stopping; keep completed results and resources; cleanup may need more polls |
 | `collect` | once, after `ready` was true | return the output and relinquish owned ops, without parking or stepping the loop |
 
+Once `ready` has returned true the outcome is fixed until `collect`: a plan that observes shared state
+(`JobDone!` records the job's status when it first sees it finished) must not read it again later. An
+operation that finishes while a plan advances, by failing as it is submitted or by a cancel, gives no
+backend event, so the runner's own stack counts finished ops and advances again before it waits.
+
 After `cancel` the driver polls again before sleeping. After `ready` returns true that is latched and
 the only call left is `collect`. `Backend::cancel` stays synchronous on the op's buffers; the plan's
 own protocol may still need to reclaim a buffer or close a resource afterwards.

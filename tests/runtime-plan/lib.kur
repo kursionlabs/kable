@@ -1,6 +1,6 @@
 //! The stackless model alone: plans on the runner's own stack and as spawned jobs, with no
 //! fiber package linked (so no ucontext shim).
-use runtime::{both, run, select, sleep, with_runner, open_scope, Outcome, Plan, Runner!, Scope!, Sleep!, Waiter, Winner};
+use runtime::{both, job_done, run, select, sleep, with_runner, open_scope, Outcome, Plan, Runner!, Scope!, Sleep!, Waiter, Winner};
 fn side(w: Winner) -> u8 { match w { First => 1u8, Second => 2u8, } }
 fn end(o: Outcome[()]) -> i32 { match o { Done(u) => 0i32, Failed(code) => code, Cancelled => -1i32, } }
 use sim::Sim!;
@@ -127,8 +127,20 @@ fn main() -> i32 {
         let late_end = end(scope.@collect(@rt, spawned_late));
         let expired_ok = first == -1i32 && again == -1i32 && late_end == -1i32 && (rt.@now()) == at;
         rt.@unbound(limit);
+        // A result reported ready stays the result until it is collected: two observers see a job finish at
+        // 5, one then spends until 12 cleaning up after its race and the other waits for 20, and the owner
+        // collects the job at 6 (which releases the job's op) before either observer is collected.
+        let job = scope.@spawn_plan(@rt, sleep(5u64));
+        let racer = scope.@spawn_plan(@rt, select(job_done(&job), linger(100u64)));
+        let waiter = scope.@spawn_plan(@rt, both(job_done(&job), sleep(20u64)));
+        run(@rt, sleep(6u64));
+        let owner = end(scope.@collect(@rt, job));
+        let (seen_a, rest, who) = scope.@collect(@rt, racer);
+        let (seen_b, tail) = scope.@collect(@rt, waiter);
+        let latched_ok = owner == 0i32 && end(seen_a) == 0i32 && side(who) == 1u8 && end(seen_b) == 0i32 && end(tail) == 0i32;
         let sum = chain(@scope, @rt, 300u32);
         scope.close();
+        if !latched_ok { return 7000u32; }
         if !(cleanup_ok && expired_ok) { return 6000u32; }
         if !spawned_ok { 4000u32 } else { if tie_ok && tidy_a && tidy_b { sum } else { 5000u32 } }
     });
