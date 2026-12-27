@@ -126,7 +126,7 @@ unsafe fn entry(raw: *u8) {
 fn default_stack() -> usize { 0usize }
 
 /// Starts `body` on a fiber of its own, in `scope`. `body` may `run` plans, which parks it.
-forall 's, Env, Out.
+forall Env, Out, 's.
 fn spawn(@scope: Scope!['s], @rt: Runner!, body: closure[Env](@_: Runner!) -> Out) -> Job![Out, 's] {
     spawn_sized(@scope, @rt, default_stack(), body)
 }
@@ -135,7 +135,7 @@ fn spawn(@scope: Scope!['s], @rt: Runner!, body: closure[Env](@_: Runner!) -> Ou
 /// small minimum). Running off the end of a stack faults at the guard instead of corrupting memory,
 /// but a single frame larger than the 64 KiB guard can step over it: give such code a stack, and
 /// keep frames small.
-forall 's, Env, Out.
+forall Env, Out, 's.
 fn spawn_sized(@scope: Scope!['s], @rt: Runner!, stack: usize, body: closure[Env](@_: Runner!) -> Out) -> Job![Out, 's] {
     let ticket = reserve[Out](@rt);
     let h = home(@rt);
