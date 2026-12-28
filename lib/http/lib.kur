@@ -10,6 +10,19 @@ use std::option::Option;
 use std::str::Str;
 use std::cap::Read;
 use runtime::Runner!;
+export Body!;
+export Method;
+export Pulled!;
+export Request!;
+export RequestHead;
+export Response!;
+export ResponseBody!;
+export ResponseFraming;
+export ResponseHead;
+export StreamBody!;
+export encode_chunk;
+export select_file_range;
+export validate_request_head;
 
 exposed enum Method { Other, Get, Head, Post, Patch }
 

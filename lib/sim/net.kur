@@ -53,7 +53,7 @@ fn op_listen(@s: State!, id: usize, port: u64) -> i32 {
     var sock = empty_sock(1u8);
     sock.port = chosen;
     let serial = sock_add(@s, sock);
-    state::record_value(@s, id, chosen as i32, serial);
+    package::state::record_value(@s, id, chosen as i32, serial);
     0i32
 }
 
@@ -64,7 +64,7 @@ fn offer(@s: State!, listener: usize, stream: usize) {
         let waiting = l.acceptor;
         l.acceptor = 0usize;
         sock_put(@s, listener, l);
-        state::record_value(@s, waiting, 0i32, stream);
+        package::state::record_value(@s, waiting, 0i32, stream);
     } else {
         s.backlog.@push(Backlog.{ listener, stream });
     }
@@ -80,7 +80,7 @@ fn op_accept(@s: State!, id: usize, listener: usize) -> i32 {
         let entry = s.backlog.&at(i);
         if entry.listener == listener {
             s.backlog.@remove(i);
-            state::record_value(@s, id, 0i32, entry.stream);
+            package::state::record_value(@s, id, 0i32, entry.stream);
             return 0i32;
         }
         i = i + 1usize;
@@ -103,7 +103,7 @@ fn op_connect(@s: State!, id: usize, port: u64) -> i32 {
     var c = sock_get(@s, client_serial).unwrap();
     c.peer = server_serial;
     sock_put(@s, client_serial, c);
-    state::record_value(@s, id, 0i32, client_serial);
+    package::state::record_value(@s, id, 0i32, client_serial);
     offer(@s, listener, server_serial);
     0i32
 }

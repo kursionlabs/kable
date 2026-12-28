@@ -23,6 +23,9 @@ use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::ptr::is_null;
 use std::str::Str;
+export Request!;
+export serve_until_terminated;
+export serve_until_terminated_with;
 
 export Response!;
 export Config;

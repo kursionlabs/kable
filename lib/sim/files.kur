@@ -107,7 +107,7 @@ fn fd_file(@s: State!, handle: usize) -> Option[usize] {
 fn op_size(@s: State!, id: usize, handle: usize) -> i32 {
     let index = match fd_file(@s, handle) { Some(index) => index, None => return -9i32, };
     let file = s.files.&at(index);
-    state::record_value(@s, id, 0i32, file.len);
+    package::state::record_value(@s, id, 0i32, file.len);
     0i32
 }
 

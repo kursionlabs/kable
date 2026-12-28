@@ -9,6 +9,14 @@ use std::option::{Option, Result};
 use std::str::Str;
 use std::ascii::is_digit;
 use std::utf8;
+export Array!;
+export Deserialize;
+export Json!;
+export Object!;
+export Serialize;
+export Text!;
+export decode;
+export decode_as;
 
 // The parser and constructors maintain the UTF-8 and number grammar invariants.
 exposed enum Json! { Null, True, False, Number(Number!), String(Text!), Array(Array!), Object(Object!) }

@@ -12,6 +12,9 @@ use std::heap::HeapAllocator;
 use std::mem::sizeof;
 use std::option::Option;
 use std::process::trap;
+export spawn;
+export spawn_detached;
+export spawn_sized;
 
 extern "C" fn kable_ctx_new(entry: unsafe fn(*u8) -> (), argument: *u8, size: usize) -> *u8;
 extern "C" fn kable_ctx_resume(context: *u8) -> ();

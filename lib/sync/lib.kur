@@ -21,6 +21,8 @@ use std::ptr::{is_null, null};
 use std::cap::Exclusive!;
 use std::mem::Ref;
 use std::owned::{BoundBox!, Box!};
+export Shared;
+export State!;
 
 /// One waiter in line: the op `unlock` completes for it, and the next in line.
 struct Node { id: OpId, next: *u8 }

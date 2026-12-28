@@ -4,6 +4,7 @@
 use runtime::{Backend, Completion, Op, Turn};
 use std::option::Option;
 use std::mem::alloca;
+export Uvio;
 
 extern "C" fn kable_uvio_open(error: *i32) -> *u8;
 extern "C" fn kable_uvio_submit(loop: *u8, id: usize, kind: u32, a: u64, b: u64, handle: u64, buffer: *u8, len: usize) -> i32;

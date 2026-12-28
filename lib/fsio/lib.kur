@@ -5,6 +5,13 @@
 use runtime::{map, Waiter, Call!, Mapped!, Outcome, Plan, Runner!};
 use std::buffer::Buffer!;
 use std::option::Result;
+export File!;
+export Mode;
+export close;
+export open;
+export read_at;
+export size;
+export write_at;
 
 fn kind_open() -> u32 { 9u32 }
 fn kind_size() -> u32 { 10u32 }

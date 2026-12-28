@@ -9,6 +9,7 @@ use std::mem::sizeof;
 use std::option::Option;
 use std::process::trap;
 use std::ptr::{is_null, null};
+export Slot;
 
 /// A copyable name for one heap cell. Make it with `new`; end it with `free`.
 forall T.

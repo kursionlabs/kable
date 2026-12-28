@@ -1,5 +1,6 @@
 //! Process signals as a plan.
 use runtime::{map, Call!, Mapped!, Outcome};
+export termination;
 
 type Termination! = Mapped![Call!, Outcome[(usize, usize)], Outcome[i32]];
 
